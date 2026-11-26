@@ -2,8 +2,8 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 from types import MethodType
 from typing import cast
 
@@ -29,6 +29,10 @@ from hermes_realtime.speech import (
     DurationBoundedSynthesizer,
     SpeechChunk,
     Transcript,
+)
+from tests.support.bounded_cleanup import (
+    assert_settles_within_outer_bound,
+    released_on_exit,
 )
 
 
@@ -701,32 +705,6 @@ class PerTurnInference:
 
     async def cancel(self, turn_id: str) -> None:
         self.cancelled_turns.append(turn_id)
-
-
-@contextmanager
-def _released_on_exit(release: asyncio.Event) -> Iterator[None]:
-    """Release a never-returning fake even when the test body fails.
-
-    A failed assertion would otherwise leave the fake's task pending forever, and
-    asyncio teardown would hang until pytest-timeout, hiding the failure (#597).
-    """
-    try:
-        yield
-    finally:
-        release.set()
-
-
-async def _assert_settles_within_outer_bound(task: asyncio.Future[object]) -> None:
-    """Assert a task held by a never-returning fake settles through the cleanup bound.
-
-    Only the loop's finite cleanup bound can settle the task. 0.5 s is far above the
-    tests' 0.02 s bound, so a scheduling stall cannot fail it, and below the 1 s
-    default, so an ignored or missing bound still does. It waits without cancelling,
-    so a missing bound fails here instead of hanging. A fixed sleep-then-done() check
-    failed on any ~80 ms stall in the window, though the task settled just after (#597).
-    """
-    done, _ = await asyncio.wait({task}, timeout=0.5)
-    assert task in done, "task did not settle within the outer bound"
 
 
 class NonReturningCancelInference(PerTurnInference):
@@ -4671,9 +4649,9 @@ async def test_nonreturning_provider_cancel_is_bounded_and_releases_ledger() -> 
         loop.respond("turn_001", Transcript(text="Question?", final=True))
     )
 
-    with _released_on_exit(inference.release_cancel):
+    with released_on_exit(inference.release_cancel):
         await asyncio.wait_for(inference.cancel_started.wait(), timeout=1)
-        await _assert_settles_within_outer_bound(response)
+        await assert_settles_within_outer_bound(response)
         with pytest.raises(
             BaseExceptionGroup, match="streaming response and cleanup"
         ) as failed:
@@ -4920,11 +4898,11 @@ async def test_cancel_fails_closed_within_bound_when_playback_ignores_cancellati
     response = asyncio.create_task(
         loop.respond("turn_001", Transcript(text="Question?", final=True))
     )
-    with _released_on_exit(playback.release_play):
+    with released_on_exit(playback.release_play):
         await asyncio.wait_for(playback.play_started.wait(), timeout=1)
 
         cancellation = asyncio.create_task(loop.cancel())
-        await _assert_settles_within_outer_bound(cancellation)
+        await assert_settles_within_outer_bound(cancellation)
         with pytest.raises(TimeoutError, match="speech consumer cleanup"):
             await cancellation
 
@@ -4992,13 +4970,13 @@ async def test_replacement_during_blocked_synthesis_anext_fails_closed() -> None
     first = asyncio.create_task(
         loop.respond("turn_001", Transcript(text="Question?", final=True))
     )
-    with _released_on_exit(synthesizer.iterator.release):
+    with released_on_exit(synthesizer.iterator.release):
         await asyncio.wait_for(synthesizer.iterator.started.wait(), timeout=1)
 
         replacement = asyncio.create_task(
             loop.respond("turn_002", Transcript(text="Replacement?", final=True))
         )
-        await _assert_settles_within_outer_bound(replacement)
+        await assert_settles_within_outer_bound(replacement)
         with pytest.raises(TimeoutError, match="speech consumer cleanup"):
             await replacement
 
@@ -5026,9 +5004,9 @@ async def test_nonreturning_iterator_close_fails_closed_within_bound() -> None:
         loop.respond("turn_001", Transcript(text="Question?", final=True))
     )
 
-    with _released_on_exit(inference.iterator.release_close):
+    with released_on_exit(inference.iterator.release_close):
         await asyncio.wait_for(inference.iterator.close_started.wait(), timeout=1)
-        await _assert_settles_within_outer_bound(response)
+        await assert_settles_within_outer_bound(response)
         with pytest.raises(TimeoutError, match="iterator cleanup"):
             await response
 
