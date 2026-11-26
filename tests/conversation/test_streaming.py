@@ -716,6 +716,19 @@ def _released_on_exit(release: asyncio.Event) -> Iterator[None]:
         release.set()
 
 
+async def _assert_settles_within_outer_bound(task: asyncio.Future[object]) -> None:
+    """Assert a task held by a never-returning fake settles through the cleanup bound.
+
+    Only the loop's finite cleanup bound can settle the task. 0.5 s is far above the
+    tests' 0.02 s bound, so a scheduling stall cannot fail it, and below the 1 s
+    default, so an ignored or missing bound still does. It waits without cancelling,
+    so a missing bound fails here instead of hanging. A fixed sleep-then-done() check
+    failed on any ~80 ms stall in the window, though the task settled just after (#597).
+    """
+    done, _ = await asyncio.wait({task}, timeout=0.5)
+    assert task in done, "task did not settle within the outer bound"
+
+
 class NonReturningCancelInference(PerTurnInference):
     def __init__(self) -> None:
         super().__init__()
@@ -4660,10 +4673,14 @@ async def test_nonreturning_provider_cancel_is_bounded_and_releases_ledger() -> 
 
     with _released_on_exit(inference.release_cancel):
         await asyncio.wait_for(inference.cancel_started.wait(), timeout=1)
-        await asyncio.sleep(0.1)
-        assert response.done()
-        with pytest.raises(BaseExceptionGroup, match="streaming response and cleanup"):
+        await _assert_settles_within_outer_bound(response)
+        with pytest.raises(
+            BaseExceptionGroup, match="streaming response and cleanup"
+        ) as failed:
             await response
+        assert failed.group_contains(
+            TimeoutError, match="inference provider cancellation exceeded finite timeout"
+        )
 
         assert ledger.pending() == ()
         assert ledger.retained_chunk_count == 0
@@ -4907,8 +4924,7 @@ async def test_cancel_fails_closed_within_bound_when_playback_ignores_cancellati
         await asyncio.wait_for(playback.play_started.wait(), timeout=1)
 
         cancellation = asyncio.create_task(loop.cancel())
-        await asyncio.sleep(0.1)
-        assert cancellation.done()
+        await _assert_settles_within_outer_bound(cancellation)
         with pytest.raises(TimeoutError, match="speech consumer cleanup"):
             await cancellation
 
@@ -4982,8 +4998,7 @@ async def test_replacement_during_blocked_synthesis_anext_fails_closed() -> None
         replacement = asyncio.create_task(
             loop.respond("turn_002", Transcript(text="Replacement?", final=True))
         )
-        await asyncio.sleep(0.1)
-        assert replacement.done()
+        await _assert_settles_within_outer_bound(replacement)
         with pytest.raises(TimeoutError, match="speech consumer cleanup"):
             await replacement
 
@@ -5013,8 +5028,7 @@ async def test_nonreturning_iterator_close_fails_closed_within_bound() -> None:
 
     with _released_on_exit(inference.iterator.release_close):
         await asyncio.wait_for(inference.iterator.close_started.wait(), timeout=1)
-        await asyncio.sleep(0.1)
-        assert response.done()
+        await _assert_settles_within_outer_bound(response)
         with pytest.raises(TimeoutError, match="iterator cleanup"):
             await response
 
