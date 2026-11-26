@@ -30,6 +30,10 @@ from hermes_realtime.protocol import (
     WorkDispatchRequestedEvent,
     WorkTerminalStatus,
 )
+from tests.support.bounded_cleanup import (
+    assert_settles_within_outer_bound,
+    released_on_exit,
+)
 
 
 def test_update_policy_snapshot_keeps_memory_separate_from_task_authority() -> None:
@@ -430,23 +434,18 @@ async def test_policy_timeout_is_finite_when_policy_resists_cancellation() -> No
         cleanup_timeout_ms=5,
     )
     decision = asyncio.create_task(director.next_decision())
-    await policy.started.wait()
+    with released_on_exit(policy.release):
+        await policy.started.wait()
 
-    await asyncio.sleep(0.05)
-
-    assert decision.done()
-    with pytest.raises(TimeoutError, match="policy"):
-        await decision
-    assert policy.cancellations == 1
-    close_task = asyncio.create_task(director.close())
-    await asyncio.sleep(0.05)
-    assert close_task.done()
-    try:
+        await assert_settles_within_outer_bound(decision)
+        with pytest.raises(TimeoutError, match="policy"):
+            await decision
+        assert policy.cancellations == 1
+        close_task = asyncio.create_task(director.close())
+        await assert_settles_within_outer_bound(close_task)
         with pytest.raises(TimeoutError, match="cleanup"):
             await close_task
-    finally:
-        policy.release.set()
-        await asyncio.wait_for(policy.finished.wait(), timeout=0.2)
+    await asyncio.wait_for(policy.finished.wait(), timeout=0.2)
 
 
 @pytest.mark.asyncio
@@ -459,19 +458,15 @@ async def test_close_is_finite_when_completion_source_resists_cancellation() -> 
         cleanup_timeout_ms=5,
     )
     director.start()
-    await source.started.wait()
+    with released_on_exit(source.release):
+        await source.started.wait()
 
-    close_task = asyncio.create_task(director.close())
-    await asyncio.sleep(0.05)
-
-    assert close_task.done()
-    try:
+        close_task = asyncio.create_task(director.close())
+        await assert_settles_within_outer_bound(close_task)
         with pytest.raises(TimeoutError, match="cleanup"):
             await close_task
         assert source.cancellations == 1
-    finally:
-        source.release.set()
-        await asyncio.wait_for(source.finished.wait(), timeout=0.2)
+    await asyncio.wait_for(source.finished.wait(), timeout=0.2)
 
 
 @pytest.mark.asyncio
