@@ -2,8 +2,8 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator, Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import contextmanager, suppress
 from types import MethodType
 from typing import cast
 
@@ -701,6 +701,19 @@ class PerTurnInference:
 
     async def cancel(self, turn_id: str) -> None:
         self.cancelled_turns.append(turn_id)
+
+
+@contextmanager
+def _released_on_exit(release: asyncio.Event) -> Iterator[None]:
+    """Release a never-returning fake even when the test body fails.
+
+    A failed assertion would otherwise leave the fake's task pending forever, and
+    asyncio teardown would hang until pytest-timeout, hiding the failure (#597).
+    """
+    try:
+        yield
+    finally:
+        release.set()
 
 
 class NonReturningCancelInference(PerTurnInference):
@@ -4645,16 +4658,16 @@ async def test_nonreturning_provider_cancel_is_bounded_and_releases_ledger() -> 
         loop.respond("turn_001", Transcript(text="Question?", final=True))
     )
 
-    await asyncio.wait_for(inference.cancel_started.wait(), timeout=1)
-    await asyncio.sleep(0.1)
-    assert response.done()
-    with pytest.raises(BaseExceptionGroup, match="streaming response and cleanup"):
-        await response
+    with _released_on_exit(inference.release_cancel):
+        await asyncio.wait_for(inference.cancel_started.wait(), timeout=1)
+        await asyncio.sleep(0.1)
+        assert response.done()
+        with pytest.raises(BaseExceptionGroup, match="streaming response and cleanup"):
+            await response
 
-    assert ledger.pending() == ()
-    assert ledger.retained_chunk_count == 0
-    assert foreground.active_task_count == 0
-    inference.release_cancel.set()
+        assert ledger.pending() == ()
+        assert ledger.retained_chunk_count == 0
+        assert foreground.active_task_count == 0
     await asyncio.sleep(0)
     await loop.cancel()
 
@@ -4890,15 +4903,15 @@ async def test_cancel_fails_closed_within_bound_when_playback_ignores_cancellati
     response = asyncio.create_task(
         loop.respond("turn_001", Transcript(text="Question?", final=True))
     )
-    await asyncio.wait_for(playback.play_started.wait(), timeout=1)
+    with _released_on_exit(playback.release_play):
+        await asyncio.wait_for(playback.play_started.wait(), timeout=1)
 
-    cancellation = asyncio.create_task(loop.cancel())
-    await asyncio.sleep(0.1)
-    assert cancellation.done()
-    with pytest.raises(TimeoutError, match="speech consumer cleanup"):
-        await cancellation
+        cancellation = asyncio.create_task(loop.cancel())
+        await asyncio.sleep(0.1)
+        assert cancellation.done()
+        with pytest.raises(TimeoutError, match="speech consumer cleanup"):
+            await cancellation
 
-    playback.release_play.set()
     with pytest.raises(asyncio.CancelledError):
         await response
     await loop.cancel()
@@ -4963,19 +4976,19 @@ async def test_replacement_during_blocked_synthesis_anext_fails_closed() -> None
     first = asyncio.create_task(
         loop.respond("turn_001", Transcript(text="Question?", final=True))
     )
-    await asyncio.wait_for(synthesizer.iterator.started.wait(), timeout=1)
+    with _released_on_exit(synthesizer.iterator.release):
+        await asyncio.wait_for(synthesizer.iterator.started.wait(), timeout=1)
 
-    replacement = asyncio.create_task(
-        loop.respond("turn_002", Transcript(text="Replacement?", final=True))
-    )
-    await asyncio.sleep(0.1)
-    assert replacement.done()
-    with pytest.raises(TimeoutError, match="speech consumer cleanup"):
-        await replacement
+        replacement = asyncio.create_task(
+            loop.respond("turn_002", Transcript(text="Replacement?", final=True))
+        )
+        await asyncio.sleep(0.1)
+        assert replacement.done()
+        with pytest.raises(TimeoutError, match="speech consumer cleanup"):
+            await replacement
 
-    assert playback.chunks == []
-    assert ledger.pending() == ()
-    synthesizer.iterator.release.set()
+        assert playback.chunks == []
+        assert ledger.pending() == ()
     with pytest.raises(asyncio.CancelledError):
         await first
     await loop.cancel()
@@ -4998,26 +5011,26 @@ async def test_nonreturning_iterator_close_fails_closed_within_bound() -> None:
         loop.respond("turn_001", Transcript(text="Question?", final=True))
     )
 
-    await asyncio.wait_for(inference.iterator.close_started.wait(), timeout=1)
-    await asyncio.sleep(0.1)
-    assert response.done()
-    with pytest.raises(TimeoutError, match="iterator cleanup"):
-        await response
+    with _released_on_exit(inference.iterator.release_close):
+        await asyncio.wait_for(inference.iterator.close_started.wait(), timeout=1)
+        await asyncio.sleep(0.1)
+        assert response.done()
+        with pytest.raises(TimeoutError, match="iterator cleanup"):
+            await response
 
-    orphaned_publication_waits = [
-        task
-        for task in asyncio.all_tasks()
-        if task is not asyncio.current_task()
-        and "ForegroundTurnCoordinator.next_publication" in repr(task.get_coro())
-    ]
-    assert orphaned_publication_waits == []
+        orphaned_publication_waits = [
+            task
+            for task in asyncio.all_tasks()
+            if task is not asyncio.current_task()
+            and "ForegroundTurnCoordinator.next_publication" in repr(task.get_coro())
+        ]
+        assert orphaned_publication_waits == []
 
-    with pytest.raises(RuntimeError, match="provider cleanup is still pending"):
-        await loop.respond("turn_002", Transcript(text="Again?", final=True))
-    with pytest.raises(RuntimeError, match="provider cleanup is still pending"):
-        await loop.close()
+        with pytest.raises(RuntimeError, match="provider cleanup is still pending"):
+            await loop.respond("turn_002", Transcript(text="Again?", final=True))
+        with pytest.raises(RuntimeError, match="provider cleanup is still pending"):
+            await loop.close()
 
-    inference.iterator.release_close.set()
     await asyncio.sleep(0)
     await loop.close()
 
