@@ -6,12 +6,22 @@ import json
 import sqlite3
 import sys
 import time
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
 
 from scripts.native_run_witness import NativeRunWitness, validate_origin
 from scripts.native_typed_journey import EventTracker, Journey, load_scenario, main, read_journal
+from tests.support.automatic_gc import no_automatic_gc
+
+
+@pytest.fixture(autouse=True)
+def _no_automatic_gc() -> Iterator[None]:
+    # The journeys' fakes never suspend, but their readiness, settle and turn waits are
+    # sub-second wall-clock budgets; keep a stop-the-world collection out of them.
+    with no_automatic_gc():
+        yield
 
 
 def test_scenario_accepts_followup_without_requiring_duplicate_work(tmp_path):
@@ -2320,19 +2330,27 @@ def speak_flow(text=SPEAK_TEXT, *, finals=1, pairs=(SPEAK_PAIR,), complete=True,
     return batches
 
 
+# Wall-clock budgets of a spoken step. A test that needs one to run out names it in
+# ``expiring`` and gets the short value; every other budget is SPEAK_SLACK, so a stalled
+# event loop cannot expire a wait the test expects to succeed.
+SPEAK_EXPIRY = {"turn": 0.5, "settle": 0.2, "ready": 0.3}
+SPEAK_SLACK = 4.0  # below speak()'s 5 s outer bound
+
+
 def speak_journey(tmp_path, monkeypatch, batches, *, audio_at=None, before=(), settle=None,
-                  ready_needs_audio=False):
+                  ready_needs_audio=False, expiring=()):
     """A Journey with a fake mic transport. ``audio_at[n]`` frames of worker audio arrive
-    just before the n-th events response (1-based)."""
+    just before the n-th events response (1-based). ``expiring`` names the SPEAK_EXPIRY
+    budgets the test needs to run out."""
     import scripts.native_typed_journey as client
 
+    assert set(expiring) <= set(SPEAK_EXPIRY)
     for name, value in {
         "_SPEAK_FRAME_SECONDS": 0.0,
         "_SPEAK_DRAIN_SECONDS": 0.0,
-        "_SPEAK_TURN_TIMEOUT": 0.5,
-        "_SPEAK_SETTLE_TIMEOUT": 0.2,
-        "_SPEAK_READY_TIMEOUT": 0.3,
         "_SPEAK_SETTLE_SECONDS": 0.0,
+        **{f"_SPEAK_{key.upper()}_TIMEOUT": short if key in expiring else SPEAK_SLACK
+           for key, short in SPEAK_EXPIRY.items()},
     }.items():
         monkeypatch.setattr(client, name, value)
     options = SimpleNamespace(preview_dir=tmp_path, native_profile=tmp_path,
@@ -2451,7 +2469,7 @@ def test_speak_refuses_zero_finals(tmp_path, monkeypatch):
 
 
 def test_speak_refuses_a_missing_pair(tmp_path, monkeypatch):
-    journey = passing_speak(tmp_path, monkeypatch, pairs=())
+    journey = passing_speak(tmp_path, monkeypatch, pairs=(), kwargs={"expiring": ("turn",)})
     with pytest.raises(ValueError, match="journey_speak_no_pair"):
         speak(journey)
     assert journey.speak_receipt["pairBound"] is False
@@ -2473,7 +2491,8 @@ def test_speak_refuses_an_unbound_terminal_beside_the_pair(tmp_path, monkeypatch
 
 
 def test_speak_refuses_a_turn_that_does_not_complete(tmp_path, monkeypatch):
-    journey = passing_speak(tmp_path, monkeypatch, complete=False)
+    journey = passing_speak(tmp_path, monkeypatch, complete=False,
+                            kwargs={"expiring": ("turn",)})
     with pytest.raises(ValueError, match="journey_speak_turn_incomplete"):
         speak(journey)
     assert journey.speak_receipt["pairCompleted"] is False
@@ -2540,7 +2559,8 @@ def test_speak_never_speaks_while_worker_audio_keeps_arriving_after_ready(tmp_pa
     import scripts.native_typed_journey as client
 
     cue = {call: 1 for call in range(3, 60)}  # a cue that never stops
-    journey = passing_speak(tmp_path, monkeypatch, kwargs={"audio_at": cue})
+    journey = passing_speak(tmp_path, monkeypatch,
+                            kwargs={"audio_at": cue, "expiring": ("settle",)})
     monkeypatch.setattr(client, "_SPEAK_SETTLE_SECONDS", 0.1)  # after the helper resets it
     with pytest.raises(ValueError, match="journey_speak_not_quiet"):
         speak(journey)
@@ -2762,7 +2782,7 @@ def test_speak_refuses_new_work(tmp_path, monkeypatch):
 def test_speak_requires_a_quiet_start_with_no_active_task(tmp_path, monkeypatch):
     journey = passing_speak(
         tmp_path, monkeypatch,
-        kwargs={"before": [task_state("active")], "audio_at": {4: 6}},
+        kwargs={"before": [task_state("active")], "audio_at": {4: 6}, "expiring": ("settle",)},
     )
     with pytest.raises(ValueError, match="journey_speak_not_quiet"):
         speak(journey)
@@ -2772,7 +2792,10 @@ def test_speak_requires_a_quiet_start_with_no_active_task(tmp_path, monkeypatch)
 def test_speak_requires_playback_to_settle_first(tmp_path, monkeypatch):
     import scripts.native_typed_journey as client
 
-    journey = passing_speak(tmp_path, monkeypatch, kwargs={"settle": True, "audio_at": {4: 6}})
+    journey = passing_speak(
+        tmp_path, monkeypatch,
+        kwargs={"settle": True, "audio_at": {4: 6}, "expiring": ("settle",)},
+    )
     monkeypatch.setattr(client, "_SPEAK_SETTLE_SECONDS", 60.0)
     with pytest.raises(ValueError, match="journey_speak_not_quiet"):
         speak(journey)
@@ -2781,7 +2804,10 @@ def test_speak_requires_playback_to_settle_first(tmp_path, monkeypatch):
 
 def test_speak_requires_no_open_foreground_turn_at_start(tmp_path, monkeypatch):
     before = [("first_foreground_token", {"turnId": "old_turn", "turnGeneration": 1})]
-    journey = passing_speak(tmp_path, monkeypatch, kwargs={"before": before, "audio_at": {4: 6}})
+    journey = passing_speak(
+        tmp_path, monkeypatch,
+        kwargs={"before": before, "audio_at": {4: 6}, "expiring": ("settle",)},
+    )
     with pytest.raises(ValueError, match="journey_speak_not_quiet"):
         speak(journey)
     assert journey.media == [] and journey.room.published == []  # refused before publishing
@@ -2982,7 +3008,7 @@ def test_execute_gives_a_speak_journey_exactly_the_worker_bound_voice(
 def test_speak_ignores_readiness_for_any_other_media_incarnation(tmp_path, monkeypatch, data):
     flow = speak_flow()
     flow[1] = [("voice_input_ready", data)]
-    journey = speak_journey(tmp_path, monkeypatch, flow, audio_at={4: 6})
+    journey = speak_journey(tmp_path, monkeypatch, flow, audio_at={4: 6}, expiring=("ready",))
     with pytest.raises(ValueError, match="journey_speak_not_ready"):
         speak(journey)
     assert not any(any(f.data) for f in journey.room.published[0][0].source.frames)  # no clip
@@ -3075,7 +3101,7 @@ def test_a_capture_that_never_returns_fails_the_step_and_still_runs_cleanup(
 
 
 def test_a_publish_that_never_returns_is_bounded(tmp_path, monkeypatch):
-    journey = passing_speak(tmp_path, monkeypatch)
+    journey = passing_speak(tmp_path, monkeypatch, kwargs={"expiring": ("ready",)})
 
     async def hang(track, options):
         await asyncio.Event().wait()
@@ -3135,7 +3161,8 @@ def test_without_a_silence_feed_a_pcm_gated_readiness_never_arrives(tmp_path, mo
     import scripts.native_typed_journey as client
 
     monkeypatch.setattr(client.SyntheticVoice, "start_idle", lambda self: None)
-    journey = speak_journey(tmp_path, monkeypatch, speak_flow(), ready_needs_audio=True)
+    journey = speak_journey(tmp_path, monkeypatch, speak_flow(), ready_needs_audio=True,
+                            expiring=("ready",))
     with pytest.raises(ValueError, match="journey_speak_not_ready"):
         speak(journey)
 
@@ -3143,7 +3170,7 @@ def test_without_a_silence_feed_a_pcm_gated_readiness_never_arrives(tmp_path, mo
 def test_the_silence_feed_is_bounded(tmp_path, monkeypatch):
     flow = speak_flow()
     flow[1] = []  # readiness never arrives
-    journey = speak_journey(tmp_path, monkeypatch, flow)
+    journey = speak_journey(tmp_path, monkeypatch, flow, expiring=("ready", "settle"))
     with pytest.raises(ValueError, match="journey_speak_not_ready"):
         speak(journey)
     # (ready timeout 0.3 s + settle timeout 0.2 s) / 10 ms
@@ -3185,7 +3212,7 @@ def test_the_silence_feed_is_cancelled_and_settled_when_readiness_never_arrives(
     monkeypatch.setattr(client.SyntheticVoice, "_idle", RecordingIdle.run)
     flow = speak_flow()
     flow[1] = []
-    journey = speak_journey(tmp_path, monkeypatch, flow)
+    journey = speak_journey(tmp_path, monkeypatch, flow, expiring=("ready",))
     assert idle_state_after_refusal(journey, "journey_speak_not_ready") == (True, None)
 
 
@@ -3206,7 +3233,7 @@ def test_the_silence_feed_is_bounded_by_frames_and_by_bytes(tmp_path, monkeypatc
                                   ("_SPEAK_IDLE_MAX_BYTES", 3 * 960, 3)):
         flow = speak_flow()
         flow[1] = []  # readiness never arrives, so the feed runs to its bound
-        journey = speak_journey(tmp_path, monkeypatch, flow)
+        journey = speak_journey(tmp_path, monkeypatch, flow, expiring=("ready",))
         monkeypatch.setattr(client, name, value)
         with pytest.raises(ValueError, match="journey_speak_not_ready"):
             speak(journey)
@@ -3257,7 +3284,8 @@ def test_the_silence_feed_is_settled_when_the_quiet_gate_fails(tmp_path, monkeyp
 
     monkeypatch.setattr(client.SyntheticVoice, "_idle", RecordingIdle.run)
     cue = {call: 1 for call in range(3, 60)}  # a cue that never stops: the gate times out
-    journey = speak_journey(tmp_path, monkeypatch, speak_flow(), audio_at=cue)
+    journey = speak_journey(tmp_path, monkeypatch, speak_flow(), audio_at=cue,
+                            expiring=("settle",))
     monkeypatch.setattr(client, "_SPEAK_SETTLE_SECONDS", 0.1)
     assert idle_state_after_refusal(journey, "journey_speak_not_quiet") == (True, None)
 
