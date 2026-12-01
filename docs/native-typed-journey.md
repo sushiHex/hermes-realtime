@@ -78,7 +78,7 @@ excluding any pair seen before the step. Each turn row records which in
 `terminalBinding` (`token` or `admittedInput`). A tokenless completion never
 satisfies `status`, `recall`, or `conversation` (`journey_turn_tokenless`).
 
-For a Codex turn offered task-status capability, `[codex-turn-route]` observes the
+For a Codex turn offered task-status capability, `[codex-turn-route]` on stderr observes the
 selected control category, whether its receipt became ready, yielded host-request
 and text-segment counts, suppressed deltas, and terminal/cancellation flags. It
 contains no text or identities and changes no acceptance or cleanup decision.

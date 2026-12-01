@@ -39,7 +39,9 @@ async def test_turn_route_distinguishes_silence_text_and_host_status(route, caps
         assert handler.starts == handler.cancels == handler.exact_cancels == []
     finally:
         await inference.close()
-    lines = [line for line in capsys.readouterr().out.splitlines()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = [line for line in captured.err.splitlines()
              if line.startswith("[codex-turn-route] ")]
     assert len(lines) == 1
     marker = json.loads(lines[0].removeprefix("[codex-turn-route] "))
@@ -87,7 +89,9 @@ async def test_opening_cancellation_observes_final_resolved_active_turn(capsys):
         assert [message.get("method") for message in transport.sent].count("turn/interrupt") == 1
     finally:
         await inference.close()
-    lines = [line for line in capsys.readouterr().out.splitlines()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = [line for line in captured.err.splitlines()
              if line.startswith("[codex-turn-route] ")]
     assert len(lines) == 1
     marker = json.loads(lines[0].removeprefix("[codex-turn-route] "))

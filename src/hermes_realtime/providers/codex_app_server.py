@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -1571,7 +1572,7 @@ class CodexAppServerStreamingInference:
                 "statusReady": bool(routing is not None and routing.host_status_ready),
                 "terminalObserved": bool(routing is not None and routing.terminal),
                 "cancelled": bool(active is not None and active.cancelled),
-            }, separators=(",", ":")), flush=True)
+            }, separators=(",", ":")), file=sys.stderr, flush=True)
 
     @staticmethod
     def _refuse_output(category: str) -> None:
