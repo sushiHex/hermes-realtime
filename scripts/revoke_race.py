@@ -7,13 +7,13 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 from weakref import WeakKeyDictionary
 
 from hermes_realtime.production_observation import CloseResultV1, CloseStageV1
 from scripts.candidate_source_archive_oracle import VerifiedCandidateSourceArchiveV1
 from scripts.candidate_wheel import VerifiedCandidateWheelV1
-from scripts.deterministic_equivalence import ConsentPathV1, _expected_close
+from scripts.deterministic_equivalence import _CONSENT_PATHS, _expected_close
 from scripts.packaged_scenario import (
     PackagedScenarioEvidenceV1 as RevokeRaceEvidenceV1,
 )
@@ -49,31 +49,32 @@ def _require(condition: bool, message: str) -> None:
 
 def _emit_close_refusal(consent: Any, expected: Any, observed: Any) -> None:
     """Retain bounded enum evidence, never caller-supplied text or extra fields."""
-    stages = frozenset(item.value for item in CloseStageV1)
-    results = frozenset(item.value for item in CloseResultV1)
-
-    def category(value: Any, allowed: Any) -> str:
-        return value if type(value) is str and value in allowed else "unrecognized"
-
-    def vector(value: Any) -> list[dict[str, str]]:
-        if type(value) is not list:
-            return []
-        return [
-            {
-                "stage": category(item.get("stage"), stages),
-                "result": category(item.get("result"), results),
-            }
-            if type(item) is dict else {"stage": "unrecognized", "result": "unrecognized"}
-            for item in value[:32]
-        ]
-
     with contextlib.suppress(Exception):
+        stages = frozenset(CloseStageV1)
+        results = frozenset(CloseResultV1)
+        expected_rows: list[dict[str, str]] = []
+        for item in expected[:32] if type(expected) is list else ():
+            stage = item.get("stage") if type(item) is dict else None
+            result = item.get("result") if type(item) is dict else None
+            expected_rows.append({
+                "stage": stage if type(stage) is str and stage in stages else "unrecognized",
+                "result": result if type(result) is str and result in results else "unrecognized",
+            })
+        observed_rows: list[dict[str, str]] = []
+        for item in observed[:32] if type(observed) is list else ():
+            stage = item.get("stage") if type(item) is dict else None
+            result = item.get("result") if type(item) is dict else None
+            observed_rows.append({
+                "stage": stage if type(stage) is str and stage in stages else "unrecognized",
+                "result": result if type(result) is str and result in results else "unrecognized",
+            })
         print("[revoke-close] " + json.dumps({
             "version": 1,
             "category": "close_stages_differ",
-            "consent_path": category(consent, get_args(ConsentPathV1)),
-            "expected": vector(expected),
-            "observed": vector(observed),
+            "consent_path": consent if type(consent) is str and consent in _CONSENT_PATHS
+            else "unrecognized",
+            "expected": expected_rows,
+            "observed": observed_rows,
             "observed_count": len(observed) if type(observed) is list else 0,
             "observed_kind": "list" if type(observed) is list else "unrecognized",
         }, sort_keys=True, separators=(",", ":")), file=sys.stderr, flush=True)
