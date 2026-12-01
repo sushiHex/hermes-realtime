@@ -186,13 +186,13 @@ def _validate_observations(row: Any) -> None:
         and row["host_return"] == "returned",
         "revocation host cleanup is incomplete",
     )
-    expected = _expected_close("consented", consent=row["consent_path"])
-    matches = row["close"] == expected
+    expected_close = _expected_close("consented", consent=row["consent_path"])
+    matches = row["close"] == expected_close
     try:
         _require(matches, "revocation close stages differ")
     finally:
         if not matches:
-            _emit_close_refusal(row["consent_path"], expected, row["close"])
+            _emit_close_refusal(row["consent_path"], expected_close, row["close"])
 
 
 class ObservedRevokeRaceV1:
