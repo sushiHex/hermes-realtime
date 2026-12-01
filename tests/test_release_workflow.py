@@ -307,7 +307,7 @@ def test_windows_release_jobs_provision_owner_only_temp_roots() -> None:
         workflow.split("  native-livekit:", maxsplit=1)[1],
     )
 
-    for job in windows_jobs:
+    for job, ntfs_required in zip(windows_jobs, (True, False), strict=True):
         provision_marker = "      - name: Provision owner-only Windows test temp"
         cleanup_marker = "      - name: Remove owner-only Windows test temp"
         assert job.count(provision_marker) == 1
@@ -316,7 +316,15 @@ def test_windows_release_jobs_provision_owner_only_temp_roots() -> None:
         provision = job.split(provision_marker, maxsplit=1)[1].split("\n      - name:", maxsplit=1)[
             0
         ]
-        assert "$env:RUNNER_TEMP" in provision
+        assert (
+            '$scratchRoot = [IO.Path]::GetPathRoot($env:SystemRoot)' in provision
+        ) is ntfs_required
+        assert ("$env:RUNNER_TEMP" in provision) is not ntfs_required
+        if ntfs_required:
+            assert "Get-Volume -FilePath $scratchProbe -ErrorAction Stop" in provision
+            assert "$scratchVolumes.Count -ne 1" in provision
+            assert "$scratchVolumes[0].FileSystem -cne 'NTFS'" in provision
+            assert provision.index("$scratchVolumes") < provision.index('"TEMP=$testTemp"')
         assert "[Security.Principal.WindowsPrincipal]" in provision
         assert "[Security.Principal.WindowsBuiltInRole]::Administrator" in provision
         assert "$authoritySid = 'S-1-5-32-544'" in provision
@@ -344,9 +352,15 @@ def test_windows_release_jobs_provision_owner_only_temp_roots() -> None:
 
         cleanup = job.split(cleanup_marker, maxsplit=1)[1].split("\n      - name:", maxsplit=1)[0]
         assert "if: always()" in cleanup
-        assert (
-            '$testTemp = Join-Path $env:RUNNER_TEMP "hermes-realtime-owner-only-$env:GITHUB_JOB"'
-        ) in cleanup
+        if ntfs_required:
+            assert '$scratchRoot = [IO.Path]::GetPathRoot($env:SystemRoot)' in cleanup
+            assert "storage scratch target differs" in cleanup
+            assert cleanup.index("storage scratch target differs") < cleanup.index("Remove-Item")
+        else:
+            assert (
+                '$testTemp = Join-Path $env:RUNNER_TEMP '
+                '"hermes-realtime-owner-only-$env:GITHUB_JOB"'
+            ) in cleanup
         assert "Remove-Item -LiteralPath $testTemp" in cleanup
         assert "HERMES_OWNER_ONLY_TEST_TEMP" not in cleanup
 
@@ -665,18 +679,20 @@ def test_packaged_capture_provisions_its_own_owner_only_temp() -> None:
     assert "Remove-Item -LiteralPath $testTemp" in cleanup
 
 
+@pytest.mark.parametrize("job_name", ["packaged-capture", "release-candidate"])
 @pytest.mark.parametrize("volumes,query_fails,accepted", [
     (["NTFS"], False, True), (["ReFS"], False, False),
     (["ntfs"], False, False), ([], False, False),
     (["NTFS", "NTFS"], False, False), ([None], False, False),
     (["NTFS"], True, False),
 ])
-def test_packaged_scratch_volume_check_fails_closed(volumes, query_fails, accepted):
+def test_windows_ntfs_scratch_volume_check_fails_closed(job_name, volumes, query_fails, accepted):
     shell = shutil.which("pwsh") or shutil.which("powershell.exe")
     if shell is None:
         pytest.skip("Windows PowerShell or pwsh is required for the workflow prerequisite")
     workflow = _release_workflow()
-    packaged = workflow.split("  packaged-capture:", 1)[1].split("  candidate-wheel:", 1)[0]
+    following = "candidate-wheel" if job_name == "packaged-capture" else "native-livekit"
+    packaged = workflow.split("  " + job_name + ":", 1)[1].split("  " + following + ":", 1)[0]
     assert "$scratchVolumes =" in packaged
     check = packaged.split("$scratchVolumes =", 1)[1].split(
         "Remove-Item -LiteralPath $probe", 1)[0]
@@ -698,17 +714,19 @@ def test_packaged_scratch_volume_check_fails_closed(volumes, query_fails, accept
     assert result.stdout.strip() == ("accepted" if accepted else "refused")
 
 
+@pytest.mark.parametrize("job_name", ["packaged-capture", "release-candidate"])
 @pytest.mark.parametrize("job,accepted", [
     ("packaged-capture", True), ("nested/other", False), ("../../outside", False),
 ])
-def test_packaged_scratch_target_is_one_named_child_of_system_volume(job, accepted):
+def test_windows_ntfs_scratch_target_is_one_named_child_of_system_volume(job_name, job, accepted):
     if os.name != "nt":
         pytest.skip("Windows path semantics are required for the workflow scratch target")
     shell = shutil.which("pwsh") or shutil.which("powershell.exe")
     if shell is None:
         pytest.skip("Windows PowerShell or pwsh is required for the workflow prerequisite")
-    packaged = _release_workflow().split("  packaged-capture:", 1)[1].split(
-        "  candidate-wheel:", 1)[0]
+    following = "candidate-wheel" if job_name == "packaged-capture" else "native-livekit"
+    packaged = _release_workflow().split("  " + job_name + ":", 1)[1].split(
+        "  " + following + ":", 1)[0]
     selection = packaged.split("$scratchRoot =", 1)[1].split(
         "if (Test-Path -LiteralPath $testTemp)", 1)[0]
     script = ("$ErrorActionPreference='Stop'\n$env:SystemRoot='C:\\Windows'\n"
