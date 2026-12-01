@@ -6,7 +6,9 @@ import base64
 import csv
 import hashlib
 import io
+import json
 import zipfile
+from unittest.mock import Mock
 
 import pytest
 
@@ -460,6 +462,63 @@ def test_revoke_close_admits_consent_settlement_only_when_consent_settled_after_
     else:
         with pytest.raises(ValueError):
             _validate_observations(row)
+
+
+@pytest.mark.parametrize(
+    "close", ["synthetic-private-value", [{"stage": "synthetic-private-value"}] * 100]
+)
+def test_close_refusal_emits_one_bounded_enum_only_marker(close: object, capsys) -> None:
+    from scripts.revoke_race import _validate_observations
+
+    row = _observations()
+    row["close"] = close
+    with pytest.raises(ValueError, match="revocation close stages differ"):
+        _validate_observations(row)
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("[revoke-close] ")
+    assert "synthetic-private-value" not in lines[0]
+    assert len(lines[0]) <= 8192
+    facts = json.loads(lines[0].removeprefix("[revoke-close] "))
+    assert facts == {
+        "version": 1,
+        "category": "close_stages_differ",
+        "consent_path": "activated",
+        "expected": _close(_ACTIVATED_CLOSE),
+        "observed": [{"stage": "unrecognized", "result": "unrecognized"}] * (
+            32 if type(close) is list else 0
+        ),
+        "observed_count": 100 if type(close) is list else 0,
+        "observed_kind": "list" if type(close) is list else "unrecognized",
+    }
+
+
+def test_close_marker_retains_safe_stage_order_and_is_absent_on_success(capsys) -> None:
+    from scripts.revoke_race import _validate_observations
+
+    row = _observations()
+    _validate_observations(row)
+    assert capsys.readouterr().err == ""
+    row["consent_path"] = "settled_after_timeout"
+    with pytest.raises(ValueError, match="revocation close stages differ"):
+        _validate_observations(row)
+    facts = json.loads(capsys.readouterr().err.removeprefix("[revoke-close] "))
+    assert facts["consent_path"] == "settled_after_timeout"
+    assert facts["expected"] == _close(_SETTLED_CLOSE)
+    assert facts["observed"] == _close(_ACTIVATED_CLOSE)
+
+
+def test_close_marker_sink_failure_preserves_original_refusal(monkeypatch) -> None:
+    from scripts import revoke_race
+
+    row = _observations()
+    row["close"] = []
+    sink = Mock()
+    sink.write.side_effect = RuntimeError("synthetic-sink-failure")
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.stderr", sink)
+        with pytest.raises(ValueError, match="revocation close stages differ"):
+            revoke_race._validate_observations(row)
 
 
 @pytest.mark.parametrize(
