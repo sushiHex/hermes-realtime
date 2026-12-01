@@ -359,6 +359,59 @@ owner then writes
 [acceptance procedure](native-preview-acceptance.md) lists what to observe and record
 from there.
 
+### Detect and recover a stopped preview
+
+A ready receipt records startup; it does not establish that the owner is still
+running after a reboot. Check availability without starting or stopping anything:
+
+```powershell
+& $previewPython -I -B scripts/preview_recovery.py status --output "<previous-output>"
+```
+
+`owner_absent` detects a missing owner. Exit 0 and `ready: true` require a live
+owner, the supervisor's ready receipt, all three service roles in its current
+process tree, the host's bound readiness receipt, and credential-free host HTTP
+readiness. Strict
+plans also verify all four listener process owners against the corresponding roles,
+with API and companion listeners owned by the same gateway process. Terminal or
+stop markers take precedence and are checked again after the health probe.
+DEV plans retain their documented weaker receipt/HTTP checks and do not establish
+kernel listener ownership. A reused PID or an accepting foreign endpoint alone is
+never sufficient. Invalid bindings or unavailable observations fail with exit 1
+and a bounded `refused` category. This checks service availability; use the browser
+for conversation acceptance.
+
+For a stopped owner, recover with one command and a fresh output destination:
+
+```powershell
+& $previewPython -I -B scripts/preview_recovery.py restart `
+  --previous "<previous-output>" --output "<new-output>"
+```
+
+This reuses the previous hash-bound plan, changes only `output`, preserves its
+`state_root`, and runs the maintained previous-stop verifier, `prepare`, `finalize`
+and `launch`. Source, wheel, installed runtime, credentials and speech assets must
+still satisfy the original plan; this command does not upgrade a preview. It does
+not stop a running owner or kill any process. It accepts only a clean stopped run
+or a proven abandoned run with an empty or absent task journal. A reused/live PID,
+foreign listener, held lock, uncertain task, failed cleanup receipt or drifted
+input refuses recovery. Never edit a receipt or clear a task journal to pass.
+
+Success returns `ready: true` only after the new owner's readiness receipt and the
+same credential-free live-health checks used by `status`. A terminal receipt or a
+180-second readiness bound returns
+failure. A readiness timeout does not stop the newly launched owner; inspect its
+receipts before retrying. Failures print the fixed operator action
+`inspect_previous_and_new_receipts`; consult the private preparation/result receipts
+and use the existing `stop` command for any new owner still running. Failed
+preparation leaves the destination for inspection; choose a new destination for a
+later attempt. Saved state is never copied, deleted, adopted or reset by recovery.
+
+Synthetic tests exercise recorded abandoned-run recovery through the actual
+preparation and finalization functions, with process observations, preflight and
+launch replaced. They prove refusal and byte preservation, not a real reboot,
+provider readiness, microphone acceptance or GPU recovery.
+
 ### A host that ends itself
 
 A host that can no longer work ends itself with status 75 after saving the conversation
