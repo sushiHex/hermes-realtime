@@ -1,5 +1,8 @@
 import ast
+import base64
 import os
+import shutil
+import subprocess
 from pathlib import Path
 from runpy import run_path
 
@@ -632,9 +635,23 @@ def test_packaged_capture_provisions_its_own_owner_only_temp() -> None:
     provision = packaged_job.split(provision_marker, maxsplit=1)[1].split(
         "\n      - name:", maxsplit=1
     )[0]
-    assert (
-        '$testTemp = Join-Path $env:RUNNER_TEMP "hermes-realtime-owner-only-$env:GITHUB_JOB"'
-    ) in provision
+    scratch = '$scratchRoot = [IO.Path]::GetPathRoot($env:SystemRoot)'
+    target = ('$testTemp = [IO.Path]::GetFullPath((Join-Path $scratchRoot '
+              '"hermes-realtime-owner-only-$env:GITHUB_JOB"))')
+    assert scratch in provision and target in provision
+    assert "$env:RUNNER_TEMP" not in provision
+    assert "[IO.Path]::GetDirectoryName($testTemp)" in provision
+    assert provision.index("storage scratch target differs") < provision.index("Remove-Item")
+    assert "[Security.Principal.WindowsBuiltInRole]::Administrator" in provision
+    assert "$authoritySid = 'S-1-5-32-544'" in provision
+    assert "/inheritance:r" in provision and "/grant:r" in provision and "/setowner" in provision
+    assert "_path_grants_only_owner" in provision
+    assert 'New-Item -ItemType File -Path $scratchProbe' in provision
+    assert provision.index("_path_grants_only_owner") < provision.index("$scratchVolumes")
+    assert provision.index("$scratchVolumes") < provision.index('"TEMP=$testTemp"')
+    assert "Get-Volume -FilePath $scratchProbe -ErrorAction Stop" in provision
+    assert "$scratchVolumes.Count -ne 1" in provision
+    assert "$scratchVolumes[0].FileSystem -cne 'NTFS'" in provision
     assert '"TEMP=$testTemp"' in provision
     assert '"TMP=$testTemp"' in provision
 
@@ -642,10 +659,68 @@ def test_packaged_capture_provisions_its_own_owner_only_temp() -> None:
         "\n      - name:", maxsplit=1
     )[0]
     assert "if: always()" in cleanup
-    assert (
-        '$testTemp = Join-Path $env:RUNNER_TEMP "hermes-realtime-owner-only-$env:GITHUB_JOB"'
-    ) in cleanup
+    assert scratch in cleanup and target in cleanup
+    assert "[IO.Path]::GetDirectoryName($testTemp)" in cleanup
+    assert cleanup.index("storage scratch target differs") < cleanup.index("Remove-Item")
     assert "Remove-Item -LiteralPath $testTemp" in cleanup
+
+
+@pytest.mark.parametrize("volumes,query_fails,accepted", [
+    (["NTFS"], False, True), (["ReFS"], False, False),
+    (["ntfs"], False, False), ([], False, False),
+    (["NTFS", "NTFS"], False, False), ([None], False, False),
+    (["NTFS"], True, False),
+])
+def test_packaged_scratch_volume_check_fails_closed(volumes, query_fails, accepted):
+    shell = shutil.which("pwsh") or shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell or pwsh is required for the workflow prerequisite")
+    workflow = _release_workflow()
+    packaged = workflow.split("  packaged-capture:", 1)[1].split("  candidate-wheel:", 1)[0]
+    assert "$scratchVolumes =" in packaged
+    check = packaged.split("$scratchVolumes =", 1)[1].split(
+        "Remove-Item -LiteralPath $probe", 1)[0]
+    check = "$scratchVolumes =" + check
+    # Execute the actual workflow check; the fake volume query performs no I/O.
+    rows = ",".join("[pscustomobject]@{FileSystem=" + (
+        "$null" if item is None else "'" + item + "'") + "}" for item in volumes)
+    fake_query = "throw 'synthetic volume query failure'" if query_fails else "@(" + rows + ")"
+    script = ("$ErrorActionPreference='Stop'\n"
+              "function Get-Volume { param($FilePath,$ErrorAction) " + fake_query + " }\n"
+              "$scratchProbe='synthetic-volume-probe'\ntry {\n" + check
+              + "\nWrite-Output 'accepted'; exit 0 } catch { Write-Output 'refused'; exit 1 }")
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-EncodedCommand",
+         base64.b64encode(script.encode("utf-16-le")).decode("ascii")],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == (0 if accepted else 1)
+    assert result.stdout.strip() == ("accepted" if accepted else "refused")
+
+
+@pytest.mark.parametrize("job,accepted", [
+    ("packaged-capture", True), ("nested/other", False), ("../../outside", False),
+])
+def test_packaged_scratch_target_is_one_named_child_of_system_volume(job, accepted):
+    if os.name != "nt":
+        pytest.skip("Windows path semantics are required for the workflow scratch target")
+    shell = shutil.which("pwsh") or shutil.which("powershell.exe")
+    if shell is None:
+        pytest.skip("Windows PowerShell or pwsh is required for the workflow prerequisite")
+    packaged = _release_workflow().split("  packaged-capture:", 1)[1].split(
+        "  candidate-wheel:", 1)[0]
+    selection = packaged.split("$scratchRoot =", 1)[1].split(
+        "if (Test-Path -LiteralPath $testTemp)", 1)[0]
+    script = ("$ErrorActionPreference='Stop'\n$env:SystemRoot='C:\\Windows'\n"
+              "$env:GITHUB_JOB='" + job + "'\ntry {\n$scratchRoot =" + selection
+              + "\nWrite-Output 'accepted'; exit 0 } catch { Write-Output 'refused'; exit 1 }")
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-EncodedCommand",
+         base64.b64encode(script.encode("utf-16-le")).decode("ascii")],
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == (0 if accepted else 1)
+    assert result.stdout.strip() == ("accepted" if accepted else "refused")
 
 
 def test_linux_null_capture_consumes_the_single_hash_identified_candidate_wheel() -> None:
