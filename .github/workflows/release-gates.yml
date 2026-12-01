@@ -298,7 +298,9 @@ jobs:
   release-candidate:
     name: Hermetic release candidate
     runs-on: windows-latest
-    timeout-minutes: 30
+    # The default suite alone exceeded 27 minutes; setup and release checks follow.
+    # Inner test, operation, and cleanup deadlines remain unchanged.
+    timeout-minutes: 60
     steps:
       # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

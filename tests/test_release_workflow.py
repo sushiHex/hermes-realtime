@@ -15,6 +15,24 @@ def _release_workflow() -> str:
     ).read_text(encoding="utf-8")
 
 
+def test_job_budgets_leave_room_for_the_hermetic_release_tail_only() -> None:
+    budgets: dict[str, int] = {}
+    job: str | None = None
+    for line in _release_workflow().splitlines():
+        if line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
+            job = line.strip().removesuffix(":")
+        if line.startswith("    timeout-minutes:"):
+            assert job is not None and job not in budgets
+            budgets[job] = int(line.partition(":")[2])
+    assert budgets == {
+        "packaged-capture": 30,
+        "candidate-wheel": 20,
+        "linux-null-capture": 20,
+        "release-candidate": 60,
+        "native-livekit": 30,
+    }
+
+
 def _logical_requirements(path: Path) -> list[str]:
     logical: list[str] = []
     current = ""
