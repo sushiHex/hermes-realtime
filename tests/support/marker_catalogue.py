@@ -83,6 +83,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "codex-tool-refusal": {
         "src/hermes_realtime/providers/codex_app_server.py": 2,
     },
+    "codex-turn-route": {
+        "src/hermes_realtime/providers/codex_app_server.py": 1,
+    },
     "confirmed-natural-probe": {
         "scripts/probe_confirmed_natural_work.py": 1,
     },
@@ -1134,6 +1137,9 @@ READERS: dict[str, dict[str, int]] = {
         "scripts/rehearse_desktop_mvp.py": 1,
     },
     "codex-output-refusal": {
+        "scripts/lookup_backend_logs.py": 2,
+    },
+    "codex-turn-route": {
         "scripts/lookup_backend_logs.py": 2,
     },
     "foreground-failure": {

@@ -1562,10 +1562,15 @@ class CodexAppServerStreamingInference:
         # Losing an observation cannot replace the stream or its cleanup outcome.
         with suppress(Exception):
             print("[codex-turn-route] " + json.dumps({
-                "version": 1, "selection": selection, **counts,
-                "statusReady": routing is not None and routing.host_status_ready,
-                "terminalObserved": routing is not None and routing.terminal,
-                "cancelled": active is not None and active.cancelled,
+                "version": 1, "selection": selection,
+                "hostStatusRequests": int(counts["hostStatusRequests"]),
+                "hostCancelRequests": int(counts["hostCancelRequests"]),
+                "hostProposals": int(counts["hostProposals"]),
+                "textSegments": int(counts["textSegments"]),
+                "suppressedDeltas": int(counts["suppressedDeltas"]),
+                "statusReady": bool(routing is not None and routing.host_status_ready),
+                "terminalObserved": bool(routing is not None and routing.terminal),
+                "cancelled": bool(active is not None and active.cancelled),
             }, separators=(",", ":")), flush=True)
 
     @staticmethod
