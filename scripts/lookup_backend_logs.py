@@ -75,6 +75,22 @@ def _codex_output_refusal_category(raw: bytes) -> str:
     return "codex_output_refusal_" + value["refusal"]
 
 
+def _codex_turn_route(raw: bytes) -> dict[str, Any]:
+    value = json.loads(raw, object_pairs_hook=_unique_fields)
+    counts = {"hostStatusRequests", "hostCancelRequests", "hostProposals",
+              "textSegments", "suppressedDeltas"}
+    flags = {"statusReady", "terminalObserved", "cancelled"}
+    if (type(value) is not dict or set(value) != counts | flags | {"version", "selection"}
+            or type(value["version"]) is not int or value["version"] != 1
+            or type(value["selection"]) is not str
+            or value["selection"] not in {"none", "task_status", "cancel_work", "start_work"}
+            or any(type(value[key]) is not bool for key in flags)
+            or any(type(value[key]) is not int or not 0 <= value[key] <= 65535
+                   for key in counts)):
+        raise ValueError("invalid Codex turn route diagnostic")
+    return value
+
+
 def _startup_failure_category(raw: bytes, host: bool) -> str:
     value = json.loads(raw, object_pairs_hook=_unique_fields)
     fields = {"version", "stage", "failure_kind"} if host else {"version", "category"}
@@ -100,6 +116,8 @@ class CappedCapture:
         self._pending = bytearray()
         self._dropping = False
         self.categories: dict[str, Any] = {}
+        self.codex_turn_routes: list[dict[str, Any]] = []
+        self.codex_turn_routes_dropped = 0
         self.first_bytes_ns: int | None = None
         self.last_bytes_ns: int | None = None
 
@@ -134,6 +152,23 @@ class CappedCapture:
                     self._pending.clear()
 
     def _line(self, raw: Any, now: Any) -> Any:
+        route_prefix = b"[codex-turn-route] "
+        if raw.startswith(route_prefix):
+            try:
+                route = _codex_turn_route(raw[len(route_prefix):])
+            except (ValueError, TypeError, RecursionError):
+                name = "codex_turn_route_invalid"
+                item = self.categories.setdefault(name, {"count": 0, "first_ns": now,
+                                                         "last_ns": now})
+                item["count"] = min(1000000, item["count"] + 1)
+                item["last_ns"] = now
+            else:
+                if len(self.codex_turn_routes) < 12:
+                    self.codex_turn_routes.append(route)
+                else:
+                    self.codex_turn_routes_dropped = min(
+                        1000000, self.codex_turn_routes_dropped + 1)
+            return
         for prefix, (label, allowed) in _CREDENTIAL_MARKERS.items():
             if raw.startswith(prefix):
                 name = "credential_failure_invalid"
@@ -222,6 +257,9 @@ class CappedCapture:
             "first_bytes_ns": self.first_bytes_ns,
             "last_bytes_ns": self.last_bytes_ns,
             "timestamps_are_drain_observations": True,
+            **({"codex_turn_routes": self.codex_turn_routes,
+                "codex_turn_routes_dropped": self.codex_turn_routes_dropped}
+               if self.codex_turn_routes or self.codex_turn_routes_dropped else {}),
         }
 
 
