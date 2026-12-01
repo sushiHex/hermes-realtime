@@ -33,6 +33,11 @@ def _live_health(output: Path) -> str:
         and not (output / "stop.request").exists(),
         "recovery_owner_stopping",
     )
+    receipt = cutover._read_json_file(output / "ready-receipt.private.json")
+    cutover.require(
+        receipt.get("category") == "ready" and receipt.get("ready") is True,
+        "recovery_ready_receipt",
+    )
     cutover.require(_owner_running(output), "recovery_owner_absent")
     owner = int(cutover._read(output / "supervisor.pid.private.txt", 32).decode("ascii"))
     members = descendants(process_table(), {owner})
@@ -45,9 +50,17 @@ def _live_health(output: Path) -> str:
     ready = cutover._read_json_file(output / "host-ready.private.json")
     host = require_host_readiness(ready, root_pid=pids["host"], members=members)
     if not cutover._dev_readiness(plan):
+        api_rows = cutover._listener_rows(plan.ports["api"])
+        companion_rows = cutover._listener_rows(plan.ports["companion"])
+        cutover.require(len(api_rows) == 1 and len(companion_rows) == 1, "endpoint_owner")
+        cutover._require_owned_endpoint_rows(
+            api_rows + companion_rows,
+            pids["gateway"],
+            members,
+            2,
+            role_pids=cutover._owned_role_members(pids["gateway"], members),
+        )
         for port, root in (
-            ("api", pids["gateway"]),
-            ("companion", pids["gateway"]),
             ("livekit", pids["livekit"]),
             ("host", host),
         ):
@@ -56,10 +69,14 @@ def _live_health(output: Path) -> str:
                 root,
                 members,
                 1,
-                role_pids=cutover._owned_role_members(root, members),
             )
     # http.client does not follow redirects; this probe carries no bearer or cookies.
     cutover._require_host_http_ready(plan.ports["host"])
+    cutover.require(
+        not (output / "result-receipt.private.json").exists()
+        and not (output / "stop.request").exists(),
+        "recovery_owner_stopping",
+    )
     return "unavailable" if cutover._dev_readiness(plan) else "verified"
 
 

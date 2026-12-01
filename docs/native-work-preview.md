@@ -369,9 +369,12 @@ running after a reboot. Check availability without starting or stopping anything
 ```
 
 `owner_absent` detects a missing owner. Exit 0 and `ready: true` require a live
-owner, all three service roles in its current process tree, the host's bound
-readiness receipt, and credential-free host HTTP readiness. Strict
-plans also verify all four listener process owners against the corresponding roles.
+owner, the supervisor's ready receipt, all three service roles in its current
+process tree, the host's bound readiness receipt, and credential-free host HTTP
+readiness. Strict
+plans also verify all four listener process owners against the corresponding roles,
+with API and companion listeners owned by the same gateway process. Terminal or
+stop markers take precedence and are checked again after the health probe.
 DEV plans retain their documented weaker receipt/HTTP checks and do not establish
 kernel listener ownership. A reused PID or an accepting foreign endpoint alone is
 never sufficient. Invalid bindings or unavailable observations fail with exit 1

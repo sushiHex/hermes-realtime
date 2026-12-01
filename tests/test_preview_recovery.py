@@ -16,6 +16,7 @@ from tests.test_preview_cutover import (
 def case(tmp_path, monkeypatch):
     path, _ = _plan(tmp_path)
     old = _abandoned_previous(tmp_path, path)
+    (old / "ready-receipt.private.json").write_text('{"category":"ready","ready":true}')
     plan = cutover.load_plan(old / "plan.private.json")
     prepared = {"plan": json.loads((old / "plan.private.json").read_text())}
     monkeypatch.setattr(cutover, "_active_plan", lambda _: (plan, prepared, old))
@@ -200,7 +201,11 @@ def test_status_reports_healthy_only_after_live_health_proof(case, monkeypatch):
     assert checks == ["verified"]
 
 
-@pytest.mark.parametrize("fault", [None, "foreign_host", "wrong_gateway", "dead_role"])
+@pytest.mark.parametrize("fault", [
+    None, "foreign_host", "wrong_gateway", "dead_role", "missing_ready", "split_gateway",
+    "stop_during_probe", "result_during_probe", "missing_api_duplicate_companion",
+    "livekit_descendant", "host_descendant",
+])
 def test_live_health_binds_listeners_and_host_to_owner_tree(case, monkeypatch, fault):
     from scripts import rehearse_desktop_mvp
 
@@ -209,10 +214,23 @@ def test_live_health_binds_listeners_and_host_to_owner_tree(case, monkeypatch, f
     table = {104: (0, "owner"), 101: (104, "gateway"), 102: (104, "host"), 103: (104, "livekit")}
     if fault == "dead_role":
         del table[103]
+    if fault == "split_gateway":
+        table[105] = (101, "gateway-child")
+    if fault == "livekit_descendant":
+        table[105] = (103, "livekit-child")
+    if fault == "host_descendant":
+        table[105] = (102, "host-child")
+    if fault == "missing_ready":
+        (old / "ready-receipt.private.json").unlink()
     monkeypatch.setattr(rehearse_desktop_mvp, "process_table", lambda: table)
     plan = cutover.load_plan(old / "plan.private.json")
 
     def listeners(port):
+        if fault == "missing_api_duplicate_companion":
+            if port == plan.ports["api"]:
+                return []
+            if port == plan.ports["companion"]:
+                return [("127.0.0.1", 101), ("127.0.0.1", 101)]
         role = {
             plan.ports["api"]: 101,
             plan.ports["companion"]: 101,
@@ -223,17 +241,35 @@ def test_live_health_binds_listeners_and_host_to_owner_tree(case, monkeypatch, f
             role = 999
         if fault == "foreign_host" and port == plan.ports["host"]:
             role = 999
+        if fault == "split_gateway" and port == plan.ports["companion"]:
+            role = 105
+        if fault == "livekit_descendant" and port == plan.ports["livekit"]:
+            role = 105
+        if fault == "host_descendant" and port == plan.ports["host"]:
+            role = 105
         return [("127.0.0.1", role)]
 
     monkeypatch.setattr(cutover, "_listener_rows", listeners)
     http_checks = []
-    monkeypatch.setattr(cutover, "_require_host_http_ready", lambda _: http_checks.append("http"))
+    def probe(_):
+        http_checks.append("http")
+        if fault == "stop_during_probe":
+            (old / "stop.request").touch()
+        if fault == "result_during_probe":
+            (old / "result-receipt.private.json").write_text("{}")
+
+    monkeypatch.setattr(cutover, "_require_host_http_ready", probe)
     (old / "host-ready.private.json").write_text('{"version":1,"ready":true,"pid":102}')
     if fault:
-        category = "recovery_role_owner" if fault == "dead_role" else "endpoint_owner"
+        category = {
+            "dead_role": "recovery_role_owner",
+            "missing_ready": "receipt_file",
+            "stop_during_probe": "recovery_owner_stopping",
+            "result_during_probe": "recovery_owner_stopping",
+        }.get(fault, "endpoint_owner")
         with pytest.raises(ValueError, match=category):
             recovery._live_health(old)
-        assert http_checks == []
+        assert http_checks == (["http"] if fault.endswith("during_probe") else [])
     else:
         recovery._live_health(old)
         assert http_checks == ["http"]
