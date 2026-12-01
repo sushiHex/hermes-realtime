@@ -3422,7 +3422,7 @@ def fresh_token(pair=FRESH_PAIR):
 
 
 def barge_journey(tmp_path, monkeypatch, *, pre=None, post=None, response_frames=3,
-                  quiesce_audio_polls=0, after_frames=0, before=()):
+                  quiesce_audio_polls=0, after_frames=0, before=(), expiring=()):
     """A Journey with a fake mic transport and a state-driven fake host.
 
     Events before the Stop's injection start come from ``pre``; afterwards from ``post``, one
@@ -3433,11 +3433,18 @@ def barge_journey(tmp_path, monkeypatch, *, pre=None, post=None, response_frames
     """
     import scripts.native_typed_journey as client
 
+    # Only waits deliberately exercised to expiry stay short (as in speak_journey).
+    expiry = {
+        "speak_turn": 1.0, "speak_settle": 0.5, "speak_ready": 1.0,
+        "barge_precondition": 0.4, "barge_interrupt": 1.0,
+    }
+    assert set(expiring) <= set(expiry)
     for name, value in {
-        "_SPEAK_FRAME_SECONDS": 0.0, "_SPEAK_DRAIN_SECONDS": 0.0, "_SPEAK_TURN_TIMEOUT": 1.0,
-        "_SPEAK_SETTLE_TIMEOUT": 0.5, "_SPEAK_READY_TIMEOUT": 1.0, "_SPEAK_SETTLE_SECONDS": 0.0,
+        "_SPEAK_FRAME_SECONDS": 0.0, "_SPEAK_DRAIN_SECONDS": 0.0,
+        "_SPEAK_SETTLE_SECONDS": 0.0,
         "_BARGE_MIN_TARGET_MS": 50, "_BARGE_BUDGET_MS": 500, "_BARGE_QUIET_MS": 400,
-        "_BARGE_PRECONDITION_TIMEOUT": 0.4, "_BARGE_INTERRUPT_TIMEOUT": 1.0,
+        **{f"_{key.upper()}_TIMEOUT": short if key in expiring else SPEAK_SLACK
+           for key, short in expiry.items()},
     }.items():
         monkeypatch.setattr(client, name, value)
     options = SimpleNamespace(preview_dir=tmp_path, native_profile=tmp_path,
@@ -3562,13 +3569,15 @@ def test_a_target_that_ends_first_is_inconclusive_and_nothing_is_injected(tmp_pa
 
 
 def test_stop_is_not_injected_before_target_has_enough_audio(tmp_path, monkeypatch):
-    journey = barge_journey(tmp_path, monkeypatch, response_frames=0)
+    journey = barge_journey(tmp_path, monkeypatch, response_frames=0,
+                            expiring=("barge_precondition",))
     receipt = refused(journey, "journey_barge_precondition")
     assert receipt["stopInjected"] is False
 
 
 def test_stop_is_not_injected_before_target_is_playable(tmp_path, monkeypatch):
-    journey = barge_journey(tmp_path, monkeypatch, pre=barge_pre(playable=False))
+    journey = barge_journey(tmp_path, monkeypatch, pre=barge_pre(playable=False),
+                            expiring=("barge_precondition",))
     receipt = refused(journey, "journey_barge_precondition")
     assert receipt["stopInjected"] is False
 
@@ -3636,7 +3645,8 @@ def test_a_target_that_both_interrupts_and_completes_fails(tmp_path, monkeypatch
 
 
 def test_a_target_that_is_never_interrupted_fails(tmp_path, monkeypatch):
-    journey = barge_journey(tmp_path, monkeypatch, post=barge_post(interrupted=False))
+    journey = barge_journey(tmp_path, monkeypatch, post=barge_post(interrupted=False),
+                            expiring=("barge_interrupt",))
     receipt = refused(journey, "journey_barge_target_not_interrupted")
     assert receipt["targetInterrupted"] is False
 
@@ -3761,7 +3771,7 @@ def test_the_barge_silence_feed_is_cancelled_and_settled_when_readiness_never_ar
     monkeypatch.setattr(client.SyntheticVoice, "_idle", RecordingIdle.run)
     pre = barge_pre()
     pre[1] = []  # readiness never arrives
-    journey = barge_journey(tmp_path, monkeypatch, pre=pre)
+    journey = barge_journey(tmp_path, monkeypatch, pre=pre, expiring=("speak_ready",))
 
     async def run():
         with pytest.raises(ValueError, match="journey_speak_not_ready"):
@@ -4183,7 +4193,7 @@ def task_post(text=CANCEL_SPOKEN, *, vad=True, finals=1, cancelling=True, termin
 
 
 def task_journey(tmp_path, monkeypatch, *, pre=None, post=None, before=(), settle=0.0,
-                 witness="cancelled", journal=()):
+                 witness="cancelled", journal=(), expiring=()):
     """A Journey with a fake mic transport and a state-driven fake host.
 
     Events before the cancellation's injection cursor come from ``pre``; afterwards from
@@ -4192,11 +4202,17 @@ def task_journey(tmp_path, monkeypatch, *, pre=None, post=None, before=(), settl
     """
     import scripts.native_typed_journey as client
 
+    # Only waits deliberately exercised to expiry stay short (as in speak_journey).
+    expiry = {
+        "speak_turn": 1.0, "speak_settle": 0.5, "speak_ready": 1.0,
+        "task_dispatch": 0.6, "task_quiet": 0.6, "task_cancel": 0.6,
+    }
+    assert set(expiring) <= set(expiry)
     for name, value in {
-        "_SPEAK_FRAME_SECONDS": 0.0, "_SPEAK_DRAIN_SECONDS": 0.0, "_SPEAK_TURN_TIMEOUT": 1.0,
-        "_SPEAK_SETTLE_TIMEOUT": 0.5, "_SPEAK_READY_TIMEOUT": 1.0,
-        "_SPEAK_SETTLE_SECONDS": settle, "_TASK_DISPATCH_TIMEOUT": 0.6,
-        "_TASK_QUIET_TIMEOUT": 0.6, "_TASK_CANCEL_TIMEOUT": 0.6,
+        "_SPEAK_FRAME_SECONDS": 0.0, "_SPEAK_DRAIN_SECONDS": 0.0,
+        "_SPEAK_SETTLE_SECONDS": settle,
+        **{f"_{key.upper()}_TIMEOUT": short if key in expiring else SPEAK_SLACK
+           for key, short in expiry.items()},
     }.items():
         monkeypatch.setattr(client, name, value)
     options = SimpleNamespace(preview_dir=tmp_path, native_profile=tmp_path,
@@ -4313,7 +4329,8 @@ def test_speak_task_refuses_wrong_dispatch_words(tmp_path, monkeypatch, text, ca
 @pytest.mark.parametrize("finals,category", [(0, "journey_speak_finals"),
                                              (2, "journey_speak_finals")])
 def test_speak_task_refuses_zero_or_two_dispatch_finals(tmp_path, monkeypatch, finals, category):
-    journey = task_journey(tmp_path, monkeypatch, pre=task_pre(finals=finals))
+    journey = task_journey(tmp_path, monkeypatch, pre=task_pre(finals=finals),
+                            expiring=("task_dispatch",) if finals == 0 else ())
     task_refused(journey, category)
 
 
@@ -4324,7 +4341,7 @@ def test_speak_task_refuses_a_dispatch_with_no_voice_activity(tmp_path, monkeypa
 
 def test_speak_task_refuses_when_no_task_or_no_admission_appears(tmp_path, monkeypatch):
     for pre in (task_pre(task=False), task_pre(admission=False)):
-        journey = task_journey(tmp_path, monkeypatch, pre=pre)
+        journey = task_journey(tmp_path, monkeypatch, pre=pre, expiring=("task_dispatch",))
         task_refused(journey, "journey_task_not_dispatched")
         monkeypatch.undo()
 
@@ -4405,7 +4422,7 @@ def test_a_competing_active_task_at_the_first_cancel_speech_frame_aborts(tmp_pat
 
 
 def test_a_pending_admission_blocks_the_quiet_session_and_the_cancel(tmp_path, monkeypatch):
-    journey = task_journey(tmp_path, monkeypatch)
+    journey = task_journey(tmp_path, monkeypatch, expiring=("task_quiet",))
     journey.journal["pending"] = 1  # a dispatch that is not yet an accepted admission
     task_refused(journey, "journey_task_not_quiet")
 
@@ -4434,7 +4451,8 @@ def test_an_open_foreground_turn_that_never_closes_is_not_quiet(tmp_path, monkey
     ack = {"turnId": "ack_turn", "turnGeneration": 1}
     pre = task_pre()
     pre[3] = [*pre[3], ("first_foreground_token", ack)]  # opened and never closed
-    task_refused(task_journey(tmp_path, monkeypatch, pre=pre), "journey_task_not_quiet")
+    task_refused(task_journey(tmp_path, monkeypatch, pre=pre,
+                            expiring=("task_quiet",)), "journey_task_not_quiet")
 
 
 @pytest.mark.parametrize("text,category", [
@@ -4500,7 +4518,7 @@ def test_a_cancel_visible_only_as_a_terminal_result_is_not_accepted(tmp_path, mo
 
 def test_a_cancel_that_never_arrives_is_not_accepted(tmp_path, monkeypatch):
     post = task_post(cancelling=False, terminal=False)
-    journey = task_journey(tmp_path, monkeypatch, post=post)
+    journey = task_journey(tmp_path, monkeypatch, post=post, expiring=("task_cancel",))
     task_refused(journey, "journey_task_cancel_unobserved")
     assert journey.witness_reads == []
 
@@ -4785,7 +4803,7 @@ def confirm_dispatches(a=(), b=()):
 
 
 def confirm_journey(tmp_path, monkeypatch, *, phases=None, pre=(), dispatches=None,
-                    witness=None, live=None, before=(), journal=()):
+                    witness=None, live=None, before=(), journal=(), expiring=()):
     """A Journey with a fake mic transport and a state-driven fake host.
 
     Typed inputs answer with their dispatch (or a cleanup cancellation) at the next poll.
@@ -4794,12 +4812,20 @@ def confirm_journey(tmp_path, monkeypatch, *, phases=None, pre=(), dispatches=No
     """
     import scripts.native_typed_journey as client
 
+    # The No-drain observation window below intentionally runs out on passing paths;
+    # other waits stay short only when the test names their expiry.
+    expiry = {
+        "speak_turn": 1.0, "speak_settle": 0.5, "speak_ready": 1.0,
+        "task_dispatch": 0.6, "task_quiet": 0.6, "task_cancel": 0.6,
+        "confirm_reply": 0.6,
+    }
+    assert set(expiring) <= set(expiry)
     for name, value in {
-        "_SPEAK_FRAME_SECONDS": 0.0, "_SPEAK_DRAIN_SECONDS": 0.0, "_SPEAK_TURN_TIMEOUT": 1.0,
-        "_SPEAK_SETTLE_TIMEOUT": 0.5, "_SPEAK_READY_TIMEOUT": 1.0,
-        "_SPEAK_SETTLE_SECONDS": 0.0, "_TASK_DISPATCH_TIMEOUT": 0.6,
-        "_TASK_QUIET_TIMEOUT": 0.6, "_TASK_CANCEL_TIMEOUT": 0.6,
-        "_CONFIRM_REPLY_TIMEOUT": 0.6, "_CONFIRM_NO_DRAIN_SECONDS": 0.3,
+        "_SPEAK_FRAME_SECONDS": 0.0, "_SPEAK_DRAIN_SECONDS": 0.0,
+        "_SPEAK_SETTLE_SECONDS": 0.0,
+        "_CONFIRM_NO_DRAIN_SECONDS": 0.3,
+        **{f"_{key.upper()}_TIMEOUT": short if key in expiring else SPEAK_SLACK
+           for key, short in expiry.items()},
     }.items():
         monkeypatch.setattr(client, name, value)
     options = SimpleNamespace(preview_dir=tmp_path, native_profile=tmp_path,
@@ -5097,7 +5123,8 @@ def test_an_interrupted_readback_turn_fails(tmp_path, monkeypatch):
 def test_a_readback_turn_that_never_ends_fails(tmp_path, monkeypatch):
     phases = confirm_phases(b=confirm_reply(REQ_B_SPOKEN, P_B, complete=False,
                                             said=readback_of(confirm_objectives()[1])))
-    confirm_refused(confirm_journey(tmp_path, monkeypatch, phases=phases),
+    confirm_refused(confirm_journey(tmp_path, monkeypatch, phases=phases,
+                                    expiring=("confirm_reply",)),
                     "journey_confirm_readback_incomplete")
 
 
@@ -5390,7 +5417,7 @@ def test_a_bystander_that_ends_before_the_witness_is_inconclusive(tmp_path, monk
 
 def test_a_yes_that_cancels_nothing_is_not_accepted(tmp_path, monkeypatch):
     phases = confirm_phases(yes=confirm_yes(cancel=())[:2])
-    journey = confirm_journey(tmp_path, monkeypatch, phases=phases)
+    journey = confirm_journey(tmp_path, monkeypatch, phases=phases, expiring=("task_cancel",))
     receipt = confirm_refused(journey, "journey_confirm_not_cancelled")
     assert receipt["targetCancelObserved"] is False
     assert journey.witness_reads == [] and journey.results == {}
@@ -5399,14 +5426,15 @@ def test_a_yes_that_cancels_nothing_is_not_accepted(tmp_path, monkeypatch):
 def test_a_cancel_visible_only_as_a_terminal_result_is_not_arming(tmp_path, monkeypatch):
     yes = confirm_yes(cancel=())
     yes[3] = [task_result_row(C_A, "interrupted")]
-    journey = confirm_journey(tmp_path, monkeypatch, phases=confirm_phases(yes=yes))
+    journey = confirm_journey(tmp_path, monkeypatch, phases=confirm_phases(yes=yes),
+                            expiring=("task_cancel",))
     confirm_refused(journey, "journey_confirm_not_cancelled")
     assert journey.witness_reads == []
 
 
 def test_a_target_cancelled_only_by_cleanup_is_never_accepted(tmp_path, monkeypatch):
     phases = confirm_phases(yes=confirm_yes(cancel=())[:2])
-    journey = confirm_journey(tmp_path, monkeypatch, phases=phases)
+    journey = confirm_journey(tmp_path, monkeypatch, phases=phases, expiring=("task_cancel",))
 
     async def run():
         with pytest.raises(ValueError, match="journey_confirm_not_cancelled"):
@@ -5469,7 +5497,8 @@ def test_a_typed_dispatch_that_starts_nothing_fails(tmp_path, monkeypatch):
     obj_a, _ = confirm_objectives()
     dispatches = confirm_dispatches()
     dispatches["task: " + obj_a] = []
-    receipt = confirm_refused(confirm_journey(tmp_path, monkeypatch, dispatches=dispatches),
+    receipt = confirm_refused(confirm_journey(tmp_path, monkeypatch, dispatches=dispatches,
+                                              expiring=("task_dispatch",)),
                               "journey_confirm_not_dispatched")
     assert receipt["tasksBound"] is False
 
@@ -5601,7 +5630,7 @@ def test_both_tasks_are_owned_for_cleanup_even_when_the_step_fails(tmp_path, mon
 
 @pytest.mark.parametrize("continuous", [False, True])
 def test_yes_waits_for_quiet_after_its_completed_readback(tmp_path, monkeypatch, continuous):
-    journey = confirm_journey(tmp_path, monkeypatch)
+    journey = confirm_journey(tmp_path, monkeypatch, expiring=("task_quiet",) if continuous else ())
     import scripts.native_typed_journey as client
 
     monkeypatch.setattr(client, "_SPEAK_SETTLE_SECONDS", 0.5)
