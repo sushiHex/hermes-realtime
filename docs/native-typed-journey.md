@@ -78,6 +78,17 @@ excluding any pair seen before the step. Each turn row records which in
 `terminalBinding` (`token` or `admittedInput`). A tokenless completion never
 satisfies `status`, `recall`, or `conversation` (`journey_turn_tokenless`).
 
+For a Codex turn offered task-status capability, `[codex-turn-route]` on stderr observes the
+selected control category, whether its receipt became ready, yielded host-request
+and text-segment counts, suppressed deltas, and terminal/cancellation flags. It
+contains no text or identities and changes no acceptance or cleanup decision.
+The preview owner's result receipt retains up to twelve ordered records under
+`child_output_metadata.<child>.codex_turn_routes`, even after deleting raw child
+logs; `codex_turn_routes_dropped` counts later records. Invalid records retain only
+`codex_turn_route_invalid`. These observations distinguish provider silence from
+a yielded host-status request. They do not prove downstream delivery or establish
+which historical turn selected status. Missing or dropped records remain unknown.
+
 If the native witness says `completed` but the task failed with one of the
 host's exact fixed web-refusal notices for that task, the failure is
 `journey_task_failed` and the receipt's `taskFailures` records

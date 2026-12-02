@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -1345,6 +1346,9 @@ class CodexAppServerStreamingInference:
                 self._user_turn_admitted = True
             active: _ActiveTurn | None = None
             opening: _OpeningTurn | None = None
+            routing: _TurnRouting | None = None
+            route_counts = dict(hostStatusRequests=0, hostCancelRequests=0, hostProposals=0,
+                                textSegments=0, suppressedDeltas=0)
             try:
                 timing_started = time.monotonic()
                 first_delta_seen = False
@@ -1405,6 +1409,10 @@ class CodexAppServerStreamingInference:
                             or type(event) is HostCancelRequest):
                         if active.cancelled:
                             raise asyncio.CancelledError
+                        key = ("hostStatusRequests" if type(event) is HostSpeechRequest
+                               else "hostProposals" if type(event) is HostTaskProposalRequest
+                               else "hostCancelRequests")
+                        route_counts[key] = min(route_counts[key] + 1, 65535)
                         yield event
                         return
                     event = cast(Mapping[str, object], event)
@@ -1412,6 +1420,8 @@ class CodexAppServerStreamingInference:
                     params = self._exact_mapping(event.get("params"), "event params")
                     if (method == "item/agentMessage/delta"
                             and (routing.status_selected or routing.proposal is not None)):
+                        route_counts["suppressedDeltas"] = min(
+                            route_counts["suppressedDeltas"] + 1, 65535)
                         buffer = ""
                         continue
                     if method == "item/agentMessage/delta":
@@ -1438,6 +1448,8 @@ class CodexAppServerStreamingInference:
                                     "first_speakable_segment", timing_started,
                                 )
                             emitted_speech = True
+                            route_counts["textSegments"] = min(
+                                route_counts["textSegments"] + 1, 65535)
                             yield segment
                     elif method == "thread/tokenUsage/updated":
                         self._require_event_identity(params, server_thread_id, server_turn_id)
@@ -1480,11 +1492,13 @@ class CodexAppServerStreamingInference:
                     if not emitted_speech:
                         self._observe_inference_timing("first_speakable_segment", timing_started)
                     emitted_speech = True
+                    route_counts["textSegments"] = min(route_counts["textSegments"] + 1, 65535)
                     yield segment
                 if buffer:
                     raise AssertionError("final segmentation retained text")
             finally:
                 cleanup_active = active
+                cleanup_routing = routing
                 try:
                     if cleanup_active is None and opening is not None:
                         async with self._state_lock:
@@ -1533,6 +1547,32 @@ class CodexAppServerStreamingInference:
                     self._advertised_cancel_choices.pop(server_thread_id, None)
                     self._server_turn_ready.pop(server_thread_id, None)
                     self._teardown_dynamic_thread(server_thread_id)
+                    if status_available:
+                        self._observe_turn_route(cleanup_routing, cleanup_active, route_counts)
+
+    @staticmethod
+    def _observe_turn_route(
+        routing: _TurnRouting | None, active: _ActiveTurn | None, counts: dict[str, int],
+    ) -> None:
+        """Observe status selection versus yielded output; never decide acceptance."""
+        selection = "none"
+        if routing is not None:
+            selection = ("cancel_work" if routing.cancel_selected else "task_status"
+                         if routing.status_selected else "start_work"
+                         if routing.proposal is not None else "none")
+        # Losing an observation cannot replace the stream or its cleanup outcome.
+        with suppress(Exception):
+            print("[codex-turn-route] " + json.dumps({
+                "version": 1, "selection": selection,
+                "hostStatusRequests": int(counts["hostStatusRequests"]),
+                "hostCancelRequests": int(counts["hostCancelRequests"]),
+                "hostProposals": int(counts["hostProposals"]),
+                "textSegments": int(counts["textSegments"]),
+                "suppressedDeltas": int(counts["suppressedDeltas"]),
+                "statusReady": bool(routing is not None and routing.host_status_ready),
+                "terminalObserved": bool(routing is not None and routing.terminal),
+                "cancelled": bool(active is not None and active.cancelled),
+            }, separators=(",", ":")), file=sys.stderr, flush=True)
 
     @staticmethod
     def _refuse_output(category: str) -> None:
