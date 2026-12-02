@@ -1437,6 +1437,83 @@ async def test_full_host_revoke_race_validates_a_consent_settled_after_control_t
     assert {"stage": "consent_settlement", "result": "succeeded"} in row["close"]
 
 
+@pytest.mark.parametrize("terminal_state", ["idle", "purge_failed"])
+async def test_revoke_race_waits_for_terminal_projection_before_host_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, terminal_state: str
+) -> None:
+    from hermes_realtime.client.projection import BrowserEventProjection
+    from hermes_realtime.evidence.models import RevokeDisposition
+    from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+    from scripts.revoke_race import _validate_observations
+    from scripts.revoke_race_worker import observe_revoke_race
+
+    _stall_first_store_create(monkeypatch)
+    observer_entered = asyncio.Event()
+    release_observer = asyncio.Event()
+    public_wait_entered = asyncio.Event()
+    close_entered = asyncio.Event()
+    original_terminal = HostEvidenceRuntimeV1.wait_revoke_terminal
+    original_poll = BrowserEventProjection.events_after
+    original_publish = BrowserEventProjection.publish_capture_status
+    original_close = InProcessQualificationComposition.close_host
+
+    async def hold_terminal(self: Any, *, timeout_seconds: float) -> Any:
+        disposition = await original_terminal(self, timeout_seconds=timeout_seconds)
+        task = asyncio.current_task()
+        if (
+            task is not None
+            and task.get_name() == "evidence-revoke-terminal"
+            and disposition is not RevokeDisposition.CONTROL_TIMED_OUT
+        ):
+            observer_entered.set()
+            await release_observer.wait()
+        return disposition
+
+    def observe_poll(self: Any, sequence: int) -> Any:
+        if observer_entered.is_set():
+            public_wait_entered.set()
+        return original_poll(self, sequence)
+
+    def publish_terminal(self: Any, reservation: Any, data: Any) -> Any:
+        if observer_entered.is_set() and data["captureState"] == "idle":
+            data = dict(data, captureState=terminal_state)
+        return original_publish(self, reservation, data)
+
+    async def observe_close(self: Any, running: Any) -> None:
+        close_entered.set()
+        await original_close(self, running)
+
+    monkeypatch.setattr(HostEvidenceRuntimeV1, "wait_revoke_terminal", hold_terminal)
+    monkeypatch.setattr(BrowserEventProjection, "events_after", observe_poll)
+    monkeypatch.setattr(BrowserEventProjection, "publish_capture_status", publish_terminal)
+    monkeypatch.setattr(InProcessQualificationComposition, "close_host", observe_close)
+    observing = asyncio.create_task(observe_revoke_race(tmp_path, "ws://127.0.0.1:7880"))
+    waits: list[asyncio.Task[bool]] = []
+    try:
+        await asyncio.wait_for(observer_entered.wait(), timeout=10)
+        waits = [
+            asyncio.create_task(event.wait()) for event in (public_wait_entered, close_entered)
+        ]
+        await asyncio.wait_for(asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED), timeout=5)
+        if close_entered.is_set():
+            await observing  # Surface an earlier scenario failure before checking close ordering.
+        assert public_wait_entered.is_set() and not close_entered.is_set()
+        release_observer.set()
+        if terminal_state == "idle":
+            row = await observing
+            _validate_observations(row)
+            assert row["consent_path"] == "settled_after_timeout"
+        else:
+            with pytest.raises(ValueError, match="revocation terminal projection differs"):
+                await observing
+    finally:
+        release_observer.set()
+        for waiter in waits:
+            waiter.cancel()
+        await asyncio.gather(*waits, return_exceptions=True)
+        await asyncio.gather(observing, return_exceptions=True)
+
+
 @pytest.mark.parametrize("name", ["consented", "blocked", "faulted", "shutdown_consented"])
 async def test_full_host_consented_arm_close_matches_a_consent_settled_after_control_timeout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str

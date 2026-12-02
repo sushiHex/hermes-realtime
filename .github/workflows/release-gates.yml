@@ -36,7 +36,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $testTemp = Join-Path $env:RUNNER_TEMP "hermes-realtime-owner-only-$env:GITHUB_JOB"
+          $scratchRoot = [IO.Path]::GetPathRoot($env:SystemRoot)
+          $testTemp = [IO.Path]::GetFullPath((Join-Path $scratchRoot "hermes-realtime-owner-only-$env:GITHUB_JOB"))
+          if ([IO.Path]::GetDirectoryName($testTemp).TrimEnd('\') -ne $scratchRoot.TrimEnd('\') -or [IO.Path]::GetFileName($testTemp) -cne "hermes-realtime-owner-only-$env:GITHUB_JOB") {
+            throw "storage scratch target differs"
+          }
           if (Test-Path -LiteralPath $testTemp) {
             Remove-Item -LiteralPath $testTemp -Recurse -Force
           }
@@ -57,6 +61,14 @@ jobs:
           New-Item -ItemType Directory -Path $probe | Out-Null
           python -c "import sys; from pathlib import Path; sys.path.insert(0, 'src'); from hermes_realtime.evidence.storage_security import _path_grants_only_owner; paths = tuple(map(Path, sys.argv[1:])); raise SystemExit(not all(_path_grants_only_owner(path) for path in paths))" $testTemp $probe
           if ($LASTEXITCODE -ne 0) { throw "test-temp owner/DACL inheritance is not permitted" }
+          # Packaged purge qualification requires NTFS; hosted runner D: may be ReFS.
+          # Query the actual scratch file's volume; the same-handle audit stays unchanged.
+          $scratchProbe = Join-Path $probe "volume-probe"
+          New-Item -ItemType File -Path $scratchProbe | Out-Null
+          $scratchVolumes = @(Get-Volume -FilePath $scratchProbe -ErrorAction Stop)
+          if ($scratchVolumes.Count -ne 1 -or $scratchVolumes[0].FileSystem -cne 'NTFS') {
+            throw "packaged storage scratch requires one verified NTFS volume"
+          }
           Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction Stop
           "TEMP=$testTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TMP=$testTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -148,7 +160,11 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $testTemp = Join-Path $env:RUNNER_TEMP "hermes-realtime-owner-only-$env:GITHUB_JOB"
+          $scratchRoot = [IO.Path]::GetPathRoot($env:SystemRoot)
+          $testTemp = [IO.Path]::GetFullPath((Join-Path $scratchRoot "hermes-realtime-owner-only-$env:GITHUB_JOB"))
+          if ([IO.Path]::GetDirectoryName($testTemp).TrimEnd('\') -ne $scratchRoot.TrimEnd('\') -or [IO.Path]::GetFileName($testTemp) -cne "hermes-realtime-owner-only-$env:GITHUB_JOB") {
+            throw "storage scratch target differs"
+          }
           if (Test-Path -LiteralPath $testTemp) {
             Remove-Item -LiteralPath $testTemp -Recurse -Force -ErrorAction Stop
           }
@@ -282,7 +298,9 @@ jobs:
   release-candidate:
     name: Hermetic release candidate
     runs-on: windows-latest
-    timeout-minutes: 30
+    # The default suite alone exceeded 27 minutes; setup and release checks follow.
+    # Inner test, operation, and cleanup deadlines remain unchanged.
+    timeout-minutes: 60
     steps:
       # v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -309,7 +327,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $testTemp = Join-Path $env:RUNNER_TEMP "hermes-realtime-owner-only-$env:GITHUB_JOB"
+          $scratchRoot = [IO.Path]::GetPathRoot($env:SystemRoot)
+          $testTemp = [IO.Path]::GetFullPath((Join-Path $scratchRoot "hermes-realtime-owner-only-$env:GITHUB_JOB"))
+          if ([IO.Path]::GetDirectoryName($testTemp).TrimEnd('\') -ne $scratchRoot.TrimEnd('\') -or [IO.Path]::GetFileName($testTemp) -cne "hermes-realtime-owner-only-$env:GITHUB_JOB") {
+            throw "storage scratch target differs"
+          }
           if (Test-Path -LiteralPath $testTemp) {
             Remove-Item -LiteralPath $testTemp -Recurse -Force
           }
@@ -330,6 +352,13 @@ jobs:
           New-Item -ItemType Directory -Path $probe | Out-Null
           python -c "import sys; from pathlib import Path; sys.path.insert(0, 'src'); from hermes_realtime.evidence.storage_security import _path_grants_only_owner; paths = tuple(map(Path, sys.argv[1:])); raise SystemExit(not all(_path_grants_only_owner(path) for path in paths))" $testTemp $probe
           if ($LASTEXITCODE -ne 0) { throw "test-temp owner/DACL inheritance is not permitted" }
+          # The default suite exercises NTFS file seals and purge identity contracts.
+          $scratchProbe = Join-Path $probe "volume-probe"
+          New-Item -ItemType File -Path $scratchProbe | Out-Null
+          $scratchVolumes = @(Get-Volume -FilePath $scratchProbe -ErrorAction Stop)
+          if ($scratchVolumes.Count -ne 1 -or $scratchVolumes[0].FileSystem -cne 'NTFS') {
+            throw "hermetic storage scratch requires one verified NTFS volume"
+          }
           Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction Stop
           "TEMP=$testTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "TMP=$testTemp" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -340,7 +369,11 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $testTemp = Join-Path $env:RUNNER_TEMP "hermes-realtime-owner-only-$env:GITHUB_JOB"
+          $scratchRoot = [IO.Path]::GetPathRoot($env:SystemRoot)
+          $testTemp = [IO.Path]::GetFullPath((Join-Path $scratchRoot "hermes-realtime-owner-only-$env:GITHUB_JOB"))
+          if ([IO.Path]::GetDirectoryName($testTemp).TrimEnd('\') -ne $scratchRoot.TrimEnd('\') -or [IO.Path]::GetFileName($testTemp) -cne "hermes-realtime-owner-only-$env:GITHUB_JOB") {
+            throw "storage scratch target differs"
+          }
           if (Test-Path -LiteralPath $testTemp) {
             Remove-Item -LiteralPath $testTemp -Recurse -Force -ErrorAction Stop
           }

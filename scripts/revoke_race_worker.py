@@ -216,7 +216,7 @@ async def observe_revoke_race(workspace: Path, livekit_url: str) -> dict[str, An
         first_sequence = first["sequence"]
         _require(type(first_sequence) is int, "completion event sequence is invalid")
         assert type(first_sequence) is int
-        await _wait_event(
+        second = await _wait_event(
             port=port,
             origin=origin,
             token=token,
@@ -232,6 +232,24 @@ async def observe_revoke_race(workspace: Path, livekit_url: str) -> dict[str, An
                 for item in capacity_view()
             ):
                 await asyncio.sleep(0.01)
+            # Writer capacity can settle before the owned terminal observer has
+            # published its final status. Closing at that point cancels it and
+            # changes the close vector despite a successful purge.
+            second_sequence = second["sequence"]
+            _require(type(second_sequence) is int, "completion event sequence is invalid")
+            terminal = await _wait_event(
+                port=port,
+                origin=origin,
+                token=token,
+                kind="capture_status",
+                after=second_sequence,
+                timeout=5,
+            )
+            data = terminal["data"]
+            _require(
+                type(data) is dict and data.get("captureState") == "idle",
+                "revocation terminal projection differs",
+            )
         snapshots.append(_snapshot(database, key))
         capacity = capacity_view()
     finally:
