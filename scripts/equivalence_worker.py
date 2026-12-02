@@ -14,6 +14,7 @@ import time
 from collections.abc import Mapping
 from contextlib import ExitStack, suppress
 from pathlib import Path
+from types import FunctionType
 from typing import Any, cast
 
 from scripts.deterministic_equivalence import ARMS_V1
@@ -165,10 +166,42 @@ async def _run_arms(workspace: Path, livekit_url: str, emit: Any) -> None:
 
 
 def _mark_exit(fd: int, milestone: bytes) -> None:
-    # Six single-byte writes cannot fill the dedicated pipe. A disconnected
+    # Eight single-byte writes cannot fill the dedicated pipe. A disconnected
     # diagnostic reader must never replace the worker's cleanup or outcome.
     with suppress(OSError):
         os.write(fd, milestone)
+
+
+def _observe_livekit_exit(fd: int) -> None:
+    """Bracket the already-initialized SDK client's dispose method, without loading it.
+
+    The SDK's existing exit callback resolves this method dynamically. Its registration,
+    original invocation and result are unchanged; an absent observation remains unknown.
+    """
+    with suppress(Exception):
+        module = sys.modules.get("livekit.rtc._ffi_client")
+        client_type = getattr(module, "FfiClient", None)
+        client = getattr(client_type, "_instance", None)
+        original = getattr(client_type, "_dispose", None)
+        if (client is None or type(client) is not client_type
+                or not isinstance(original, FunctionType)
+                or vars(client_type).get("_dispose") is not original):
+            return
+        observed = False
+
+        def dispose(instance: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal observed
+            if instance is not client or observed:
+                return original(instance, *args, **kwargs)
+            observed = True
+            with suppress(BaseException):
+                _mark_exit(fd, b"L")
+            result = original(instance, *args, **kwargs)
+            with suppress(BaseException):
+                _mark_exit(fd, b"R")
+            return result
+
+        client_type._dispose = dispose
 
 
 def _stop_server_and_close_protocol(
@@ -347,6 +380,7 @@ def main() -> None:
         )
         raise
     finally:
+        _observe_livekit_exit(progress_fd)
         # Register after scenario imports so this probe precedes their atexit
         # callbacks. Reaching it does not prove interpreter finalization finished.
         atexit.register(_mark_exit, progress_fd, b"A")
