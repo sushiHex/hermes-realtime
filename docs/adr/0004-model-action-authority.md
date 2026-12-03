@@ -303,6 +303,19 @@ An unavailable or unsupported view never means no work. The view is read-only;
 it creates no dispatch, cancellation, approval or second lifecycle registry.
 A snapshot describes the instant it is rendered and may change during playback.
 
+An ordinary admitted Codex turn with the host status route may carry a separate
+`historical_work_references` block. Its independent true-only flags record an
+accepted-work observation from the validated request and retirement of an
+unaccepted start proposal by this exact input. The retirement reference is bound
+to authenticated final/user input identity, frozen before response suspension,
+and consumed once; new input onset or binding replacement invalidates an untaken
+reference. Nonaffirmative retirement and stale approval refusal remain unchanged.
+The block contains no task identities, objectives, counts or approval authority.
+Both flags may coexist: accepted work can remain while another proposal is retired.
+They establish neither named target associations nor current state; omission means
+no such observation was supplied. Current status still requires the host read above.
+Acknowledgments, proactive turns, legacy requests and the Ollama wire omit this block.
+
 Codex selects host speech before sending its bounded tool receipt, so a peer
 completion during that send cannot discard the selection. The receipt uses the
 existing call deadline, checked synchronously before selection. Expiry before

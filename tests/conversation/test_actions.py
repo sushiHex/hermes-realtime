@@ -1613,9 +1613,11 @@ async def test_user_authority_reserves_exact_evidence_lease_before_response_spaw
         updates: object,
         evidence_lease: EvidenceTurnLease | None = None,
         *, typed_input: tuple[int, int] | None = None, cancel_target: str | None = None,
+        retired_start_proposal: bool = False,
     ) -> None:
         del self, speech_authority, operation, turn_id, transcript, updates
         assert typed_input == (3, 7)
+        assert retired_start_proposal is False
         trace.append(("speech", evidence_lease))
 
     monkeypatch.setattr(EvidenceAdmissionControllerV1, "try_reserve_user_turn", reserve)
@@ -1730,10 +1732,12 @@ async def test_nonadmitted_evidence_result_continues_response_without_fake_lease
         updates: object,
         evidence_lease: EvidenceTurnLease | None = None,
         *, typed_input: tuple[int, int] | None = None, cancel_target: str | None = None,
+        retired_start_proposal: bool = False,
     ) -> None:
         del self, speech_authority, operation, turn_id, transcript, updates
         # Typed lineage is advisory and independent of capture (#237); the lease is not.
         assert typed_input == (1, 1)
+        assert retired_start_proposal is False
         observed.append(evidence_lease)
 
     monkeypatch.setattr(EvidenceAdmissionControllerV1, "try_reserve_user_turn", reserve)

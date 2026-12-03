@@ -119,6 +119,7 @@ async def test_sent_snapshot_has_no_competing_task_projection(provider):
     }
     if provider == "codex":
         expected.update({
+            "historical_work_references": {"accepted_work_observed": True},
             "revision": 3,
             "messages": [
                 {"role": "assistant", "text": "Earlier status."},

@@ -57,6 +57,7 @@ class ForegroundTurn:
                 terminal_task_count=request.terminal_task_count, memory=request.memory,
                 recent_task_results=request.recent_task_results, updates=request.updates,
                 cancel_offered=request.cancel_offered, cancel_choices=request.cancel_choices,
+                retired_start_proposal=request.retired_start_proposal,
             )
         elif type(request) is ConversationContextSnapshot:
             rebuilt = ConversationContextSnapshot(
@@ -118,6 +119,11 @@ class ForegroundTurn:
         """The frozen running tasks a confirmed cancel may nominate on this user turn."""
         request = self.request
         return request.cancel_choices if type(request) is ConversationInferenceRequest else ()
+
+    @property
+    def retired_start_proposal(self) -> bool:
+        request = self.request
+        return type(request) is ConversationInferenceRequest and request.retired_start_proposal
 
     @property
     def awaiting_reply(self) -> bool:

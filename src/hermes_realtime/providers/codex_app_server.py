@@ -1363,6 +1363,7 @@ class CodexAppServerStreamingInference:
                                     "text": self._prompt(
                                         turn, local_now=local_now,
                                         cancel_choices=cancel_choices,
+                                        task_status_available=status_available,
                                     ),
                                 }
                             ],
@@ -3332,6 +3333,7 @@ class CodexAppServerStreamingInference:
         *,
         local_now: datetime | None = None,
         cancel_choices: tuple[CancelChoice, ...] = (),
+        task_status_available: bool = False,
     ) -> str:
         snapshot = turn.request
         accepted_objective = turn.accepted_objective
@@ -3372,6 +3374,14 @@ class CodexAppServerStreamingInference:
                  "status": result.status, "text": result.text}
                 for result in snapshot.recent_task_results
             ]
+        if turn.admitted and task_status_available:
+            references: dict[str, bool] = {}
+            if snapshot.active_tasks:
+                references["accepted_work_observed"] = True
+            if turn.retired_start_proposal:
+                references["unaccepted_start_proposal_retired_by_this_input"] = True
+            if references:
+                payload["historical_work_references"] = references
         if cancel_choices:
             payload["cancel_choices"] = [
                 {"choice": choice.label, "task": choice.objective} for choice in cancel_choices

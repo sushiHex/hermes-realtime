@@ -173,6 +173,7 @@ def _committed_conversation_context_snapshot_bytes(
     memory: BuiltinMemorySnapshot | None = None,
     host_speech_message_indices: tuple[int, ...] = (),
     recent_task_results: tuple[tuple[str, str, str, str], ...] = (),
+    retired_start_proposal: bool = False,
 ) -> bytes:
     """Encode the internal snapshot supplied to an adapter for content-free observation.
 
@@ -189,6 +190,8 @@ def _committed_conversation_context_snapshot_bytes(
     }
     if recent_task_results:
         payload["recentTaskResults"] = recent_task_results
+    if retired_start_proposal:
+        payload["unacceptedStartProposalRetiredByThisInput"] = True
     if host_speech_message_indices:
         payload["hostSpeechMessageIndices"] = host_speech_message_indices
     if memory is not None:
@@ -319,9 +322,12 @@ class ConversationInferenceRequest(ConversationContextSnapshot):
     updates: tuple[ConversationPromptUpdate, ...] = ()
     cancel_offered: bool = False
     cancel_choices: tuple[CancelChoice, ...] = ()
+    retired_start_proposal: bool = False
 
     def __post_init__(self) -> None:
         ConversationContextSnapshot.__post_init__(self)
+        if type(self.retired_start_proposal) is not bool:
+            raise TypeError("retired_start_proposal must be an exact boolean")
         if type(self.cancel_offered) is not bool:
             raise TypeError("cancel_offered must be an exact boolean")
         if self.cancel_offered and len(self.active_tasks) != 1:
@@ -823,6 +829,7 @@ class StreamingSpeechLoop:
         evidence_lease: EvidenceTurnLease | None = None,
         *, typed_input: tuple[int, int] | None = None,
         cancel_target: str | tuple[str, ...] | None = None,
+        retired_start_proposal: bool = False,
     ) -> None:
         self._require_update_authority(authority)
         self._require_update_operation(operation, turn_id)
@@ -843,6 +850,7 @@ class StreamingSpeechLoop:
                 evidence_lease=evidence_lease,
                 typed_input=typed_input,
                 cancel_target=cancel_target,
+                retired_start_proposal=retired_start_proposal,
                 replay_identity=(
                     None
                     if evidence_lease is None
@@ -1036,6 +1044,7 @@ class StreamingSpeechLoop:
         yield_to_live_speech: bool = False,
         typed_input: tuple[int, int] | None = None,
         cancel_target: str | tuple[str, ...] | None = None,
+        retired_start_proposal: bool = False,
     ) -> bool:
         # The natural cancel offer frozen at final-input admission, if any.
         intake_cancel_target = cancel_target if transcript is not None else None
@@ -1140,6 +1149,7 @@ class StreamingSpeechLoop:
                             CancelChoice(label, objective)
                             for label, (_task_id, objective) in cancel_choices.items()
                         ),
+                        retired_start_proposal=retired_start_proposal,
                     )
                     committed_conversation_context_snapshot = (
                         _committed_conversation_context_snapshot_bytes(
@@ -1165,6 +1175,7 @@ class StreamingSpeechLoop:
                                 (update.sequence, update.task_id, update.status, update.text)
                                 for update in snapshot.updates
                             ),
+                            retired_start_proposal=snapshot.retired_start_proposal,
                         )
                     )
                     terminal_evidence.committed_conversation_context_snapshot = (
