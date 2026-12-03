@@ -1,0 +1,221 @@
+"""Failure-only archived diagnostics contain fixed stages/classes, never content."""
+
+from types import SimpleNamespace
+
+import pytest
+
+
+class OpaqueRuntimeError(RuntimeError):
+    def __str__(self):
+        raise AssertionError("diagnostics must not read exception text")
+
+
+def test_diagnostic_arm_catalogue_matches_the_maintained_controlled_matrix():
+    from scripts.equivalence_process import _OWNED_CLOSE_ARMS
+    from scripts.owned_close_faults import ARMS_V1
+
+    assert frozenset(ARMS_V1) == _OWNED_CLOSE_ARMS
+
+
+def test_bound_diagnostic_does_not_read_or_export_exception_content():
+    from scripts.equivalence_process import (
+        _bind_owned_close_diagnostic,
+        _bound_owned_close_diagnostic,
+        _owned_close_diagnostic,
+    )
+
+    error = OpaqueRuntimeError("private transcript credential handle")
+    value = _owned_close_diagnostic("retry_consented", "close_retry", error)
+    assert value == {"stage": "retry_consented.close_retry", "exceptionClass": "other"}
+    _bind_owned_close_diagnostic(error, value)
+    assert _bound_owned_close_diagnostic(error) == value
+    assert _bound_owned_close_diagnostic(RuntimeError("different")) is None
+    for arm, phase in (("private transcript", "close_retry"), ("retry_consented", "secret")):
+        assert _owned_close_diagnostic(arm, phase, error) is None
+
+
+def test_legacy_failure_and_bound_stage_survive_the_parent_abort():
+    from scripts.equivalence_process import _archived_failure_message
+
+    legacy = {"failure": "runtime", "sourceLine": 111}
+    assert _archived_failure_message("owned_close_faults", legacy) == (
+        "archived worker failed during owned_close_faults: runtime at source line 111"
+    )
+    value = legacy | {"diagnostic": {
+        "stage": "retry_consented.voice_completion", "exceptionClass": "TimeoutError",
+    }}
+    message = _archived_failure_message("owned_close_faults", value)
+    assert message.endswith(" [retry_consented.voice_completion: TimeoutError]")
+    assert len(message) < 256
+
+
+@pytest.mark.parametrize("change", [
+    {"diagnostic": {"stage": "private transcript", "exceptionClass": "RuntimeError"}},
+    {"diagnostic": {"stage": "retry_consented.close_retry", "exceptionClass": "secret"}},
+    {"diagnostic": {"stage": "retry_consented.close_retry", "exceptionClass": 1}},
+    {"diagnostic": {"stage": "retry_consented.close_retry", "exceptionClass": "RuntimeError",
+                    "message": "credential"}},
+    {"diagnostic": None}, {"diagnostic": []},
+    {"sourceLine": True}, {"sourceLine": -1}, {"sourceLine": 100_001},
+    {"failure": "private transcript"}, {"failure": ["credential"]},
+    {"extra": "credential"},
+])
+def test_malformed_failure_diagnostics_are_not_echoed(change):
+    from scripts.equivalence_process import _archived_failure_message
+
+    value = {"failure": "runtime", "sourceLine": 111} | change
+    assert _archived_failure_message("owned_close_faults", value) == (
+        "archived worker failed with malformed diagnostics"
+    )
+
+
+def test_other_scenario_cannot_supply_owned_close_diagnostics():
+    from scripts.equivalence_process import _archived_failure_message
+
+    value = {"failure": "runtime", "sourceLine": 111, "diagnostic": {
+        "stage": "ordinary_disabled.close_first", "exceptionClass": "RuntimeError",
+    }}
+    assert _archived_failure_message("revoke_race", value) == (
+        "archived worker failed with malformed diagnostics"
+    )
+
+
+def test_worker_includes_diagnostic_only_for_its_owned_close_failure():
+    from scripts.equivalence_process import (
+        _bind_owned_close_diagnostic,
+        _owned_close_diagnostic,
+    )
+    from scripts.equivalence_worker import _failure_observation
+
+    error = RuntimeError("private")
+    diagnostic = _owned_close_diagnostic("ordinary_disabled", "close_first", error)
+    _bind_owned_close_diagnostic(error, diagnostic)
+    assert _failure_observation("owned_close_faults", error, 111) == {
+        "failure": "runtime", "sourceLine": 111, "diagnostic": diagnostic,
+    }
+    assert _failure_observation("revoke_race", error, 111) == {
+        "failure": "runtime", "sourceLine": 111,
+    }
+
+
+@pytest.mark.asyncio
+async def test_first_conversation_failure_survives_cleanup_masking_without_changing_raise(
+    tmp_path, monkeypatch,
+):
+    from scripts.equivalence_process import _bound_owned_close_diagnostic
+    from scripts.owned_close_faults_worker import _run_arm
+    from tests.integration import test_qualification_full_host_ingress as ingress
+
+    primary, cleanup = AssertionError("private transcript"), RuntimeError("private credential")
+    calls = []
+    running = SimpleNamespace(_host=SimpleNamespace(_closed=False), url="http://127.0.0.1:1")
+
+    class Composition:
+        def compose_full_host(self, *args, **kwargs):
+            return object()
+
+        async def start_host(self, registration):
+            calls.append("start")
+            return running
+
+        async def close_host(self, host):
+            calls.append("close")
+            raise RuntimeError("different private close error")
+
+        async def retry_owned_close(self, host):
+            calls.append("retry")
+            raise cleanup
+
+    class Room:
+        async def disconnect(self):
+            calls.append("disconnect")
+
+    async def connect(**kwargs):
+        calls.append("connect")
+        raise primary
+
+    monkeypatch.setattr(ingress, "InProcessQualificationComposition", Composition)
+    monkeypatch.setattr(ingress.rtc, "Room", Room)
+    monkeypatch.setattr(ingress, "_connect_and_activate", connect)
+    with pytest.raises(RuntimeError) as raised:
+        await _run_arm("ordinary_disabled", tmp_path, "ws://127.0.0.1:1", b"x" * 32)
+    assert raised.value is cleanup
+    assert calls == ["start", "connect", "disconnect", "close", "retry"]
+    assert _bound_owned_close_diagnostic(cleanup) == {
+        "stage": "ordinary_disabled.connect_activate", "exceptionClass": "AssertionError",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_failing_diagnostic_observer_cannot_replace_the_actual_body_exception(
+    tmp_path, monkeypatch,
+):
+    from tests.integration import test_qualification_full_host_ingress as ingress
+
+    primary = RuntimeError("private actual failure")
+    calls = []
+
+    class Composition:
+        def compose_full_host(self, *args, **kwargs):
+            return object()
+
+        async def start_host(self, registration):
+            raise primary
+
+    class Room:
+        async def disconnect(self):
+            calls.append("disconnect")
+
+    def observer(stage, error):
+        assert stage == "start_host" and error is primary
+        calls.append("observe")
+        raise ValueError("private diagnostic failure")
+
+    monkeypatch.setattr(ingress, "InProcessQualificationComposition", Composition)
+    monkeypatch.setattr(ingress.rtc, "Room", Room)
+    with pytest.raises(RuntimeError) as raised:
+        await ingress._run_non_mutation_arm(
+            tmp_path=tmp_path, capture=False, consent=False, writer_fault=False,
+            failure_observer=observer,
+        )
+    assert raised.value is primary
+    assert calls == ["observe", "disconnect"]
+
+
+@pytest.mark.asyncio
+async def test_the_expected_injected_and_caught_fault_is_not_reported():
+    import asyncio
+
+    from scripts.owned_close_faults_worker import _CloseFault
+
+    failures = []
+    fault = _CloseFault("retry_disabled", lambda stage, error: failures.append((stage, error)))
+
+    def completed():
+        future = asyncio.get_running_loop().create_future()
+        future.set_result(None)
+        return future
+
+    host = SimpleNamespace(
+        _closed=False, _runtime_closed=False, _provider_closed=[False],
+        _close_operation=completed(),
+    )
+    running = SimpleNamespace(_host=host)
+
+    class Composition:
+        async def close_host(self, running):
+            await fault.close()
+
+        async def retry_owned_close(self, running):
+            await fault.close()
+            host._closed = host._runtime_closed = True
+            host._provider_closed = [True]
+            host._close_operation = completed()
+
+    await fault.drive(Composition(), running)
+    assert failures == []
+    assert fault.calls == 2
+    assert fault.events == [
+        "provider_entered", "provider_failed", "caller_failed",
+        "provider_entered", "provider_returned", "retry_returned",
+    ]

@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from scripts.equivalence_process import _require
+from scripts.equivalence_process import (
+    _bind_owned_close_diagnostic,
+    _owned_close_diagnostic,
+    _require,
+)
 from scripts.equivalence_worker import _observation
 from scripts.owned_close_faults import ARMS_V1
 
@@ -15,12 +21,20 @@ from scripts.owned_close_faults import ARMS_V1
 class _CloseFault:
     """Fault only the deterministic provider callback, preserving its real caller."""
 
-    def __init__(self, arm: str) -> None:
+    def __init__(
+        self, arm: str, failure_observer: Callable[[str, BaseException], None] | None = None,
+    ) -> None:
         self.retry = arm.startswith("retry")
         self.cancelled = arm.startswith("cancelled")
         self.events: list[str] = []
         self.entered, self.release = asyncio.Event(), asyncio.Event()
         self.calls = 0
+        self.failure_observer = failure_observer
+
+    def _failed(self, phase: str, error: BaseException) -> None:
+        if self.failure_observer is not None:
+            with suppress(BaseException):
+                self.failure_observer(phase, error)
 
     async def close(self) -> None:
         self.calls += 1
@@ -39,6 +53,7 @@ class _CloseFault:
 
     async def drive(self, composition: Any, running: Any) -> None:
         tasks: list[asyncio.Task[None]] = []
+        phase = "close_first"
         try:
             if self.retry:
                 try:
@@ -51,12 +66,14 @@ class _CloseFault:
                 else:
                     raise ValueError("provider close fault was not observed")
                 previous = running._host._close_operation
+                phase = "close_retry"
                 await composition.retry_owned_close(running)
                 _require(
                     running._host._close_operation is not previous, "failed owner was not retried"
                 )
                 self.events.append("retry_returned")
             elif self.cancelled:
+                phase = "close_wait_provider"
                 first = asyncio.create_task(composition.close_host(running))
                 tasks.append(first)
                 entered = asyncio.create_task(self.entered.wait())
@@ -69,6 +86,7 @@ class _CloseFault:
                     entered.cancel()
                     await asyncio.gather(entered, return_exceptions=True)
                 owner = running._host._close_operation
+                phase = "close_join_owner"
                 join = asyncio.create_task(composition.retry_owned_close(running))
                 tasks.append(join)
                 await asyncio.sleep(0)
@@ -78,6 +96,7 @@ class _CloseFault:
                     "second caller did not join the pending owner",
                 )
                 first.cancel()
+                phase = "close_cancel_caller"
                 try:
                     await first
                 except asyncio.CancelledError:
@@ -86,6 +105,7 @@ class _CloseFault:
                     raise ValueError("first close caller was not cancelled")
                 _require(not owner.done() and not join.done(), "caller cancellation stopped close")
                 self.events.append("provider_released")
+                phase = "close_release_provider"
                 self.release.set()
                 await join
                 _require(owner is running._host._close_operation, "join replaced the owned close")
@@ -94,6 +114,7 @@ class _CloseFault:
                 await composition.close_host(running)
                 self.events.append("caller_returned")
             host = running._host
+            phase = "close_validate"
             _require(
                 host._closed and host._runtime_closed and all(host._provider_closed)
                 and host._close_operation.done() and not host._close_operation.cancelled()
@@ -102,13 +123,20 @@ class _CloseFault:
                 and self.calls == (2 if self.retry else 1),
                 "owned close retained unfinished stages or callers",
             )
+        except BaseException as error:
+            self._failed(phase, error)
+            raise
         finally:
             self.release.set()
             # Even a failed observation must release its fault gate and join cleanup.
-            if tasks:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            if not running._host._closed:
-                await composition.retry_owned_close(running)
+            try:
+                if tasks:
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                if not running._host._closed:
+                    await composition.retry_owned_close(running)
+            except BaseException as error:
+                self._failed("close_cleanup", error)
+                raise
 
 
 async def _run_arm(name: str, workspace: Path, livekit_url: str, key: bytes) -> dict[str, Any]:
@@ -117,7 +145,14 @@ async def _run_arm(name: str, workspace: Path, livekit_url: str, key: bytes) -> 
         _Synthesizer,
     )
 
-    fault = _CloseFault(name)
+    first_failure: dict[str, str] | None = None
+
+    def observe_failure(phase: str, error: BaseException) -> None:
+        nonlocal first_failure
+        if first_failure is None:
+            first_failure = _owned_close_diagnostic(name, phase, error)
+
+    fault = _CloseFault(name, observe_failure)
     observed: list[dict[str, Any]] = []
 
     def synthesizer_factory() -> Any:
@@ -135,14 +170,19 @@ async def _run_arm(name: str, workspace: Path, livekit_url: str, key: bytes) -> 
             _observation(name, raw, metadata, key, complete, consent_path=consent_path)
         )
 
-    await _run_non_mutation_arm(
-        tmp_path=workspace,
-        capture=name.endswith("consented"), consent=name.endswith("consented"),
-        writer_fault=False, livekit_url=livekit_url,
-        typed_stimulus="deliberately different typed stimulus"
-        if name == "perturbed" else "paired typed stimulus",
-        synthesizer_factory=synthesizer_factory, close_driver=fault.drive, observe=observe,
-    )
+    try:
+        await _run_non_mutation_arm(
+            tmp_path=workspace,
+            capture=name.endswith("consented"), consent=name.endswith("consented"),
+            writer_fault=False, livekit_url=livekit_url,
+            typed_stimulus="deliberately different typed stimulus"
+            if name == "perturbed" else "paired typed stimulus",
+            synthesizer_factory=synthesizer_factory, close_driver=fault.drive, observe=observe,
+            failure_observer=observe_failure,
+        )
+    except BaseException as error:
+        _bind_owned_close_diagnostic(error, first_failure)
+        raise
     _require(len(observed) == 1, "close observation is disconnected or duplicated")
     observed[0]["owner_events"] = fault.events
     return observed[0]
