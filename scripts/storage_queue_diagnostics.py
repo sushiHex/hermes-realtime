@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import struct
 import time
+from typing import Any
 
 PHASES = (
     "admission", "writes", "initial_close", "inspection", "scan",
@@ -51,7 +52,7 @@ class QueueProgress:
             pass
 
 
-def decode_progress(raw: bytes, stages: dict[int, str]) -> tuple[int, str, dict | None]:
+def decode_progress(raw: bytes, stages: dict[int, str]) -> tuple[int, str, dict[str, Any] | None]:
     """Decode only fixed categories/counts; malformed bytes never become text."""
     count, queue_count, offset = 0, 0, 0
     stage = "unavailable"

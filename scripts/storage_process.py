@@ -51,7 +51,7 @@ _PARENT_STAGES = {
 }
 
 
-def _read_worker_progress(fd: int) -> tuple[int, str, dict | None]:
+def _read_worker_progress(fd: int) -> tuple[int, str, dict[str, Any] | None]:
     """Sample a fixed one-way diagnostic sequence without waiting for EOF."""
     try:
         import _winapi
