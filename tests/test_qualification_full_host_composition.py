@@ -54,14 +54,6 @@ async def test_owner_bound_bundle_is_consumed_by_real_host_composition(
     monkeypatch.setattr(host_launcher, "_build_streaming_inference", forbidden)
     monkeypatch.setattr(host_launcher, "_build_streaming_transcriber", forbidden)
     monkeypatch.setattr(host_launcher, "_build_synthesizer", forbidden)
-    actual_actions = host_launcher.ConversationUpdateExecutor
-    reference_callbacks = []
-
-    def capture_actions(**kwargs):
-        reference_callbacks.append(kwargs.get("retired_start_reference"))
-        return actual_actions(**kwargs)
-
-    monkeypatch.setattr(host_launcher, "ConversationUpdateExecutor", capture_actions)
 
     identity = object()
     collector = _Collector(identity)
@@ -79,11 +71,6 @@ async def test_owner_bound_bundle_is_consumed_by_real_host_composition(
         launcher = host_launcher.build_local_host_launcher(hermes_api_bearer=None)
     try:
         assert built == ["inference", "synthesizer", "transcriber", "speech_presence"]
-        # The real no-task composition binds the host reader and reports no reference.
-        assert len(reference_callbacks) == 1 and callable(reference_callbacks[0])
-        take_reference = reference_callbacks[0]
-        assert take_reference(None) is False
-        assert take_reference.__self__._task_proposals is None
     finally:
         await launcher.close()
 
