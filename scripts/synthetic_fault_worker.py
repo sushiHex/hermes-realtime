@@ -16,6 +16,7 @@ from typing import Any
 
 from scripts.equivalence_process import _read_frame, _require, _require_ack, _write_frame
 from scripts.evidence_protocol_oracle import canonical_json_bytes
+from scripts.storage_queue_diagnostics import QueueProgress
 from scripts.synthetic_fault_oracle import (
     ADJACENT,
     CASES_V1,
@@ -167,11 +168,15 @@ def _seed(owned: Any, case: Path, *, queue: bool) -> tuple[Any, ...]:
     return snapshots
 
 
-def _queue(owned: Any, seed: tuple[Any, ...]) -> tuple[dict[str, Any], str]:
+def _queue(
+    owned: Any, seed: tuple[Any, ...], progress: QueueProgress | None = None,
+) -> tuple[dict[str, Any], str]:
     from hermes_realtime.evidence import admission as a
     from hermes_realtime.evidence import models as m
 
     scheduler = a._new_production_evidence_scheduler_v1()
+    if progress is not None:
+        progress.emit("admission")
     # Prime the real ordinal allocator with the independently committed fixture
     # prefix; no record/byte limit, counter, or ordinal is assigned by this driver.
     for snapshot in seed:
@@ -184,6 +189,9 @@ def _queue(owned: Any, seed: tuple[Any, ...]) -> tuple[dict[str, Any], str]:
             scheduler.try_admit(scheduler.prepare(_generated(ordinal))) is not None,
             "synthetic lawful admission refused",
         )
+        if progress is not None:
+            progress.admitted += 1
+            progress.emit("admission")
     before = scheduler.credits
     source = _generated(65)
     prepared = scheduler.prepare(source)
@@ -191,6 +199,8 @@ def _queue(owned: Any, seed: tuple[Any, ...]) -> tuple[dict[str, Any], str]:
     after = scheduler.credits
     _require(item is None and reason is not None, "synthetic capacity did not refuse")
     decisions = []
+    if progress is not None:
+        progress.emit("writes")
     for _ in range(64):
         item = scheduler.dequeue_nowait()
         result = owned.append_record(item.payload)
@@ -199,6 +209,9 @@ def _queue(owned: Any, seed: tuple[Any, ...]) -> tuple[dict[str, Any], str]:
             result is m.StoreDisposition.COMMITTED, "synthetic admitted prefix did not persist"
         )
         scheduler.complete(item)
+        if progress is not None:
+            progress.written += 1
+            progress.emit("writes")
     capacity = scheduler._capacity
     return {
         "source_sha256": digest(prepared.canonical_bytes),
@@ -273,7 +286,10 @@ def _blocked_drain(case: Path) -> tuple[dict[str, Any], dict[str, Any]]:
         _require(daemon.join(5), "synthetic writer cleanup failed")
 
 
-def _run(case: Path, case_id: str, prepared: Callable[[], None]) -> dict[str, Any]:
+def _run(
+    case: Path, case_id: str, prepared: Callable[[], None],
+    progress: QueueProgress | None = None,
+) -> dict[str, Any]:
     from hermes_realtime.evidence import models as m
     from tests.evidence import spool_crash_worker as driver
 
@@ -295,7 +311,7 @@ def _run(case: Path, case_id: str, prepared: Callable[[], None]) -> dict[str, An
             before = observe_database(case)
             _stage(b"F")
             if case_id == "queue_capacity_coupled":
-                fault, source = _queue(owned, seed)
+                fault, source = _queue(owned, seed, progress)
             else:
                 source = (
                     "Bearer " + "x" * 24
@@ -322,9 +338,15 @@ def _run(case: Path, case_id: str, prepared: Callable[[], None]) -> dict[str, An
                     "in_transaction": owned.connection.in_transaction,
                 }
         finally:
+            if progress is not None:
+                progress.emit("initial_close")
             owned.close()
+    if progress is not None:
+        progress.emit("inspection")
     _stage(b"D")
     after = observe_database(case)
+    if progress is not None:
+        progress.emit("scan")
     _stage(b"R")
     scan = scan_rejected_source(case, source) if source else {}
     # Exact synthetic deletion fixtures make all six pre-purge file identities
@@ -334,6 +356,8 @@ def _run(case: Path, case_id: str, prepared: Callable[[], None]) -> dict[str, An
             file.write(b"synthetic-sidecar")
     cleanup_before = inventory(case)
     prepared()
+    if progress is not None:
+        progress.emit("purge")
     _stage(b"U")
     purger = _spool(case, driver._Clock(driver.START + timedelta(hours=2)))
     try:
@@ -406,6 +430,10 @@ def main() -> None:
         workspace = Path(config["workspace"]).resolve(strict=True)
         _require(workspace == Path.cwd().resolve(strict=True), "synthetic workspace differs")
         _stage(b"C")
+        progress = (
+            QueueProgress(getattr(sys, "_storage_phase_fd", None))
+            if config["point"] == "queue_capacity_coupled" else None
+        )
 
         def send(observation: dict[str, Any]) -> None:
             _write_frame(
@@ -416,13 +444,18 @@ def main() -> None:
 
         def prepared() -> None:
             _stage(b"P")
+            if progress is not None:
+                progress.emit("prepared_report")
             send({"phase": "prepared"})
+            if progress is not None:
+                progress.emit("prepared_sent")
             _require_ack(_read_frame(request, time.monotonic() + 10), config["nonce"], 0)
 
         failed = False
         try:
             observation = _run(
-                workspace / f"{config['point']}-exit0-caught-up", config["point"], prepared
+                workspace / f"{config['point']}-exit0-caught-up", config["point"], prepared,
+                progress,
             )
         except Exception as error:
             observation = {
@@ -435,7 +468,11 @@ def main() -> None:
             }
             failed = True
         _stage(b"E")
+        if progress is not None:
+            progress.emit("final_report")
         send(observation)
+        if progress is not None:
+            progress.emit("final_sent")
         _require_ack(_read_frame(request, time.monotonic() + 10), config["nonce"], 1)
         _require(not failed, "synthetic worker failed")
         _stage(b"Z")

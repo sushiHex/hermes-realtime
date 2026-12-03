@@ -28,6 +28,7 @@ from scripts.equivalence_process import (
     _verify_wheel_tree,
     _write_frame,
 )
+from scripts.storage_queue_diagnostics import MAX_BYTES, decode_progress
 from scripts.synthetic_fault_oracle import CASES_V1
 from scripts.task13_artifact_orchestrator import CandidateIdentityV1
 from scripts.windows_storage_oracle import (
@@ -50,7 +51,7 @@ _PARENT_STAGES = {
 }
 
 
-def _read_worker_stages(fd: int) -> tuple[int, str]:
+def _read_worker_progress(fd: int) -> tuple[int, str, dict | None]:
     """Sample a fixed one-way diagnostic sequence without waiting for EOF."""
     try:
         import _winapi
@@ -58,12 +59,15 @@ def _read_worker_stages(fd: int) -> tuple[int, str]:
 
         peek = _winapi.PeekNamedPipe(msvcrt.get_osfhandle(fd), 1)
         available = peek[1]
-        raw = os.read(fd, min(available, 13)) if available else b""
-        if len(raw) > 12 or any(code not in _WORKER_STAGES for code in raw):
-            return len(raw), "invalid"
-        return len(raw), _WORKER_STAGES[raw[-1]] if raw else "unavailable"
+        raw = os.read(fd, min(available, MAX_BYTES + 1)) if available else b""
+        return decode_progress(raw, _WORKER_STAGES)
     except Exception:
-        return 0, "unavailable"
+        return 0, "unavailable", None
+
+
+def _read_worker_stages(fd: int) -> tuple[int, str]:
+    count, stage, _ = _read_worker_progress(fd)
+    return count, stage
 
 
 def _finalization_refusal_summary(failure: BaseException) -> dict[str, Any] | None:
@@ -132,8 +136,8 @@ def _storage_refusal_evidence(
             # This channel is diagnostic only. Missing evidence cannot replace
             # the original refusal, and worker bytes never authorize a result.
             try:
-                count, worker_stage = (
-                    _read_worker_stages(fd) if fd is not None else (0, "unavailable")
+                count, worker_stage, queue_progress = (
+                    _read_worker_progress(fd) if fd is not None else (0, "unavailable", None)
                 )
                 evidence = {
                     "version": 1,
@@ -155,6 +159,24 @@ def _storage_refusal_evidence(
                     + json.dumps(evidence, separators=(",", ":"), sort_keys=True),
                     flush=True,
                 )
+                if (
+                    action == "synthetic" and point == "queue_capacity_coupled"
+                    and queue_progress is not None
+                ):
+                    for row in queue_progress["observed"][:10]:
+                        phase = row["phase"]
+                        print("[storage-queue]" + json.dumps({
+                            "version": 1,
+                            "phase": phase if phase in {
+                                "admission", "writes", "initial_close", "inspection", "scan",
+                                "prepared_report", "prepared_sent", "purge", "final_report",
+                                "final_sent",
+                            } else "unknown",
+                            "admitted": int(min(64, max(0, row["admitted"]))),
+                            "written": int(min(64, max(0, row["written"]))),
+                            "elapsed_ms": int(min(60_000, max(0, row["elapsed_ms"]))),
+                            "phase_elapsed_ms": int(min(60_000, max(0, row["phase_elapsed_ms"]))),
+                        }, separators=(",", ":"), sort_keys=True), flush=True)
                 finalization = _finalization_refusal_summary(failure)
                 if finalization is not None:
                     print(
@@ -212,6 +234,7 @@ def _storage_archive(
         "scripts/synthetic_fault_matrix.py",
         "scripts/synthetic_fault_oracle.py",
         "scripts/synthetic_fault_worker.py",
+        "scripts/storage_queue_diagnostics.py",
         "scripts/qualify_evidence_slice_zero.py",
         "scripts/equivalence_process.py",
         "tests/evidence/spool_crash_worker.py",
@@ -379,7 +402,7 @@ def _run_storage_worker(
                 "import sys,runpy;sys.path[:0]=[sys.argv.pop(1),sys.argv.pop(1)];"
             )
             if synthetic:
-                # Twelve fixed diagnostic bytes cannot fill this pipe. There is
+                # Bounded stage/queue diagnostic bytes cannot fill this pipe. There is
                 # no acknowledgment, wait, or diagnostic-to-result authority.
                 bootstrap += (
                     "import os,msvcrt;phase_handle=sys.argv.pop();\n"
