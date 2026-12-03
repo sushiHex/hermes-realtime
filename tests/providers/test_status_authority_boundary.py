@@ -123,8 +123,8 @@ async def test_sent_snapshot_has_no_competing_task_projection(provider):
             "revision": 3,
             "messages": [
                 {"role": "assistant", "text": "Earlier status."},
-                {"role": "user", "text": "Continue that task."},
             ],
+            "current_user_input": {"role": "user", "text": "Continue that task."},
         })
     assert data == expected
 

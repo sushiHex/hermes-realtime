@@ -316,6 +316,14 @@ They establish neither named target associations nor current state; omission mea
 no such observation was supplied. Current status still requires the host read above.
 Acknowledgments, proactive turns, legacy requests and the Ollama wire omit this block.
 
+For an ordinary admitted Codex turn ending in a user row, `current_user_input`
+contains that exact row and `messages` retains the earlier conversation in order.
+This separates current input from reference history without duplicating or dropping
+text; earlier constraints remain available for a requested retry. Existing host-row
+indices still identify the same earlier rows. This presentation grants no work or
+approval authority and does not classify intent or bind a named task. Other turn
+types and the Ollama representation remain unchanged.
+
 Codex selects host speech before sending its bounded tool receipt, so a peer
 completion during that send cannot discard the selection. The receipt uses the
 existing call deadline, checked synchronously before selection. Expiry before

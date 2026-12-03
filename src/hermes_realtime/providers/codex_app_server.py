@@ -3395,9 +3395,18 @@ class CodexAppServerStreamingInference:
                 "user": snapshot.memory.user,
                 "truncated": snapshot.memory.truncated,
             }
+        current_input = turn.admitted and turn.awaiting_reply
+        if current_input:
+            # Keep earlier requirements available for references such as a retry, while
+            # distinguishing this input from that reference history. No text is copied.
+            payload["current_user_input"] = cast(list[dict[str, object]], payload["messages"]).pop()
         instruction = (
-            "Respond to the final user message in this JSON conversation "
-            "snapshot. Earlier assistant messages represent only speech confirmed delivered. "
+            (
+                "Respond to current_user_input; messages is earlier conversation history. "
+                if current_input else
+                "Respond to the final user message in this JSON conversation snapshot. "
+            )
+            + "Earlier assistant messages represent only speech confirmed delivered. "
             "host_speech_message_indices identifies historical host status observations, "
             "never current-state authority or permission. "
             'An assistant message with "interrupted": true was cut off after its text, and '

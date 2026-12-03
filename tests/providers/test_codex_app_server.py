@@ -328,7 +328,8 @@ async def test_codex_speech_wording_guidance_preserves_supplied_reference(user_t
         assert "For residence questions, prefer home-city wording over live/lives" in instructions
         assert QUANTITY_PRESENTATION_POLICY in instructions
         outbound = json.loads(turn["params"]["input"][0]["text"].rsplit("\n", 1)[1])
-        assert outbound["messages"] == [{"role": "user", "text": user_text}]
+        assert outbound["messages"] == []
+        assert outbound["current_user_input"] == {"role": "user", "text": user_text}
         assert snapshot.messages[0].text == user_text
     finally:
         await inference.close()
@@ -522,8 +523,11 @@ async def test_codex_outbound_clarification_retains_context_and_work_contract() 
     turn = next(row for row in transport.sent if row.get("method") == "turn/start")
     payload = json.loads(turn["params"]["input"][0]["text"].splitlines()[-1])
     assert payload["messages"] == [
-        {"role": message.role, "text": message.text} for message in messages
+        {"role": message.role, "text": message.text} for message in messages[:-1]
     ]
+    assert payload["current_user_input"] == {
+        "role": messages[-1].role, "text": messages[-1].text,
+    }
     assert_aligned_work_routing(thread["params"]["baseInstructions"], task_status_available=True)
     tools = _tool_specs(thread["params"]["dynamicTools"])
     assert [tool["name"] for tool in tools] == ["start_work", "task_status"]
@@ -562,8 +566,9 @@ async def test_codex_outbound_work_request_retains_actual_user_context(case) -> 
     payload = json.loads(request["params"]["input"][0]["text"].splitlines()[-1])
     assert payload["messages"] == [
         {"role": "user", "text": text}
-        for text in [*case["prior_user_turns"], case["utterance"]]
+        for text in case["prior_user_turns"]
     ]
+    assert payload["current_user_input"] == {"role": "user", "text": case["utterance"]}
     assert handler.starts == handler.cancels == handler.exact_cancels == []
 
 
@@ -2627,7 +2632,8 @@ async def test_codex_updates_follow_selected_style_and_latest_request(style, use
         assert "six to ten" not in prompt
         assert "Preserve every material finding" not in prompt
         payload = json.loads(prompt.splitlines()[-1])
-        assert payload["messages"] == [{"role": "user", "text": user_request}]
+        assert payload["messages"] == []
+        assert payload["current_user_input"] == {"role": "user", "text": user_request}
         assert payload["updates"] == [{
             "sequence": update.sequence, "task_id": update.task_id,
             "status": update.status, "text": update.text,
