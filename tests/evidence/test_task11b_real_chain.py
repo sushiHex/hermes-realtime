@@ -201,22 +201,33 @@ def _reserve_user(runtime):  # type: ignore[no-untyped-def]
     return admission, operation, authority, result
 
 
-async def _wait_for_rollover(runtime) -> None:  # type: ignore[no-untyped-def]
+async def _wait_for_rollover(runtime, diagnostic=None) -> None:  # type: ignore[no-untyped-def]
     from hermes_realtime.production_observation import (
         RolloverObservationV1,
         RolloverStageV1,
     )
 
-    async with asyncio.timeout(5.0):
-        while True:
-            records = runtime.production_observations.records()
-            if any(
-                type(record) is RolloverObservationV1
-                and record.stage is RolloverStageV1.TERMINAL
-                for record in records
-            ):
-                return
-            await asyncio.sleep(0.01)
+    try:
+        async with asyncio.timeout(5.0):
+            while True:
+                records = runtime.production_observations.records()
+                if diagnostic is not None:
+                    diagnostic.observe(
+                        records, runtime.production_observations.status().trace_complete,
+                    )
+                if any(
+                    type(record) is RolloverObservationV1
+                    and record.stage is RolloverStageV1.TERMINAL
+                    for record in records
+                ):
+                    if diagnostic is not None:
+                        diagnostic.capture("wait_returned")
+                    return
+                await asyncio.sleep(0.01)
+    except BaseException:
+        if diagnostic is not None:
+            diagnostic.capture("wait_failed")
+        raise
 
 
 def _rollover_records(runtime):  # type: ignore[no-untyped-def]
@@ -553,6 +564,7 @@ async def test_sync_worker_terminal_settlement_hands_rollover_to_activation_loop
 async def test_lawful_unopened_discard_reaches_real_runtime_owned_rollover(
     tmp_path: Path,
     kind: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from hermes_realtime.evidence import models as m
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
@@ -565,6 +577,8 @@ async def test_lawful_unopened_discard_reaches_real_runtime_owned_rollover(
         owner_generation=21,
         retention_hours=24,
     )
+    from tests.support.rollover_diagnostics import RolloverDiagnostics
+    diagnostic = RolloverDiagnostics(runtime, monkeypatch) if kind == "user" else None
     await _activate(runtime, _create_epoch())
     admission = runtime.evidence_admission
     assert admission is not None
@@ -580,7 +594,7 @@ async def test_lawful_unopened_discard_reaches_real_runtime_owned_rollover(
         discard = getattr(admission, f"discard_unopened_{kind}_turn")
         assert discard(result.lease, authority) is True
         runtime.operation_scheduler.release(operation)
-        await _wait_for_rollover(runtime)
+        await _wait_for_rollover(runtime, diagnostic)
         assert [(record.stage, record.result) for record in _rollover_records(runtime)] == [
             (RolloverStageV1.CLAIMED, RolloverResultV1.ACCEPTED),
             (RolloverStageV1.QUEUED, RolloverResultV1.ACCEPTED),
@@ -600,7 +614,15 @@ async def test_lawful_unopened_discard_reaches_real_runtime_owned_rollover(
         assert diagnostics.sticky_fault is None
         assert diagnostics.active_lease_count == 0
     finally:
-        await runtime.close()
+        try:
+            await runtime.close()
+        except BaseException:
+            if diagnostic is not None:
+                diagnostic.capture("close_failed")
+            raise
+        else:
+            if diagnostic is not None:
+                diagnostic.capture("close_returned")
 
 
 @pytest.mark.asyncio
