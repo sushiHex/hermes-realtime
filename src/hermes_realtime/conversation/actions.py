@@ -7,7 +7,7 @@ import contextlib
 import json
 import math
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Lock
@@ -137,7 +137,11 @@ class ConversationUpdateExecutor:
         | None = None,
         production_observation_recorder: _ProductionObservationRecorderV1 | None = None,
         on_latched: Callable[[], None] | None = None,
+        retired_start_reference: Callable[[UserTurnAuthorityV1 | None], bool] | None = None,
     ) -> None:
+        if retired_start_reference is not None and not callable(retired_start_reference):
+            raise TypeError("retired_start_reference must be callable or None")
+        self._retired_start_reference = retired_start_reference
         if type(director) is not ConversationUpdateDirector:
             raise TypeError("director must be an exact ConversationUpdateDirector")
         if on_latched is not None and not callable(on_latched):
@@ -486,17 +490,24 @@ class ConversationUpdateExecutor:
                     )
         # Final-input admission: freeze the natural cancel target with no suspension
         # since the final was admitted, and carry it unchanged to the producer (#237).
-        cancel_target = self._speech.freeze_natural_cancel_target()
-        coroutine = self._execute_response(
-            turn_id, transcript, evidence_lease, typed_input, cancel_target=cancel_target,
-        )
+        coroutine: Coroutine[object, object, None] | None = None
         try:
+            take_reference = self._retired_start_reference
+            retired_start = take_reference(authority) if take_reference is not None else False
+            if type(retired_start) is not bool:
+                raise TypeError("retired start reference must be an exact boolean")
+            cancel_target = self._speech.freeze_natural_cancel_target()
+            coroutine = self._execute_response(
+                turn_id, transcript, evidence_lease, typed_input, cancel_target=cancel_target,
+                retired_start_proposal=retired_start,
+            )
             operation = asyncio.create_task(
                 coroutine,
                 name=f"conversation-update-response:{turn_id}",
             )
         except BaseException as spawn_error:
-            coroutine.close()
+            if coroutine is not None:
+                coroutine.close()
             settlement_error: BaseException | None = None
             if evidence_lease is not None:
                 assert admission is not None
@@ -720,6 +731,7 @@ class ConversationUpdateExecutor:
         typed_input: tuple[int, int] | None = None,
         *,
         cancel_target: str | tuple[str, ...] | None = None,
+        retired_start_proposal: bool = False,
     ) -> None:
         claims = self._director._claim_pending_mentions(
             self,
@@ -745,6 +757,7 @@ class ConversationUpdateExecutor:
                 evidence_lease,
                 typed_input=typed_input,
                 cancel_target=cancel_target,
+                retired_start_proposal=retired_start_proposal,
             )
         except asyncio.CancelledError:
             disposition = "superseded"

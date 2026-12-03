@@ -14,7 +14,7 @@ import time
 import urllib.parse
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -539,6 +539,7 @@ async def _run_non_mutation_arm(
     close_driver: Callable[[Any, Any], Awaitable[None]] | None = None,
     observe: Callable[[tuple[object, ...], tuple[object, ...], bool, ConsentPathV1], None]
     | None = None,
+    failure_observer: Callable[[str, BaseException], None] | None = None,
 ) -> tuple[object, ...]:
     """Run one real host/browser/LiveKit flow with fixed typed and PCM stimuli."""
 
@@ -583,13 +584,17 @@ async def _run_non_mutation_arm(
     room = rtc.Room()
     running: object | None = None
     consent_path: ConsentPathV1 = "not_requested"
+    phase = "start_host"
     try:
         running = await composition.start_host(registration)
+        phase = "connect_activate"
         origin, token, source = await _connect_and_activate(
             port=port, launch_url=running.url, room=room
         )
         if consent:
+            phase = "consent_capture"
             _, consent_path = await _consent_capture(port=port, origin=origin, token=token)
+        phase = "typed_input"
         status, result = await _request(
             port=port,
             origin=origin,
@@ -605,11 +610,13 @@ async def _run_non_mutation_arm(
             assert await asyncio.wait_for(
                 asyncio.to_thread(block_transports[0].entered.wait), timeout=5.0
             )
+        phase = "typed_completion"
         typed_completed = await _wait_event(
             port=port, origin=origin, token=token, kind="assistant_turn_completed"
         )
         typed_sequence = typed_completed["sequence"]
         assert type(typed_sequence) is int
+        phase = "voice_ready"
         voice_ready = await _wait_event(
             port=port,
             origin=origin,
@@ -618,6 +625,7 @@ async def _run_non_mutation_arm(
             after=typed_sequence,
         )
         transcriber._armed = True
+        phase = "pcm_publication"
         frame = rtc.AudioFrame(
             data=_pcm(), sample_rate=48_000, num_channels=1, samples_per_channel=480
         )
@@ -625,6 +633,7 @@ async def _run_non_mutation_arm(
             await source.capture_frame(frame)
         voice_ready_sequence = voice_ready["sequence"]
         assert type(voice_ready_sequence) is int
+        phase = "voice_completion"
         await _wait_event(
             port=port,
             origin=origin,
@@ -632,6 +641,11 @@ async def _run_non_mutation_arm(
             kind="assistant_turn_completed",
             after=voice_ready_sequence,
         )
+    except BaseException as error:
+        if failure_observer is not None:
+            with suppress(BaseException):
+                failure_observer(phase, error)
+        raise
     finally:
         for transport in block_transports:
             transport.release.set()

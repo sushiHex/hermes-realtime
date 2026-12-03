@@ -23,6 +23,25 @@ from scripts.candidate_e2e_fast_track import _materialize_archive
 from scripts.task13_artifact_orchestrator import CandidateIdentityV1
 
 _MAX_FRAME = 256 * 1024
+_OWNED_CLOSE_ARMS = frozenset({
+    "ordinary_disabled", "ordinary_consented", "retry_disabled", "retry_consented",
+    "cancelled_disabled", "cancelled_consented", "perturbed",
+})
+_OWNED_CLOSE_PHASES = frozenset({
+    "start_host", "connect_activate", "consent_capture", "typed_input", "typed_completion",
+    "voice_ready", "pcm_publication", "voice_completion", "close_first", "close_retry",
+    "close_wait_provider", "close_join_owner", "close_cancel_caller", "close_release_provider",
+    "close_validate", "close_cleanup",
+})
+_OWNED_CLOSE_STAGES = frozenset(
+    arm + "." + phase for arm in _OWNED_CLOSE_ARMS for phase in _OWNED_CLOSE_PHASES
+)
+_EXCEPTION_CLASSES: dict[type[BaseException], str] = {
+    AssertionError: "AssertionError", TimeoutError: "TimeoutError", RuntimeError: "RuntimeError",
+    ValueError: "ValueError", OSError: "OSError",
+}
+_EXCEPTION_CLASS_NAMES = frozenset({*_EXCEPTION_CLASSES.values(), "other"})
+_DIAGNOSTIC_BINDING = object()
 if TYPE_CHECKING:
     from scripts.candidate_wheel import VerifiedCandidateWheelV1
 
@@ -35,6 +54,66 @@ _ArchivedResult = tuple[
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
+
+
+def _owned_close_diagnostic(arm: str, phase: str, error: BaseException) -> dict[str, str] | None:
+    """Only a declared code stage and exact exception class; never inspect its content."""
+    if (type(arm) is not str or arm not in _OWNED_CLOSE_ARMS
+            or type(phase) is not str or phase not in _OWNED_CLOSE_PHASES):
+        return None
+    return {"stage": arm + "." + phase,
+            "exceptionClass": _EXCEPTION_CLASSES.get(type(error), "other")}
+
+
+def _valid_owned_close_diagnostic(value: Any) -> bool:
+    return (type(value) is dict and set(value) == {"stage", "exceptionClass"}
+            and type(value["stage"]) is str and value["stage"] in _OWNED_CLOSE_STAGES
+            and type(value["exceptionClass"]) is str
+            and value["exceptionClass"] in _EXCEPTION_CLASS_NAMES)
+
+
+def _bind_owned_close_diagnostic(error: BaseException, value: dict[str, str] | None) -> None:
+    if not _valid_owned_close_diagnostic(value):
+        return
+    # Diagnostics cannot replace the original exception or its cleanup precedence.
+    try:
+        assert value is not None
+        object.__setattr__(error, "_owned_close_failure", (
+            _DIAGNOSTIC_BINDING, value["stage"], value["exceptionClass"],
+        ))
+    except BaseException:
+        pass
+
+
+def _bound_owned_close_diagnostic(error: BaseException) -> dict[str, str] | None:
+    try:
+        value = object.__getattribute__(error, "_owned_close_failure")
+    except BaseException:
+        return None
+    if type(value) is not tuple or len(value) != 3 or value[0] is not _DIAGNOSTIC_BINDING:
+        return None
+    diagnostic = {"stage": value[1], "exceptionClass": value[2]}
+    return diagnostic if _valid_owned_close_diagnostic(diagnostic) else None
+
+
+def _archived_failure_message(stage: str, failure: Any) -> str:
+    """Keep abort evidence after child cleanup without opening the frame to arbitrary text."""
+    malformed = "archived worker failed with malformed diagnostics"
+    if (type(failure) is not dict
+            or set(failure) not in ({"failure", "sourceLine"},
+                                    {"failure", "sourceLine", "diagnostic"})
+            or type(failure["failure"]) is not str
+            or failure["failure"] not in {"assertion", "timeout", "runtime", "value", "os", "other"}
+            or type(failure["sourceLine"]) is not int or not 0 <= failure["sourceLine"] <= 100_000):
+        return malformed
+    suffix = ""
+    if "diagnostic" in failure:
+        diagnostic = failure["diagnostic"]
+        if stage != "owned_close_faults" or not _valid_owned_close_diagnostic(diagnostic):
+            return malformed
+        suffix = f" [{diagnostic['stage']}: {diagnostic['exceptionClass']}]"
+    return (f"archived worker failed during {stage}: {failure['failure']} "
+            f"at source line {failure['sourceLine']}" + suffix)
 
 
 def _require_ack(frame: Any, nonce: str, sequence: int) -> None:
@@ -442,20 +521,7 @@ def _run_archived_scenario(
                 for sequence, stage in enumerate(("ready", *arms, "done")):
                     frame = _read_frame(response_read, deadline)
                     if type(frame) is dict and frame.get("stage") == "failed":
-                        failure = frame.get("observation")
-                        if (
-                            type(failure) is dict
-                            and set(failure) == {"failure", "sourceLine"}
-                            and failure["failure"]
-                            in {"assertion", "timeout", "runtime", "value", "os", "other"}
-                            and type(failure["sourceLine"]) is int
-                            and 0 <= failure["sourceLine"] <= 100_000
-                        ):
-                            raise ValueError(
-                                f"archived worker failed during {stage}: {failure['failure']} "
-                                f"at source line {failure['sourceLine']}"
-                            )
-                        raise ValueError("archived worker failed with malformed diagnostics")
+                        raise ValueError(_archived_failure_message(stage, frame.get("observation")))
                     _require(
                         type(frame) is dict
                         and set(frame) == {"version", "nonce", "sequence", "stage", "observation"},

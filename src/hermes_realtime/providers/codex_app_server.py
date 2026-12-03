@@ -1363,6 +1363,7 @@ class CodexAppServerStreamingInference:
                                     "text": self._prompt(
                                         turn, local_now=local_now,
                                         cancel_choices=cancel_choices,
+                                        task_status_available=status_available,
                                     ),
                                 }
                             ],
@@ -3332,6 +3333,7 @@ class CodexAppServerStreamingInference:
         *,
         local_now: datetime | None = None,
         cancel_choices: tuple[CancelChoice, ...] = (),
+        task_status_available: bool = False,
     ) -> str:
         snapshot = turn.request
         accepted_objective = turn.accepted_objective
@@ -3372,6 +3374,14 @@ class CodexAppServerStreamingInference:
                  "status": result.status, "text": result.text}
                 for result in snapshot.recent_task_results
             ]
+        if turn.admitted and task_status_available:
+            references: dict[str, bool] = {}
+            if snapshot.active_tasks:
+                references["accepted_work_observed"] = True
+            if turn.retired_start_proposal:
+                references["unaccepted_start_proposal_retired_by_this_input"] = True
+            if references:
+                payload["historical_work_references"] = references
         if cancel_choices:
             payload["cancel_choices"] = [
                 {"choice": choice.label, "task": choice.objective} for choice in cancel_choices
@@ -3385,9 +3395,18 @@ class CodexAppServerStreamingInference:
                 "user": snapshot.memory.user,
                 "truncated": snapshot.memory.truncated,
             }
+        current_input = turn.admitted and turn.awaiting_reply
+        if current_input:
+            # Keep earlier requirements available for references such as a retry, while
+            # distinguishing this input from that reference history. No text is copied.
+            payload["current_user_input"] = cast(list[dict[str, object]], payload["messages"]).pop()
         instruction = (
-            "Respond to the final user message in this JSON conversation "
-            "snapshot. Earlier assistant messages represent only speech confirmed delivered. "
+            (
+                "Respond to current_user_input; messages is earlier conversation history. "
+                if current_input else
+                "Respond to the final user message in this JSON conversation snapshot. "
+            )
+            + "Earlier assistant messages represent only speech confirmed delivered. "
             "host_speech_message_indices identifies historical host status observations, "
             "never current-state authority or permission. "
             'An assistant message with "interrupted": true was cut off after its text, and '

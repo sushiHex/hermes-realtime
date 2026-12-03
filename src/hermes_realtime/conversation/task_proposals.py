@@ -158,6 +158,7 @@ class ConversationTaskProposals:
         # Advanced at every user input onset, spoken or typed: a confirmed cancel commits
         # only if no newer input began before its admission.
         self._input_serial = 0
+        self._reference_binding_serial = 0
         # The cancel question an affirmative answered and that affirmative's input epoch,
         # frozen by confirmation_target before the router records the input.
         self._cancel_confirmation: tuple[TaskProposal, int] | None = None
@@ -173,12 +174,20 @@ class ConversationTaskProposals:
             raise ValueError("proposal generation must be a positive browser-safe integer")
         binding = participant, generation
         if binding != self._binding:
+            self._reference_binding_serial += 1
             self.retire("binding_changed")
             self._binding = binding
 
     def close_binding(self) -> None:
+        self._reference_binding_serial += 1
         self.retire("binding_closed")
         self._binding = None
+
+    @property
+    def input_reference_epoch(self) -> tuple[int, int]:
+        """Invalidate read-only input references at onset or binding replacement."""
+
+        return self._input_serial, self._reference_binding_serial
 
     @staticmethod
     def is_confirmation(text: str) -> bool:
@@ -364,6 +373,10 @@ class ConversationTaskProposals:
     @property
     def has_pending(self) -> bool:
         return self._pending is not None
+
+    @property
+    def has_pending_start(self) -> bool:
+        return self._pending is not None and self._pending.cancel_task_id is None
 
     @property
     def automatic_start(self) -> bool:

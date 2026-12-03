@@ -77,7 +77,8 @@ async def test_actual_recall_request_attributes_background_reference_without_new
         assert instructions.count(_DISCLAIMER) == instructions.count(_RECALL_POLICY) == 1
         assert json.loads(raw_data) == {
             "revision": 3,
-            "messages": [{"role": "user", "text": "What did the earlier task report?"}],
+            "messages": [],
+            "current_user_input": {"role": "user", "text": "What did the earlier task report?"},
             "updates": [],
             "recent_task_results": [{
                 "task_id": row.task_id, "objective": row.objective,
@@ -127,7 +128,8 @@ async def test_earlier_results_do_not_deny_a_supported_current_turn_lookup():
         assert source.title in knowledge_policy
         assert source.url in knowledge_policy and source.snippet in knowledge_policy
         data = json.loads(raw_data)
-        assert data["messages"] == [{"role": "user", "text": query}]
+        assert data["messages"] == []
+        assert data["current_user_input"] == {"role": "user", "text": query}
         assert data["recent_task_results"] == [{
             "task_id": row.task_id, "objective": row.objective,
             "status": row.status, "text": row.text,

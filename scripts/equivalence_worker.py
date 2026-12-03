@@ -18,7 +18,13 @@ from types import FunctionType
 from typing import Any, cast
 
 from scripts.deterministic_equivalence import ARMS_V1
-from scripts.equivalence_process import _read_frame, _require, _require_ack, _write_frame
+from scripts.equivalence_process import (
+    _bound_owned_close_diagnostic,
+    _read_frame,
+    _require,
+    _require_ack,
+    _write_frame,
+)
 from scripts.qualify_evidence_slice_zero import canonical_json_bytes
 
 
@@ -37,6 +43,21 @@ def _redirect_diagnostics() -> None:
     # Python's streams as well, so interpreter shutdown flushes a valid sink.
     # The child process owns this stream until interpreter finalization.
     sys.stdout = sys.stderr = os.fdopen(os.dup(1), "w", encoding="utf-8")
+
+
+def _failure_observation(scenario: str, error: BaseException, source_line: int) -> dict[str, Any]:
+    failure_kinds: dict[type[BaseException], str] = {
+        AssertionError: "assertion", TimeoutError: "timeout", RuntimeError: "runtime",
+        ValueError: "value", OSError: "os",
+    }
+    observation: dict[str, Any] = {
+        "failure": failure_kinds.get(type(error), "other"), "sourceLine": source_line,
+    }
+    if scenario == "owned_close_faults":
+        diagnostic = _bound_owned_close_diagnostic(error)
+        if diagnostic is not None:
+            observation["diagnostic"] = diagnostic
+    return observation
 
 
 def _observation(
@@ -351,14 +372,6 @@ def main() -> None:
         emit("done", {})
         _mark_exit(progress_fd, b"D")
     except BaseException as error:
-        failure_kinds: dict[type[BaseException], str] = {
-            AssertionError: "assertion",
-            TimeoutError: "timeout",
-            RuntimeError: "runtime",
-            ValueError: "value",
-            OSError: "os",
-        }
-        failure_kind = failure_kinds.get(type(error), "other")
         source_line = 0
         traceback = error.__traceback__
         candidate = Path(__file__).resolve().parent.parent
@@ -375,7 +388,7 @@ def main() -> None:
                 "nonce": config["nonce"],
                 "sequence": sequence,
                 "stage": "failed",
-                "observation": {"failure": failure_kind, "sourceLine": source_line},
+                "observation": _failure_observation(config["scenario"], error, source_line),
             },
         )
         raise

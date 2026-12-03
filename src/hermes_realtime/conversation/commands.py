@@ -14,6 +14,7 @@ from hermes_realtime.evidence import (
     CommandRoutingOutcome,
     CommandRoutingResultV1,
     FinalInputAuthorityV1,
+    UserTurnAuthorityV1,
 )
 from hermes_realtime.evidence.lifecycle import EvidenceConversationAuthorityV1
 from hermes_realtime.protocol.identifiers import PRIVATE_RUN_TOKEN as _PRIVATE_AUTHORITY
@@ -31,6 +32,19 @@ _CANCEL_PREFIX = "cancel task:"
 _PublicValue = str | int | bool | None
 _Observer = Callable[[str, dict[str, _PublicValue]], None]
 _CommandAcceptedHook = Callable[[CommandAdmissionAuthorityV1], CommandDisposition]
+
+
+def _final_input_key(
+    authority: FinalInputAuthorityV1 | UserTurnAuthorityV1,
+) -> tuple[object, ...]:
+    """Private correlation only; no bearer or proposal object is retained."""
+
+    return (
+        authority.protocol_version, authority.owner_generation, authority.binding_id,
+        authority.binding_generation, authority.consent_epoch_id, authority.logical_session_id,
+        authority.utterance_id, authority.source, authority.input_incarnation,
+        authority.media_incarnation, authority.typed_sequence,
+    )
 
 
 class _TaskController(Protocol):
@@ -131,6 +145,24 @@ class ConversationTaskCommandRouter:
         self._validate_user_input = validate_user_input
         self._record_user_input = record_user_input
         self._task_proposals = task_proposals
+        self._retired_start_input: tuple[tuple[object, ...], tuple[int, int]] | None = None
+
+    def take_retired_start_reference(self, authority: UserTurnAuthorityV1 | None) -> bool:
+        """Take one historical fact for its exact admitted input, never approval authority."""
+
+        note = self._retired_start_input
+        if note is None:
+            return False
+        key, epoch = note
+        proposals = self._task_proposals
+        if proposals is None or epoch != proposals.input_reference_epoch:
+            self._retired_start_input = None
+            return False
+        if type(authority) is not UserTurnAuthorityV1 or key != _final_input_key(authority):
+            # An older queued response must not consume a newer input's reference.
+            return False
+        self._retired_start_input = None
+        return True
 
     async def _recorded(self, text: str) -> bool:
         """Record one command's user row; False only when the text is refused as invalid."""
@@ -331,6 +363,7 @@ class ConversationTaskCommandRouter:
         the consumed input is never evaluated as a confirmation.
         """
 
+        self._retired_start_input = None
         proposals = self._task_proposals
         if proposals is not None and proposals.has_pending:
             proposals.intervening_input()
@@ -344,12 +377,22 @@ class ConversationTaskCommandRouter:
 
         if type(text) is not str:
             raise TypeError("command text must be an exact built-in string")
+        self._retired_start_input = None
         proposals = self._task_proposals
         if proposals is None or not proposals.has_pending:
             return None
         confirmation = proposals.confirmation_target(text)
         if confirmation is None:
+            retired_start = proposals.has_pending_start
+            epoch = proposals.input_reference_epoch
             proposals.intervening_input()
+            if (
+                retired_start and type(authority) is FinalInputAuthorityV1
+                and epoch == proposals.input_reference_epoch
+            ):
+                self._retired_start_input = (
+                    _final_input_key(authority), epoch,
+                )
             return None
         if not await self._recorded(text):
             return self._closed_nonaccepted_result(authority, CommandRoutingOutcome.INVALID)
@@ -364,11 +407,17 @@ class ConversationTaskCommandRouter:
             return False
         owner = self._lifecycle_owner
         if owner is None:
+            self._retired_start_input = None
             raise RuntimeError("command router has no evidence lifecycle owner")
+        try:
+            user_authority = owner.decline_to_user(authority)
+        except BaseException:
+            self._retired_start_input = None
+            raise
         return CommandRoutingResultV1(
             outcome=CommandRoutingOutcome.NOT_COMMAND,
             command_disposition=None,
-            user_turn_authority=owner.decline_to_user(authority),
+            user_turn_authority=user_authority,
         )
 
     def _surface_admission_result(
@@ -392,6 +441,7 @@ class ConversationTaskCommandRouter:
         self,
         authority: FinalInputAuthorityV1 | None,
     ) -> CommandRoutingResultV1 | None:
+        self._retired_start_input = None
         if authority is None:
             return None
         owner = self._lifecycle_owner
@@ -412,6 +462,7 @@ class ConversationTaskCommandRouter:
         authority: FinalInputAuthorityV1 | None,
         outcome: CommandRoutingOutcome,
     ) -> bool | CommandRoutingResultV1:
+        self._retired_start_input = None
         if authority is None:
             return True
         owner = self._lifecycle_owner

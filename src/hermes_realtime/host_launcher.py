@@ -2852,6 +2852,7 @@ def build_local_host_launcher(
             evidence_runtime.resolve_evidence_pair if evidence_runtime is not None else None
         ),
         production_observation_recorder=production_observation_recorder,
+        retired_start_reference=command_router.take_retired_start_reference,
     )
 
     def observe_voice_activity(active: bool) -> None:
