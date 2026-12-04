@@ -2225,6 +2225,7 @@ async function changeModelConfiguration(model: string, effort: string): Promise<
   modelSelectionState.textContent = "Applying after the active turn…";
   delete modelSelectionState.dataset.state;
   setInteractive(controller.state === "connected");
+  let invalidAcknowledgment = false;
   try {
     const response = await fetch("/api/v1/model", {
       method: "POST",
@@ -2244,6 +2245,7 @@ async function changeModelConfiguration(model: string, effort: string): Promise<
       updated.selectedEffort !== requested.effort ||
       !updated.models.some((item) => item.model === requested.model && item.supportedEfforts.includes(requested.effort))
     ) {
+      invalidAcknowledgment = true;
       throw new Error("model selection response did not confirm the requested configuration");
     }
     selectableModels = updated;
@@ -2258,6 +2260,9 @@ async function changeModelConfiguration(model: string, effort: string): Promise<
     modelSelectionState.dataset.state = "error";
     addMarker("model_change_failed");
   } finally {
+    if (invalidAcknowledgment) {
+      console.info(`[model-change-refusal] ${JSON.stringify({ version: 1, category: "invalid_acknowledgment" })}`);
+    }
     modelSelectionPending = false;
     setInteractive(controller.state === "connected");
   }

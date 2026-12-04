@@ -510,6 +510,9 @@ describe("mounted connection recovery", () => {
     await vi.waitFor(() => expect(status.textContent).toBe("Selection failed; previous settings retained."));
     expect(fetch.mock.calls.filter(([path]) => path === "/api/v1/model")).toHaveLength(1);
     expect(model.value).toBe("current");
+    expect(vi.mocked(console.info).mock.calls.filter(([line]) =>
+      typeof line === "string" && line.startsWith("[model-change-refusal]"),
+    )).toEqual([['[model-change-refusal] {"version":1,"category":"invalid_acknowledgment"}']]);
   });
 
   it("ignores an older discovery response after a newer host-status result", async () => {
