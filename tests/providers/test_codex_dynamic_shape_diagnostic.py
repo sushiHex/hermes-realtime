@@ -17,7 +17,11 @@ from hermes_realtime.providers.codex_app_server import (
 async def test_actual_shape_boundaries_still_refuse_and_observe(
     site, change, broken_sink, monkeypatch, capsys,
 ):
-    inference = CodexAppServerStreamingInference(model="gpt-5.6-terra", effort="low")
+    from tests.providers.test_codex_app_server import ManualDynamicCodexTransport
+
+    inference = CodexAppServerStreamingInference(
+        model="gpt-5.6-terra", effort="low", transport_factory=ManualDynamicCodexTransport,
+    )
     failures = []
     rejected = []
     monkeypatch.setattr(
