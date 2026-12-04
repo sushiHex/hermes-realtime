@@ -206,3 +206,14 @@ def test_invalid_result_format_is_strictly_rejected(site, value):
               "arguments": {}, "namespace": "hermes", "supportedResultFormat": value}
     with pytest.raises(RuntimeError, match="dynamic tool request shape is invalid"):
         _validate_dynamic_request_shape(params, site=site)
+
+
+def test_missing_stderr_never_writes_marker_to_stdout(monkeypatch, capsys):
+    import hermes_realtime.providers.codex_app_server as module
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(module.sys, "stderr", None)
+        _observe_dynamic_shape_refusal({}, site="routing")
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""

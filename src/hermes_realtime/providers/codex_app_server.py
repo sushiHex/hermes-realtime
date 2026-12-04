@@ -75,6 +75,9 @@ def _validate_dynamic_request_shape(params: Mapping[str, object], *, site: str) 
 def _observe_dynamic_shape_refusal(params: Mapping[str, object], *, site: str) -> None:
     """Observe a refused envelope without serializing any protocol content."""
     with suppress(Exception):
+        stream = sys.stderr
+        if stream is None:
+            return
         if site not in {"admission", "routing"}:
             return
         present_mask = 0
@@ -115,7 +118,7 @@ def _observe_dynamic_shape_refusal(params: Mapping[str, object], *, site: str) -
                 },
                 separators=(",", ":"),
             ),
-            file=sys.stderr,
+            file=stream,
             flush=True,
         )
 
