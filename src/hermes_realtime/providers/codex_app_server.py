@@ -61,6 +61,17 @@ from hermes_realtime.providers.current_facts import (
 
 _LOGGER = logging.getLogger(__name__)
 
+def _validate_dynamic_request_shape(params: Mapping[str, object], *, site: str) -> None:
+    required = {"threadId", "turnId", "callId", "tool", "arguments"}
+    allowed = required | {"namespace", "supportedResultFormat"}
+    if required <= set(params) <= allowed:
+        value = params.get("supportedResultFormat")
+        if value is None or (type(value) is str and value == "structuredContent"):
+            return
+    _observe_dynamic_shape_refusal(params, site=site)
+    raise RuntimeError("Codex dynamic tool request shape is invalid")
+
+
 def _observe_dynamic_shape_refusal(params: Mapping[str, object], *, site: str) -> None:
     """Observe a refused envelope without serializing any protocol content."""
     with suppress(Exception):
@@ -2792,17 +2803,7 @@ class CodexAppServerStreamingInference:
             identity = (thread_id, turn_id)
             if message.get("method") != "item/tool/call":
                 raise RuntimeError("Codex server-initiated request is prohibited")
-            required = {
-                "threadId",
-                "turnId",
-                "callId",
-                "tool",
-                "arguments",
-            }
-            allowed = required | {"namespace"}
-            if not required <= set(params) <= allowed:
-                _observe_dynamic_shape_refusal(params, site="admission")
-                raise RuntimeError("Codex dynamic tool request shape is invalid")
+            _validate_dynamic_request_shape(params, site="admission")
             call_id = self._bounded_identifier(
                 params.get("callId"),
                 "tool call id",
@@ -2955,17 +2956,7 @@ class CodexAppServerStreamingInference:
 
         try:
             params = self._exact_mapping(message.get("params"), "dynamic tool request")
-            required = {
-                "threadId",
-                "turnId",
-                "callId",
-                "tool",
-                "arguments",
-            }
-            allowed = required | {"namespace"}
-            if not required <= set(params) <= allowed:
-                _observe_dynamic_shape_refusal(params, site="routing")
-                raise RuntimeError("Codex dynamic tool request shape is invalid")
+            _validate_dynamic_request_shape(params, site="routing")
             thread_id = self._bounded_identifier(
                 params.get("threadId"),
                 "tool thread id",
