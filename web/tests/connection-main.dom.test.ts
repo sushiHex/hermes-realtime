@@ -445,6 +445,73 @@ describe("mounted connection recovery", () => {
     expect(dom.window.document.querySelector<HTMLSelectElement>("#voice")!.closest("label")!.hidden).toBe(true);
   });
 
+  it.each([false, true])("recovers an unavailable current selection (model listed: %s)", async listed => {
+    const advertised = {
+      model: "synthetic-option", displayName: "Advertised model", description: "Synthetic catalog",
+      defaultEffort: "high", supportedEfforts: ["high"],
+    };
+    const catalog = {
+      version: 1, models: [advertised], selectedModel: listed ? advertised.model : "synthetic-current",
+      selectedEffort: "low",
+    };
+    const { toggle, fetch } = await mount(path => {
+      if (path === "/api/v1/models") return Response.json(catalog);
+      if (path === "/api/v1/model") {
+        return Response.json({ ...catalog, selectedModel: advertised.model, selectedEffort: "high" });
+      }
+      return normalRequest(path);
+    });
+    const doc = dom.window.document;
+    const model = doc.querySelector<HTMLSelectElement>("#model-select")!;
+    const effort = doc.querySelector<HTMLSelectElement>("#effort-select")!;
+    const status = doc.querySelector("#model-selection-state")!;
+    toggle.click();
+    await vi.waitFor(() => expect(status.textContent).toContain("is unavailable for selection"));
+    expect(toggle.textContent).toBe("Disconnect");
+    expect(model.disabled).toBe(false);
+    expect(model.value).toBe(listed ? advertised.model : "");
+    expect(effort.value).toBe("");
+    expect(effort.disabled).toBe(!listed);
+    expect(fetch.mock.calls.some(([path]) => path === "/api/v1/model")).toBe(false);
+    const select = listed ? effort : model;
+    select.value = listed ? "high" : advertised.model;
+    select.dispatchEvent(new dom.window.Event("change"));
+    await vi.waitFor(() => expect(status.textContent).toBe("Accepted. Applies to the next turn."));
+    const requests = fetch.mock.calls.filter(([path]) => path === "/api/v1/model");
+    expect(requests).toHaveLength(1);
+    expect(JSON.parse(String(requests[0]?.[1]?.body))).toEqual({ model: advertised.model, effort: "high" });
+    expect(model.value).toBe(advertised.model);
+    expect(effort.value).toBe("high");
+  });
+
+  it.each(["model", "effort", "unadvertised"] as const)("refuses an invalid model change acknowledgment (%s)", async invalid => {
+    const models = ["current", "option"].map(model => ({
+      model, displayName: model, description: "Synthetic catalog",
+      defaultEffort: "high", supportedEfforts: ["high", "low"],
+    }));
+    const catalog = { version: 1, models, selectedModel: "current", selectedEffort: "high" };
+    const acknowledgment = {
+      ...catalog,
+      models: invalid === "unadvertised" ? models.filter(item => item.model === "current") : models,
+      selectedModel: invalid === "model" ? "current" : "option",
+      selectedEffort: invalid === "effort" ? "low" : "high",
+    };
+    const { toggle, fetch } = await mount(path => {
+      if (path === "/api/v1/models") return Response.json(catalog);
+      if (path === "/api/v1/model") return Response.json(acknowledgment);
+      return normalRequest(path);
+    });
+    const model = dom.window.document.querySelector<HTMLSelectElement>("#model-select")!;
+    const status = dom.window.document.querySelector("#model-selection-state")!;
+    toggle.click();
+    await vi.waitFor(() => expect(model.value).toBe("current"));
+    model.value = "option";
+    model.dispatchEvent(new dom.window.Event("change"));
+    await vi.waitFor(() => expect(status.textContent).toBe("Selection failed; previous settings retained."));
+    expect(fetch.mock.calls.filter(([path]) => path === "/api/v1/model")).toHaveLength(1);
+    expect(model.value).toBe("current");
+  });
+
   it("ignores an older discovery response after a newer host-status result", async () => {
     let discoveryCalls = 0;
     let resolveOlder!: (response: Response) => void;

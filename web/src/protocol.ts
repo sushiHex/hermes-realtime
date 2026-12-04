@@ -163,7 +163,10 @@ export function parseModelCatalog(value: unknown): ModelCatalog {
     value.models.length < 1 ||
     value.models.length > 100 ||
     typeof value.selectedModel !== "string" ||
-    typeof value.selectedEffort !== "string"
+    value.selectedModel.length < 1 ||
+    value.selectedModel.length > 256 ||
+    typeof value.selectedEffort !== "string" ||
+    !REASONING_EFFORTS.has(value.selectedEffort)
   ) {
     throw new TypeError("Model catalog fields are invalid");
   }
@@ -202,10 +205,6 @@ export function parseModelCatalog(value: unknown): ModelCatalog {
   }
   if (new Set(models.map((item) => item.model)).size !== models.length) {
     throw new TypeError("Model catalog models are duplicated");
-  }
-  const selected = models.find((item) => item.model === value.selectedModel);
-  if (selected === undefined || !selected.supportedEfforts.includes(value.selectedEffort)) {
-    throw new TypeError("Model catalog selection is invalid");
   }
   return value as unknown as ModelCatalog;
 }

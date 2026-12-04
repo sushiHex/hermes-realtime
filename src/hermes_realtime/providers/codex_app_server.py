@@ -1019,8 +1019,6 @@ class CodexAppServerStreamingInference:
         models = tuple(self._parse_model_option(item) for item in data)
         if len({item.model for item in models}) != len(models):
             raise RuntimeError("Codex model catalog contains duplicate models")
-        if self._model not in {item.model for item in models}:
-            raise RuntimeError("configured Codex model is absent from the catalog")
         return CodexModelConfiguration(
             models=models,
             selected_model=self._model,

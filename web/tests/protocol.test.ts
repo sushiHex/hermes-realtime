@@ -105,7 +105,7 @@ describe("session model protocol", () => {
     }
   });
 
-  it("accepts an exact model catalog and rejects unsupported selected effort", () => {
+  it("keeps the current setting distinct from strictly validated catalog options", () => {
     const catalog = {
       models: [
         {
@@ -129,7 +129,13 @@ describe("session model protocol", () => {
     };
 
     expect(parseModelCatalog(catalog)).toEqual(catalog);
-    expect(() => parseModelCatalog({ ...catalog, selectedEffort: "xhigh" })).toThrow(/selection/i);
+    const missingModel = { ...catalog, models: [catalog.models[1]] };
+    expect(parseModelCatalog(missingModel)).toEqual(missingModel);
+    const missingEffort = { ...catalog, selectedEffort: "xhigh" };
+    expect(parseModelCatalog(missingEffort)).toEqual(missingEffort);
+    expect(() => parseModelCatalog({ ...catalog, selectedModel: "" })).toThrow(/fields/i);
+    expect(() => parseModelCatalog({ ...catalog, selectedModel: "x".repeat(257) })).toThrow(/fields/i);
+    expect(() => parseModelCatalog({ ...catalog, selectedEffort: "invalid" })).toThrow(/fields/i);
     expect(() => parseModelCatalog({ ...catalog, privateEndpoint: "hidden" })).toThrow(/shape/i);
   });
 

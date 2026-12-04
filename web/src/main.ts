@@ -2089,7 +2089,7 @@ function setInteractive(connected: boolean): void {
   if (voiceControl !== null) voiceControl.hidden = selectedVoice === null;
   const modelInteractive = connected && selectableModels !== null && !modelSelectionPending;
   modelSelect.disabled = !modelInteractive;
-  effortSelect.disabled = !modelInteractive;
+  effortSelect.disabled = !modelInteractive || modelSelect.value === "";
   renderLocalModelPicker();
 }
 
@@ -2137,11 +2137,18 @@ async function toggleMicrophoneMute(): Promise<void> {
   }
 }
 
+function unavailableSelection(label: string): HTMLOptionElement {
+  const option = new Option(label, "");
+  option.disabled = true;
+  return option;
+}
+
 function renderModelSelection(
   catalog: ModelCatalog,
   selectedModel = catalog.selectedModel,
   selectedEffort = catalog.selectedEffort,
 ): void {
+  const model = catalog.models.find((item) => item.model === selectedModel);
   modelSelect.replaceChildren(
     ...catalog.models.map((model) => {
       const option = document.createElement("option");
@@ -2151,9 +2158,14 @@ function renderModelSelection(
       return option;
     }),
   );
+  if (model === undefined) {
+    modelSelect.prepend(unavailableSelection("Choose an available model"));
+    modelSelect.value = "";
+    effortSelect.replaceChildren(unavailableSelection("Choose a model first"));
+    effortSelect.value = "";
+    return;
+  }
   modelSelect.value = selectedModel;
-  const model = catalog.models.find((item) => item.model === selectedModel);
-  if (model === undefined) throw new Error("selected model is absent from catalog");
   effortSelect.replaceChildren(
     ...model.supportedEfforts.map((effort) => {
       const option = document.createElement("option");
@@ -2162,7 +2174,12 @@ function renderModelSelection(
       return option;
     }),
   );
-  effortSelect.value = selectedEffort;
+  if (model.supportedEfforts.includes(selectedEffort)) {
+    effortSelect.value = selectedEffort;
+  } else {
+    effortSelect.prepend(unavailableSelection("Choose an available effort"));
+    effortSelect.value = "";
+  }
 }
 
 async function loadModelConfiguration(
@@ -2189,8 +2206,9 @@ async function loadModelConfiguration(
   }
   selectableModels = configuration;
   renderModelSelection(selectableModels);
-  modelSelectionState.textContent =
-    "Selected-model Codex options. Ultra is the highest provider effort.";
+  modelSelectionState.textContent = effortSelect.value === ""
+    ? `Current setting ${configuration.selectedModel} (${configuration.selectedEffort}) is unavailable for selection.`
+    : "Selected-model Codex options. Ultra is the highest provider effort.";
   modelSelectionState.dataset.state = "ready";
   setInteractive(controller.state === "connected");
   addMarker(`model_catalog_loaded_${selectableModels.models.length}`);
@@ -2200,7 +2218,7 @@ async function loadModelConfiguration(
 async function changeModelConfiguration(model: string, effort: string): Promise<void> {
   const activeCredential = credential;
   const previous = selectableModels;
-  if (activeCredential === null || previous === null || modelSelectionPending) return;
+  if (activeCredential === null || previous === null || modelSelectionPending || model === "") return;
   const requested = modelSelectionFor(previous, model, effort);
   renderModelSelection(previous, requested.model, requested.effort);
   modelSelectionPending = true;
@@ -2220,8 +2238,16 @@ async function changeModelConfiguration(model: string, effort: string): Promise<
       referrerPolicy: "no-referrer",
     });
     if (!response.ok) throw new Error("model selection rejected");
-    selectableModels = parseModelCatalog(await response.json());
-    renderModelSelection(selectableModels);
+    const updated = parseModelCatalog(await response.json());
+    if (
+      updated.selectedModel !== requested.model ||
+      updated.selectedEffort !== requested.effort ||
+      !updated.models.some((item) => item.model === requested.model && item.supportedEfforts.includes(requested.effort))
+    ) {
+      throw new Error("model selection response did not confirm the requested configuration");
+    }
+    selectableModels = updated;
+    renderModelSelection(updated);
     modelSelectionState.textContent = "Accepted. Applies to the next turn.";
     modelSelectionState.dataset.state = "ready";
     addMarker(`model_changed_${selectableModels.selectedModel}_${selectableModels.selectedEffort}`);
@@ -4238,10 +4264,7 @@ localModelChange.addEventListener("click", () => {
   }
 });
 modelSelect.addEventListener("change", () => {
-  const catalog = selectableModels;
-  if (catalog === null) return;
-  const requested = modelSelectionFor(catalog, modelSelect.value, effortSelect.value);
-  void changeModelConfiguration(requested.model, requested.effort);
+  void changeModelConfiguration(modelSelect.value, effortSelect.value);
 });
 effortSelect.addEventListener("change", () =>
   void changeModelConfiguration(modelSelect.value, effortSelect.value),
