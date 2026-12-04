@@ -61,6 +61,54 @@ from hermes_realtime.providers.current_facts import (
 
 _LOGGER = logging.getLogger(__name__)
 
+def _observe_dynamic_shape_refusal(params: Mapping[str, object], *, site: str) -> None:
+    """Observe a refused envelope without serializing any protocol content."""
+    with suppress(Exception):
+        if site not in {"admission", "routing"}:
+            return
+        present_mask = 0
+        for bit, key in enumerate(("threadId", "turnId", "callId", "tool", "arguments")):
+            if key in params:
+                present_mask |= 1 << bit
+        unknown_count = 0
+        for key in params:
+            if key not in {
+                "threadId", "turnId", "callId", "tool", "arguments", "namespace",
+                "supportedResultFormat",
+            }:
+                unknown_count = min(65535, unknown_count + 1)
+        result_format = "absent"
+        if "supportedResultFormat" in params:
+            value = params["supportedResultFormat"]
+            if value is None:
+                result_format = "null"
+            elif type(value) is str:
+                result_format = (
+                    "structured_content" if value == "structuredContent" else "other_string"
+                )
+            else:
+                result_format = "other_type"
+        if result_format not in {
+            "absent", "null", "structured_content", "other_string", "other_type",
+        }:
+            return
+        print(
+            "[codex-dynamic-shape] " + json.dumps(
+                {
+                    "version": 1,
+                    "site": site,
+                    "requiredPresentMask": int(present_mask),
+                    "namespacePresent": bool("namespace" in params),
+                    "supportedResultFormat": result_format,
+                    "unknownKeyCount": int(unknown_count),
+                },
+                separators=(",", ":"),
+            ),
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 _MAX_MODEL_CHARS = 256
 _REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max", "ultra"})
 _VERIFIED_NONE_EFFORT_MODELS = frozenset({"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"})
@@ -2753,6 +2801,7 @@ class CodexAppServerStreamingInference:
             }
             allowed = required | {"namespace"}
             if not required <= set(params) <= allowed:
+                _observe_dynamic_shape_refusal(params, site="admission")
                 raise RuntimeError("Codex dynamic tool request shape is invalid")
             call_id = self._bounded_identifier(
                 params.get("callId"),
@@ -2915,6 +2964,7 @@ class CodexAppServerStreamingInference:
             }
             allowed = required | {"namespace"}
             if not required <= set(params) <= allowed:
+                _observe_dynamic_shape_refusal(params, site="routing")
                 raise RuntimeError("Codex dynamic tool request shape is invalid")
             thread_id = self._bounded_identifier(
                 params.get("threadId"),
