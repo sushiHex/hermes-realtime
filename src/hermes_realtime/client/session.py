@@ -1862,8 +1862,19 @@ class BrowserSessionDirector:
                 self._require_current_model_snapshot(identity, generation, operation_epoch)
                 selection = asyncio.ensure_future(selector(model, effort))
                 self._pending_model_selection = selection
+            unadvertised_configuration = False
             try:
                 result = await selection
+                if type(result) is not BrowserModelCatalog:
+                    raise TypeError("model selector returned an invalid configuration")
+                if result.selected_model != model or result.selected_effort != effort:
+                    raise RuntimeError("model selector did not apply the requested configuration")
+                if not any(
+                    option.model == model and effort in option.supported_efforts
+                    for option in result.models
+                ):
+                    unadvertised_configuration = True
+                    raise RuntimeError("model selector applied an unadvertised configuration")
             except asyncio.CancelledError as error:
                 current = asyncio.current_task()
                 if current is not None and current.cancelling() > 0:
@@ -1873,15 +1884,12 @@ class BrowserSessionDirector:
                 async with self._start_lock:
                     if self._pending_model_selection is selection:
                         self._pending_model_selection = None
-            if type(result) is not BrowserModelCatalog:
-                raise TypeError("model selector returned an invalid configuration")
-            if result.selected_model != model or result.selected_effort != effort:
-                raise RuntimeError("model selector did not apply the requested configuration")
-            if not any(
-                option.model == model and effort in option.supported_efforts
-                for option in result.models
-            ):
-                raise RuntimeError("model selector applied an unadvertised configuration")
+                if unadvertised_configuration:
+                    with contextlib.suppress(OSError, ValueError):
+                        print("[model-change-refusal] " + json.dumps(
+                            {"version": 1, "category": "unadvertised_configuration"},
+                            separators=(",", ":"),
+                        ), flush=True)
             async with self._start_lock:
                 self._require_current_model_snapshot(identity, generation, operation_epoch)
                 assert self._model_configuration is not None

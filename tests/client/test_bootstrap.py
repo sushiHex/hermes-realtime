@@ -3390,6 +3390,7 @@ async def test_event_protocol_v1_notice_and_v2_preserve_the_same_completed_resul
 @pytest.mark.parametrize("current_advertised", [True, False])
 async def test_authenticated_codex_model_catalog_can_select_next_turn_configuration(
     current_advertised: bool,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     secret = "synthetic-browser-model-secret-32-bytes"
     connection = LiveKitConnection("wss://livekit.test", "test-key", secret)
@@ -3504,6 +3505,12 @@ async def test_authenticated_codex_model_catalog_can_select_next_turn_configurat
             body=unsupported,
         )
     assert projection.events_after(0) == events_after_selection
+    marker = "[model-change-refusal] "
+    assert [
+        json.loads(line.removeprefix(marker))
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith(marker)
+    ] == [{"version": 1, "category": "unadvertised_configuration"}]
 
 
 @pytest.mark.asyncio
