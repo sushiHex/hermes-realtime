@@ -49,7 +49,14 @@ def _live_health(output: Path) -> str:
     )
     ready = cutover._read_json_file(output / "host-ready.private.json")
     host = require_host_readiness(ready, root_pid=pids["host"], members=members)
-    if not cutover._dev_readiness(plan):
+    dev = cutover._dev_readiness(plan)
+    if dev:
+        ports = [plan.ports[role] for role in ("api", "companion", "livekit")]
+        cutover.require(
+            all(cutover._endpoint_snapshot(plan, ports).values()),
+            "recovery_endpoint_not_accepting",
+        )
+    else:
         api_rows = cutover._listener_rows(plan.ports["api"])
         companion_rows = cutover._listener_rows(plan.ports["companion"])
         cutover.require(len(api_rows) == 1 and len(companion_rows) == 1, "endpoint_owner")
@@ -77,7 +84,7 @@ def _live_health(output: Path) -> str:
         and not (output / "stop.request").exists(),
         "recovery_owner_stopping",
     )
-    return "unavailable" if cutover._dev_readiness(plan) else "verified"
+    return "unavailable" if dev else "verified"
 
 
 def status(output: Path) -> dict[str, Any]:
