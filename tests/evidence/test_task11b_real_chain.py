@@ -230,6 +230,16 @@ async def _wait_for_rollover(runtime, diagnostic=None) -> None:  # type: ignore[
         raise
 
 
+async def _close_with_rollover_diagnostics(runtime, diagnostic) -> None:  # type: ignore[no-untyped-def]
+    phase = "close_failed"
+    try:
+        await runtime.close()
+        phase = "close_returned"
+    finally:
+        if diagnostic is not None:
+            diagnostic.capture(phase)
+
+
 def _rollover_records(runtime):  # type: ignore[no-untyped-def]
     from hermes_realtime.production_observation import RolloverObservationV1
 
@@ -614,15 +624,7 @@ async def test_lawful_unopened_discard_reaches_real_runtime_owned_rollover(
         assert diagnostics.sticky_fault is None
         assert diagnostics.active_lease_count == 0
     finally:
-        try:
-            await runtime.close()
-        except BaseException:
-            if diagnostic is not None:
-                diagnostic.capture("close_failed")
-            raise
-        else:
-            if diagnostic is not None:
-                diagnostic.capture("close_returned")
+        await _close_with_rollover_diagnostics(runtime, diagnostic)
 
 
 @pytest.mark.asyncio
@@ -741,15 +743,18 @@ async def test_third_real_reservation_loses_terminal_claim_without_quota_taint(
 @pytest.mark.asyncio
 async def test_conflicting_real_terminal_owners_cannot_split_rollover_lineage(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from hermes_realtime.client import BrowserEventProjection
     from hermes_realtime.evidence import models as m
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
     from hermes_realtime.production_observation import RolloverResultV1, RolloverStageV1
+    from tests.support.rollover_diagnostics import RolloverDiagnostics
 
     database = tmp_path / "capture-v1.sqlite3"
     command = _create_epoch()
     runtime = HostEvidenceRuntimeV1(database=database, owner_generation=24, retention_hours=24)
+    diagnostic = RolloverDiagnostics(runtime, monkeypatch)
     await _activate(runtime, command)
     admission = runtime.evidence_admission
     assert admission is not None
@@ -774,7 +779,7 @@ async def test_conflicting_real_terminal_owners_cannot_split_rollover_lineage(
     lifecycle_retirement = asyncio.create_task(
         runtime.invalidate_active_binding(m.BindingCloseReason.CLIENT_CLOSED)
     )
-    host_close = asyncio.create_task(runtime.close())
+    host_close = asyncio.create_task(_close_with_rollover_diagnostics(runtime, diagnostic))
     revoke_result, retirement_result, close_result = await asyncio.gather(
         revoke,
         lifecycle_retirement,
@@ -811,6 +816,7 @@ async def test_conflicting_real_terminal_owners_cannot_split_rollover_lineage(
 @pytest.mark.asyncio
 async def test_two_real_maximum_turns_roll_over_through_runtime_writer_and_sqlite(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from hermes_realtime.evidence import models as m
     from hermes_realtime.evidence.admission import (
@@ -819,6 +825,7 @@ async def test_two_real_maximum_turns_roll_over_through_runtime_writer_and_sqlit
     )
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
     from hermes_realtime.production_observation import RolloverObservationV1
+    from tests.support.rollover_diagnostics import RolloverDiagnostics
 
     database = tmp_path / "capture-v1.sqlite3"
     command = _create_epoch()
@@ -827,6 +834,7 @@ async def test_two_real_maximum_turns_roll_over_through_runtime_writer_and_sqlit
         owner_generation=11,
         retention_hours=24,
     )
+    diagnostic = RolloverDiagnostics(runtime, monkeypatch)
     await _activate(runtime, command)
     predecessor_lifecycle = runtime.evidence_lifecycle
     predecessor_admission = runtime.evidence_admission
@@ -846,7 +854,7 @@ async def test_two_real_maximum_turns_roll_over_through_runtime_writer_and_sqlit
         assert closing_result.disposition is m.AppendDisposition.SESSION_CLOSING
         runtime.operation_scheduler.release(closing_operation)
 
-        await _wait_for_rollover(runtime)
+        await _wait_for_rollover(runtime, diagnostic)
         successor_lifecycle = runtime.evidence_lifecycle
         successor_admission = runtime.evidence_admission
         assert successor_lifecycle is predecessor_lifecycle
@@ -905,7 +913,7 @@ async def test_two_real_maximum_turns_roll_over_through_runtime_writer_and_sqlit
         assert 2 * TURN_SESSION_EVENT_RESERVATION == 8_712
         assert 2 * TURN_SESSION_CANONICAL_BYTE_RESERVATION == 32 * 1024 * 1024
     finally:
-        await runtime.close()
+        await _close_with_rollover_diagnostics(runtime, diagnostic)
 
     diagnostics = predecessor_admission.diagnostics()
     assert diagnostics.queue_record_count == 0
