@@ -2804,6 +2804,34 @@ async def test_codex_app_server_lists_authoritative_model_efforts() -> None:
 
 
 @pytest.mark.asyncio
+async def test_codex_catalog_allows_switch_from_unlisted_current_model() -> None:
+    class UnlistedCurrentTransport(FakeCodexTransport):
+        async def send(self, message: Mapping[str, object]) -> None:
+            await super().send(message)
+            if message.get("method") == "model/list":
+                response = self.incoming.get_nowait()
+                response["result"]["data"].pop(0)
+                await self.incoming.put(response)
+
+    transport = UnlistedCurrentTransport()
+    inference = CodexAppServerStreamingInference(
+        model="gpt-5.6-terra", effort="low", transport_factory=lambda: transport,
+    )
+    try:
+        current = await inference.model_configuration()
+        assert (current.selected_model, current.selected_effort) == ("gpt-5.6-terra", "low")
+        assert [model.model for model in current.models] == ["gpt-5.6-sol"]
+        with pytest.raises(ValueError, match="not present"):
+            await inference.select_model_configuration(model="gpt-5.6-terra", effort="low")
+        with pytest.raises(ValueError, match="not supported"):
+            await inference.select_model_configuration(model="gpt-5.6-sol", effort="low")
+        selected = await inference.select_model_configuration(model="gpt-5.6-sol", effort="high")
+        assert (selected.selected_model, selected.selected_effort) == ("gpt-5.6-sol", "high")
+    finally:
+        await inference.close()
+
+
+@pytest.mark.asyncio
 async def test_codex_app_server_selects_verified_none_for_gpt_5_6_only() -> None:
     transport = FakeCodexTransport()
     inference = CodexAppServerStreamingInference(

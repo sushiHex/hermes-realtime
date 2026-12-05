@@ -3387,7 +3387,11 @@ async def test_event_protocol_v1_notice_and_v2_preserve_the_same_completed_resul
 
 
 @pytest.mark.asyncio
-async def test_authenticated_codex_model_catalog_can_select_next_turn_configuration() -> None:
+@pytest.mark.parametrize("current_advertised", [True, False])
+async def test_authenticated_codex_model_catalog_can_select_next_turn_configuration(
+    current_advertised: bool,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     secret = "synthetic-browser-model-secret-32-bytes"
     connection = LiveKitConnection("wss://livekit.test", "test-key", secret)
     selected = ["gpt-5.6-terra", "low"]
@@ -3407,6 +3411,8 @@ async def test_authenticated_codex_model_catalog_can_select_next_turn_configurat
             default_effort="high",
         ),
     )
+    if not current_advertised:
+        models = models[1:]
 
     async def catalog() -> BrowserModelCatalog:
         return BrowserModelCatalog(models, selected[0], selected[1])
@@ -3461,7 +3467,7 @@ async def test_authenticated_codex_model_catalog_can_select_next_turn_configurat
     assert catalog_response.status == 200
     assert catalog_payload["selectedModel"] == "gpt-5.6-terra"
     assert catalog_payload["selectedEffort"] == "low"
-    assert catalog_payload["models"][1] == {
+    assert catalog_payload["models"][-1] == {
         "defaultEffort": "high",
         "description": "Deep coding model",
         "displayName": "GPT-5.6 Sol",
@@ -3484,6 +3490,27 @@ async def test_authenticated_codex_model_catalog_can_select_next_turn_configurat
     assert selected == ["gpt-5.6-sol", "ultra"]
     assert projection.events_after(0)[-1].data["model"] == "gpt-5.6-sol"
     assert projection.events_after(0)[-1].data["effort"] == "ultra"
+
+    events_after_selection = projection.events_after(0)
+    unsupported = b'{"effort":"low","model":"gpt-5.6-sol"}'
+    with pytest.raises(RuntimeError, match="unadvertised configuration"):
+        await app.handle(
+            method="POST",
+            path="/api/v1/model",
+            headers={
+                **headers,
+                "content-length": str(len(unsupported)),
+                "content-type": "application/json",
+            },
+            body=unsupported,
+        )
+    assert projection.events_after(0) == events_after_selection
+    marker = "[model-change-refusal] "
+    assert [
+        json.loads(line.removeprefix(marker))
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith(marker)
+    ] == [{"version": 1, "category": "unadvertised_configuration"}]
 
 
 @pytest.mark.asyncio

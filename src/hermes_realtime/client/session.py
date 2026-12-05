@@ -276,6 +276,9 @@ class BrowserEvidenceRevokeOperation:
             raise TypeError("complete must be callable")
 
 
+_BROWSER_MODEL_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max", "ultra"})
+
+
 @dataclass(frozen=True, slots=True)
 class BrowserSelectableModel:
     model: str
@@ -298,7 +301,7 @@ class BrowserSelectableModel:
             or not self.supported_efforts
             or any(
                 type(effort) is not str
-                or effort not in {"none", "low", "medium", "high", "xhigh", "max", "ultra"}
+                or effort not in _BROWSER_MODEL_EFFORTS
                 for effort in self.supported_efforts
             )
             or len(set(self.supported_efforts)) != len(self.supported_efforts)
@@ -329,10 +332,12 @@ class BrowserModelCatalog:
             raise TypeError("browser model catalog must contain selectable models")
         if len({model.model for model in self.models}) != len(self.models):
             raise ValueError("browser model catalog contains duplicate models")
-        selected = next(
-            (model for model in self.models if model.model == self.selected_model), None
-        )
-        if selected is None or self.selected_effort not in selected.supported_efforts:
+        if (
+            type(self.selected_model) is not str
+            or not 1 <= len(self.selected_model) <= 256
+            or type(self.selected_effort) is not str
+            or self.selected_effort not in _BROWSER_MODEL_EFFORTS
+        ):
             raise ValueError("browser model catalog selection is invalid")
 
     def public_data(self) -> dict[str, object]:
@@ -1857,8 +1862,19 @@ class BrowserSessionDirector:
                 self._require_current_model_snapshot(identity, generation, operation_epoch)
                 selection = asyncio.ensure_future(selector(model, effort))
                 self._pending_model_selection = selection
+            unadvertised_configuration = False
             try:
                 result = await selection
+                if type(result) is not BrowserModelCatalog:
+                    raise TypeError("model selector returned an invalid configuration")
+                if result.selected_model != model or result.selected_effort != effort:
+                    raise RuntimeError("model selector did not apply the requested configuration")
+                if not any(
+                    option.model == model and effort in option.supported_efforts
+                    for option in result.models
+                ):
+                    unadvertised_configuration = True
+                    raise RuntimeError("model selector applied an unadvertised configuration")
             except asyncio.CancelledError as error:
                 current = asyncio.current_task()
                 if current is not None and current.cancelling() > 0:
@@ -1868,10 +1884,12 @@ class BrowserSessionDirector:
                 async with self._start_lock:
                     if self._pending_model_selection is selection:
                         self._pending_model_selection = None
-            if type(result) is not BrowserModelCatalog:
-                raise TypeError("model selector returned an invalid configuration")
-            if result.selected_model != model or result.selected_effort != effort:
-                raise RuntimeError("model selector did not apply the requested configuration")
+                if unadvertised_configuration:
+                    with contextlib.suppress(OSError, ValueError):
+                        print("[model-change-refusal] " + json.dumps(
+                            {"version": 1, "category": "unadvertised_configuration"},
+                            separators=(",", ":"),
+                        ), flush=True)
             async with self._start_lock:
                 self._require_current_model_snapshot(identity, generation, operation_epoch)
                 assert self._model_configuration is not None

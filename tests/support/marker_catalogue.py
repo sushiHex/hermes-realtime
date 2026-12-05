@@ -326,6 +326,10 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "lookup-transport-refusal": {
         "scripts/lookup_backend_gateway.py": 1,
     },
+    "model-change-refusal": {
+        "src/hermes_realtime/client/session.py": 1,
+        "web/src/main.ts": 1,
+    },
     "moonshine-finalization-refusal": {
         "src/hermes_realtime/providers/moonshine.py": 1,
     },
