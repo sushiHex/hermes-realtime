@@ -371,15 +371,17 @@ running after a reboot. Check availability without starting or stopping anything
 `owner_absent` detects a missing owner. Exit 0 and `ready: true` require a live
 owner, the supervisor's ready receipt, all three service roles in its current
 process tree, the host's bound readiness receipt, and credential-free host HTTP
-readiness. Strict
-plans also verify all four listener process owners against the corresponding roles,
-with API and companion listeners owned by the same gateway process. Terminal or
-stop markers take precedence and are checked again after the health probe.
-DEV plans retain their documented weaker receipt/HTTP checks and do not establish
-kernel listener ownership. A reused PID or an accepting foreign endpoint alone is
-never sufficient. Invalid bindings or unavailable observations fail with exit 1
-and a bounded `refused` category. This checks service availability; use the browser
-for conversation acceptance.
+readiness. Strict plans verify all four listener process owners against their
+roles, with API and companion listeners owned by the same gateway process.
+DEV plans require bounded loopback TCP connections to API, companion and LiveKit
+and report `listener_ownership: unavailable`. If any of those endpoints is
+unreachable, DEV returns `recovery_endpoint_not_accepting`.
+
+The ready receipt follows the supervisor's authenticated, role-bound gateway
+health check at startup. Status probes current availability without sending
+credentials. Terminal or stop markers take precedence and are checked again
+after the probes. Invalid bindings or unavailable observations fail with exit 1
+and a bounded `refused` category. Use the browser for conversation acceptance.
 
 For a stopped owner, recover with one command and a fresh output destination:
 
@@ -397,11 +399,11 @@ or a proven abandoned run with an empty or absent task journal. A reused/live PI
 foreign listener, held lock, uncertain task, failed cleanup receipt or drifted
 input refuses recovery. Never edit a receipt or clear a task journal to pass.
 
-Success returns `ready: true` only after the new owner's readiness receipt and the
-same credential-free live-health checks used by `status`. A terminal receipt or a
-180-second readiness bound returns
-failure. A readiness timeout does not stop the newly launched owner; inspect its
-receipts before retrying. Failures print the fixed operator action
+Success returns `ready: true` after the new supervisor authenticates gateway
+health against its role, writes its readiness receipt, and passes the same
+availability checks used by `status`. A terminal receipt or a 180-second
+readiness bound returns failure. After a readiness timeout, the newly launched
+owner may still be running. Inspect its receipts before retrying. Failures print the fixed operator action
 `inspect_previous_and_new_receipts`; consult the private preparation/result receipts
 and use the existing `stop` command for any new owner still running. Failed
 preparation leaves the destination for inspection; choose a new destination for a

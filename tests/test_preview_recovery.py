@@ -284,7 +284,11 @@ def test_terminal_or_stop_marker_beats_stale_readiness(case, monkeypatch, marker
         recovery._live_health(old)
 
 
-def test_dev_health_reports_listener_ownership_unavailable(case, monkeypatch):
+@pytest.mark.parametrize(
+    "observe", [recovery.status, recovery._await_ready], ids=["status", "restart-wait"]
+)
+@pytest.mark.parametrize("missing", [None, "api", "companion", "livekit"])
+def test_dev_readiness_requires_all_endpoints(case, monkeypatch, observe, missing):
     from dataclasses import replace
 
     from scripts import rehearse_desktop_mvp
@@ -308,13 +312,19 @@ def test_dev_health_reports_listener_ownership_unavailable(case, monkeypatch):
         pytest.fail("DEV must not claim kernel listener ownership")
 
     monkeypatch.setattr(cutover, "_listener_rows", no_listener)
+    accepting = {plan.ports[role] for role in ("api", "companion", "livekit") if role != missing}
+    monkeypatch.setattr(cutover, "_tcp_accepting", accepting.__contains__)
     monkeypatch.setattr(cutover, "_require_host_http_ready", lambda _: None)
     (old / "host-ready.private.json").write_text('{"version":1,"ready":true,"pid":102}')
-    assert recovery.status(old) == {
-        "category": "ready",
-        "ready": True,
-        "listener_ownership": "unavailable",
-    }
+    if missing is None:
+        assert observe(old) == {
+            "category": "ready",
+            "ready": True,
+            "listener_ownership": "unavailable",
+        }
+    else:
+        with pytest.raises(cutover.PreviewRefusal, match="recovery_endpoint_not_accepting"):
+            observe(old)
 
 
 def test_derived_plan_must_equal_bound_snapshot_except_output(case, monkeypatch):
