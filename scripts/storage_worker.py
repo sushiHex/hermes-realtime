@@ -30,6 +30,16 @@ def _make_spool(case_root: Path, *, clock: Any = None) -> Any:
     )
 
 
+def _crash_stage(code: bytes) -> None:
+    """Best-effort fixed phase bytes, with four worker writes per crash."""
+    try:
+        fd = getattr(sys, "_storage_phase_fd", None)
+        if fd is not None:
+            os.write(fd, code)
+    except Exception:
+        pass
+
+
 def main() -> None:
     _require(
         os.name == "nt"
@@ -43,6 +53,8 @@ def main() -> None:
     import hermes_realtime
     from scripts.storage_observation import observe_storage
     from tests.evidence import spool_crash_worker as driver
+
+    _crash_stage(b"I")
 
     package = Path(sys.path[0]).resolve(strict=True)
     _require(
@@ -97,12 +109,14 @@ def main() -> None:
             _require_ack(_read_frame(request, time.monotonic() + 10), config["nonce"], 0)
 
         if config["action"] == "crash":
+            _crash_stage(b"C")
             driver._make_spool = _make_spool
 
             def crashpoint(failpoint: str, exit_mode: int) -> None:
                 _require(
                     (failpoint, exit_mode) == (point, mode), "storage reached another checkpoint"
                 )
+                _crash_stage(b"X")
                 _write_frame(
                     response,
                     {
@@ -118,6 +132,7 @@ def main() -> None:
                         },
                     },
                 )
+                _crash_stage(b"W")
                 if mode == 197:
                     _require_ack(_read_frame(request, time.monotonic() + 10), config["nonce"], 0)
                     os._exit(197)

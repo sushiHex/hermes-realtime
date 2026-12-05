@@ -12,7 +12,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,7 @@ from scripts.equivalence_process import (
     _verify_wheel_tree,
     _write_frame,
 )
+from scripts.spool_crash_oracle import FAILPOINTS_V1
 from scripts.storage_queue_diagnostics import MAX_BYTES, decode_progress
 from scripts.synthetic_fault_oracle import CASES_V1
 from scripts.task13_artifact_orchestrator import CandidateIdentityV1
@@ -38,11 +39,12 @@ from scripts.windows_storage_oracle import (
 )
 
 _WORKER_STAGES = dict(zip(
-    b"BICOSFDRPUEZ",
+    b"BICOSFDRPUEZXW",
     (
         "bootstrap", "imports_ready", "configuration_ready", "opening_storage",
         "seeding", "exercising_fault", "inspecting_storage", "scanning",
         "prepared", "purging", "finishing", "complete",
+        "checkpoint_entered", "checkpoint_frame_written",
     ), strict=True,
 ))
 _PARENT_STAGES = {
@@ -121,7 +123,7 @@ def _finalization_refusal_summary(failure: BaseException) -> dict[str, Any] | No
 
 @contextmanager
 def _storage_refusal_evidence(
-    fd: int | None, action: str, point: str,
+    fd: int | None, action: str, point: str, *, mode: int = 0, clock: str = "",
 ) -> Iterator[dict[str, str]]:
     started = time.monotonic()
     stage = {"parent_stage": "launch"}
@@ -144,7 +146,10 @@ def _storage_refusal_evidence(
                     "action": action if action in {
                         "crash", "recover", "purge", "repeat_purge", "synthetic",
                     } else "unknown",
-                    "case": point if point in CASES_V1 else "unknown",
+                    "case": point if (
+                        (action == "crash" and point in FAILPOINTS_V1)
+                        or (action == "synthetic" and point in CASES_V1)
+                    ) else "unknown",
                     "failure": "timeout" if isinstance(failure, TimeoutError) else "value"
                     if isinstance(failure, ValueError) else "os"
                     if isinstance(failure, OSError) else "other",
@@ -154,6 +159,13 @@ def _storage_refusal_evidence(
                     "stage_count": count,
                     "elapsed_ms": int(min(60_000, max(0, (time.monotonic() - started) * 1000))),
                 }
+                if action == "crash":
+                    evidence["crash_mode"] = 197 if mode == 197 else 198 if mode == 198 else 0
+                    evidence["crash_clock"] = (
+                        "caught-up" if clock == "caught-up"
+                        else "regressed" if clock == "regressed"
+                        else "unknown"
+                    )
                 print(
                     "[storage-worker]"
                     + json.dumps(evidence, separators=(",", ":"), sort_keys=True),
@@ -368,6 +380,9 @@ def _run_storage_worker(
             request_read, request_write = os.pipe()
             response_read, response_write = os.pipe()
             phase_pipe = os.pipe() if synthetic else None
+            if action == "crash":
+                with suppress(OSError):
+                    phase_pipe = os.pipe()
             descriptors: tuple[int, ...] = (
                 request_read, request_write, response_read, response_write,
             )
@@ -401,7 +416,7 @@ def _run_storage_worker(
             bootstrap = (
                 "import sys,runpy;sys.path[:0]=[sys.argv.pop(1),sys.argv.pop(1)];"
             )
-            if synthetic:
+            if phase_pipe is not None:
                 # Bounded stage/queue diagnostic bytes cannot fill this pipe. There is
                 # no acknowledgment, wait, or diagnostic-to-result authority.
                 bootstrap += (
@@ -456,6 +471,7 @@ def _run_storage_worker(
             job = core._WindowsScenarioJobV1(kernel, spec, runner, rules)
             stage = pipes.enter_context(_storage_refusal_evidence(
                 phase_pipe[0] if phase_pipe is not None else None, action, point,
+                mode=mode, clock=clock,
             ))
             root = job.launch_root()
             endpoints[request_read].close()
