@@ -50,6 +50,8 @@ class GatedProse:
                 self.held.set()
                 await item.wait()
                 continue
+            if isinstance(item, Exception):
+                raise item
             yield item
 
     async def cancel(self, turn_id):
@@ -114,6 +116,50 @@ async def test_prose_before_a_sole_selection_is_followed_by_the_host_controlled_
         assert synth.texts == [_PROSE, follow_up]
         assert len(inference.calls) == calls
     finally:
+        await loop.close()
+        await surface.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("multiple", [False, True], ids=["sole-task", "two-tasks"])
+async def test_provider_failure_after_prose_never_selects_or_cancels(multiple: bool) -> None:
+    claim = "I've already stopped the inspection job, and it is no longer running."
+    gate = asyncio.Event()
+    provider_error = RuntimeError("synthetic provider failure before selection")
+    inference = GatedProse(claim, gate, provider_error)
+    if multiple:
+        loop, context, controller, proposals, _synth, _events = _owner(
+            "alpha", "beta", inference=inference,
+        )
+        surface, playback = proposals._surface, loop._playback
+    else:
+        loop, surface, controller, _synth, playback = _sole(
+            cancel_accepted=True, inference=inference,
+        )
+        context, proposals = loop._context, None
+    original_tasks = context.snapshot().active_tasks
+    turn = asyncio.create_task(
+        loop.respond("turn_stop", Transcript(text="Stop the inspection task.", final=True)),
+    )
+    try:
+        await asyncio.wait_for(inference.held.wait(), timeout=1)
+        await asyncio.wait_for(playback.first_chunk_played.wait(), timeout=1)
+        assert not turn.done()
+        assert [chunk.text for chunk in playback.chunks] == [claim]
+        assert not controller.cancellations and context.snapshot().active_tasks == original_tasks
+        gate.set()
+        with pytest.raises(RuntimeError) as failure:
+            await asyncio.wait_for(turn, timeout=1)
+        assert failure.value is provider_error
+        assert len(inference.calls) == 1
+        assert [chunk.text for chunk in playback.chunks] == [claim]
+        assert not controller.cancellations and context.snapshot().active_tasks == original_tasks
+        assert proposals is None or not proposals.has_pending
+    finally:
+        gate.set()
+        if not turn.done():
+            turn.cancel()
+        await asyncio.gather(turn, return_exceptions=True)
         await loop.close()
         await surface.close()
 
