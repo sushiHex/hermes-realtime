@@ -14,6 +14,7 @@ from scripts.candidate_wheel import VerifiedCandidateWheelV1
 from scripts.deterministic_equivalence import _keys, _require
 from scripts.packaged_scenario import PackagedScenarioEvidenceV1
 from scripts.spool_crash_oracle import (
+    FAILPOINTS_V1,
     checkpoint_installation_digest_v1,
     checkpoint_sentinel_digest_v1,
     checkpoint_source_digest_v1,
@@ -28,52 +29,6 @@ from scripts.storage_process import (
     _validate_invocation,
 )
 from scripts.task13_artifact_orchestrator import CandidateIdentityV1
-
-# These names are independently pinned by SpoolCrashCaseV1 in the governed
-# report schema. The archived driver must match them before any process runs.
-FAILPOINTS_V1 = (
-    "before_begin",
-    "after_event_insert_before_commit",
-    "after_event_commit",
-    "before_seal_commit",
-    "after_seal_commit_before_ack",
-    "after_revoke_request_commit",
-    "after_logical_purge_before_vacuum",
-    "after_vacuum_before_ack",
-    "after_drain_ack_before_exit",
-    "after_root_marker_init_create",
-    "after_root_marker_init_partial_write",
-    "after_root_marker_init_full_write",
-    "after_root_marker_init_flush",
-    "after_root_marker_activation",
-    "after_sentinel_init_create",
-    "after_sentinel_init_partial_write",
-    "after_sentinel_init_full_write",
-    "after_sentinel_init_flush",
-    "after_sentinel_activation",
-    "after_first_db_create",
-    "after_first_schema_commit",
-    "after_first_epoch_commit",
-    "after_first_marker_clear",
-    "after_recreate_pending_fsync",
-    "after_recreate_db_create",
-    "after_recreate_schema_commit",
-    "after_recreate_epoch_commit",
-    "after_recreate_marker_clear",
-    "before_rollback_sentinel_write",
-    "after_rollback_sentinel_fsync",
-    "before_rollback_db_latch",
-    "after_rollback_db_latch",
-    "after_full_purge_marker_fsync",
-    "after_full_purge_db_delete",
-    "after_full_purge_journal_delete",
-    "after_full_purge_wal_delete",
-    "after_full_purge_shm_delete",
-    "after_full_purge_vacuum_delete",
-    "after_full_purge_tmp_delete",
-    "after_full_purge_absence_verify",
-    "after_full_purge_marker_clear",
-)
 
 _ORDINARY: tuple[tuple[int, list[str], list[str]], ...] = (
     (2, ["open"], ["active"]),

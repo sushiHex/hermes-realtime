@@ -110,3 +110,38 @@ def test_finalization_diagnostic_sink_failure_cannot_mask_original_error(monkeyp
         raise failure
     assert caught.value is failure
     assert attempts == ["[storage-worker", "[storage-finalization"]
+
+
+@pytest.mark.parametrize(
+    ("point", "mode", "clock", "expected"),
+    [
+        ("after_event_commit", 197, "regressed", ("after_event_commit", 197, "regressed")),
+        ("secret path", 444, "secret clock", ("unknown", 0, "unknown")),
+    ],
+)
+def test_crash_refusal_retains_bounded_checkpoint_progress(
+    monkeypatch, capsys, point, mode, clock, expected,
+):
+    from scripts import storage_process
+    from scripts.storage_queue_diagnostics import decode_progress
+
+    progress = decode_progress(b"BICXW", storage_process._WORKER_STAGES)
+    monkeypatch.setattr(storage_process, "_read_worker_progress", lambda _: progress)
+    error = TimeoutError("secret timeout")
+    with (
+        pytest.raises(TimeoutError) as caught,
+        _storage_refusal_evidence(123, "crash", point, mode=mode, clock=clock) as stage,
+    ):
+        stage["parent_stage"] = "first_observation"
+        raise error
+    assert caught.value is error
+    line, = capsys.readouterr().out.splitlines()
+    assert "secret" not in line and "123" not in line
+    evidence = json.loads(line.removeprefix("[storage-worker]"))
+    assert evidence == {
+        "version": 1, "action": "crash", "case": expected[0],
+        "crash_mode": expected[1], "crash_clock": expected[2],
+        "failure": "timeout", "parent_stage": "first_observation",
+        "worker_stage": "checkpoint_frame_written", "stage_count": 5,
+        "elapsed_ms": evidence["elapsed_ms"],
+    }
