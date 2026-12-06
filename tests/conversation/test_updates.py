@@ -331,6 +331,39 @@ async def test_settled_mention_claim_releases_publication_capacity() -> None:
 
 
 @pytest.mark.asyncio
+async def test_released_mention_claims_return_in_sequence_order() -> None:
+    """A claim released after a later claim must not overtake it (sequence order holds)."""
+
+    completions = [
+        TaskTerminalOutcome(
+            task_id=f"task_{index}", status="completed", summary=f"Report {index} is ready.",
+        )
+        for index in (1, 2)
+    ]
+    director = _director_for_test(
+        context=ConversationContextStore(),
+        completions=QueuedCompletionSource(*completions),
+        policy=ScriptedUpdatePolicy(
+            UpdateDirective(kind="mention_next", text="Report 1 is ready."),
+            UpdateDirective(kind="mention_next", text="Report 2 is ready."),
+        ),
+    )
+    owner = object()
+    director._bind_action_executor(owner)
+    director.start()
+    await director._next_execution(owner)
+    (first,) = director._claim_pending_mentions(owner, max_count=1)
+    await director._next_execution(owner)
+    (second,) = director._claim_pending_mentions(owner, max_count=1)
+
+    director._release_mention_action_claims(owner, (first,))
+    director._release_mention_action_claims(owner, (second,))
+
+    assert [decision.sequence for decision in director.pending_mentions()] == [1, 2]
+    await director.close()
+
+
+@pytest.mark.asyncio
 async def test_mutated_completion_is_rejected_before_policy_side_effects() -> None:
     class HostileTaskId(str):
         strip_calls = 0
