@@ -24,6 +24,10 @@ def test_bounded_records_and_private_or_invalid_bytes_never_render(monkeypatch):
     for _ in range(diagnostics.MAX_RECORDS + 1):
         progress.emit("writes")
     assert len(writes) == diagnostics.MAX_RECORDS
+    for ordinal in range(64):
+        progress.written = ordinal
+        for phase in diagnostics.APPEND_PHASES:
+            progress.emit_append(phase)
     assert sum(map(len, writes)) + 12 == diagnostics.MAX_BYTES < 4096
     assert diagnostics.decode_progress(b"private credentials", {})[1:] == ("invalid", None)
     for raw in (b"Q", diagnostics.RECORD.pack(81, 255, 0, 0, 0, 0),
@@ -31,7 +35,9 @@ def test_bounded_records_and_private_or_invalid_bytes_never_render(monkeypatch):
                 diagnostics.RECORD.pack(81, 0, 0, 1, 0, 0),
                 diagnostics.RECORD.pack(81, 0, 0, 0, 60_001, 0),
                 diagnostics.RECORD.pack(81, 0, 0, 0, 1, 2),
-                b"X" * (diagnostics.MAX_BYTES + 1),
+                b"X" * (diagnostics.MAX_BYTES + 1), b"A",
+                diagnostics.APPEND_RECORD.pack(65, 0, 60_001),
+                diagnostics.APPEND_RECORD.pack(65, 0, 0) * 2,
                 diagnostics.RECORD.pack(81, 0, 0, 0, 0, 0) * (diagnostics.MAX_RECORDS + 1)):
         assert diagnostics.decode_progress(raw, {})[1:] == ("invalid", None)
 
@@ -71,6 +77,7 @@ def setup_queue(monkeypatch, tmp_path, *, delayed_write=False):
 
     sampled = []
     class Spool:
+        connection = SimpleNamespace(append_stage=None)
         appends = 0
         closed = 0
         def append_record(self, item):
@@ -138,6 +145,7 @@ def test_actual_queue_and_run_distinguish_write_from_reporting_delay(
 def test_refusal_retains_queue_diagnostic_without_masking_error(monkeypatch, capsys):
     progress, writes, _ = capture(monkeypatch)
     progress.emit("writes")
+    progress.emit_append("begin_entered")
     decoded = diagnostics.decode_progress(b"".join(writes), {})
     monkeypatch.setattr(storage_process, "_read_worker_progress", lambda fd: decoded)
     error = TimeoutError("secret transcript path token")
@@ -152,6 +160,9 @@ def test_refusal_retains_queue_diagnostic_without_masking_error(monkeypatch, cap
     assert "secret" not in line and "123" not in line
     assert json.loads(line.splitlines()[1].removeprefix("[storage-queue]")) == {
         "version": 1, **decoded[2]["latest"],
+    }
+    assert json.loads(line.splitlines()[2].removeprefix("[storage-append]")) == {
+        "version": 1, **decoded[2]["append"][0],
     }
 
 
@@ -197,13 +208,80 @@ def test_real_pipe_retains_mixed_stages_and_maximum_queue_records():
         progress.admitted = progress.written = 64
         for _ in range(diagnostics.MAX_RECORDS + 1):
             progress.emit("final_sent")
+        for ordinal in range(64):
+            progress.written = ordinal
+            for boundary in diagnostics.APPEND_PHASES:
+                progress.emit_append(boundary)
+        progress.written = 63
+        progress.emit_append("commit_returned")
         count, stage, queue = storage_process._read_worker_progress(read)
         assert count == 12 and stage == "complete"
         assert queue["latest"]["phase"] == "final_sent"
         assert queue["latest"]["admitted"] == queue["latest"]["written"] == 64
         assert progress.attempts == diagnostics.MAX_RECORDS
+        assert progress.append_attempts == diagnostics.MAX_APPEND_RECORDS
+        assert {row["boundary"]: row["ordinal"] for row in queue["append"]} == dict.fromkeys(
+            diagnostics.APPEND_PHASES, 64,
+        )
     finally:
         os.close(write)
         os.close(read)
 
 
+
+
+def test_append_summary_excludes_incomplete_commit(monkeypatch):
+    progress, writes, clock = capture(monkeypatch)
+    progress.admitted = 64
+    intervals = ((0, 3, 5, 9, 20), (21, 24, 26, 30, 40), (41, 44, 46, 50))
+    for ordinal, timestamps in enumerate(intervals):
+        progress.written = ordinal
+        clock[0] = timestamps[0] / 1000
+        progress.emit("write_entered")
+        for stage, milliseconds in zip(diagnostics.APPEND_PHASES, timestamps[1:], strict=False):
+            clock[0] = milliseconds / 1000
+            progress.emit_append(stage)
+    snapshot = diagnostics.decode_progress(b"".join(writes), {})[2]
+    summary = {row["boundary"]: row for row in snapshot["append"]}
+    assert summary["commit_entered"]["ordinal"] == 3
+    assert summary["commit_returned"]["ordinal"] == 2
+    assert summary["commit_returned"]["complete_count"] == 2
+    assert summary["commit_returned"]["total_ms"] == 21
+    assert summary["commit_returned"]["max_ms"] == 11
+    assert summary["begin_entered"]["complete_count"] == 3
+
+
+def test_append_connection_observes_success_and_nonfatal_sink_failure():
+    import sqlite3
+
+    with sqlite3.connect(":memory:", factory=diagnostics.ObservedAppendConnection) as conn:
+        stages = []
+        conn.append_stage = stages.append
+        conn.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute("BEGIN IMMEDIATE")
+        assert stages == ["begin_entered", "transaction_started", "begin_entered"]
+        conn.commit()
+        assert stages[-2:] == ["commit_entered", "commit_returned"]
+
+        def broken(_):
+            raise OSError("private observer failure")
+
+        conn.append_stage = broken
+        assert conn.execute("BEGIN IMMEDIATE").connection is conn
+        conn.commit()
+        assert not conn.in_transaction
+
+        conn.append_stage = None
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+        conn.execute(
+            "CREATE TABLE child (pid REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)"
+        )
+        conn.append_stage = stages.append
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT INTO child VALUES (1)")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.commit()
+        assert stages[-1] == "commit_entered"
+        conn.rollback()

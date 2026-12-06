@@ -29,7 +29,7 @@ from scripts.equivalence_process import (
     _write_frame,
 )
 from scripts.spool_crash_oracle import FAILPOINTS_V1
-from scripts.storage_queue_diagnostics import MAX_BYTES, PHASES, decode_progress
+from scripts.storage_queue_diagnostics import APPEND_PHASES, MAX_BYTES, PHASES, decode_progress
 from scripts.synthetic_fault_oracle import CASES_V1
 from scripts.task13_artifact_orchestrator import CandidateIdentityV1
 from scripts.windows_storage_oracle import (
@@ -188,6 +188,20 @@ def _storage_refusal_evidence(
                             "written": int(min(64, max(0, row["written"]))),
                             "elapsed_ms": int(min(60_000, max(0, row["elapsed_ms"]))),
                             "phase_elapsed_ms": int(min(60_000, max(0, row["phase_elapsed_ms"]))),
+                        }, separators=(",", ":"), sort_keys=True), flush=True)
+                    for row in queue_progress.get("append", [])[:len(APPEND_PHASES)]:
+                        boundary = row["boundary"]
+                        print("[storage-append]" + json.dumps({
+                            "version": 1,
+                            "boundary": boundary if boundary in {
+                                "begin_entered", "transaction_started", "commit_entered",
+                                "commit_returned",
+                            } else "unknown",
+                            "ordinal": int(min(64, max(0, row["ordinal"]))),
+                            "elapsed_ms": int(min(60_000, max(0, row["elapsed_ms"]))),
+                            "complete_count": int(min(64, max(0, row["complete_count"]))),
+                            "total_ms": int(min(60_000, max(0, row["total_ms"]))),
+                            "max_ms": int(min(60_000, max(0, row["max_ms"]))),
                         }, separators=(",", ":"), sort_keys=True), flush=True)
                 finalization = _finalization_refusal_summary(failure)
                 if finalization is not None:

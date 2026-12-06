@@ -9,8 +9,10 @@ It shares the writes phase timer with the post-append sample.
 from __future__ import annotations
 
 import os
+import sqlite3
 import struct
 import time
+from collections.abc import Callable
 from typing import Any
 
 PHASES = (
@@ -20,7 +22,39 @@ PHASES = (
 )
 RECORD = struct.Struct("<BBHHII")
 MAX_RECORDS = 208
-MAX_BYTES = MAX_RECORDS * RECORD.size + 12
+APPEND_PHASES = ("begin_entered", "transaction_started", "commit_entered", "commit_returned")
+APPEND_RECORD = struct.Struct("<BBH")
+MAX_APPEND_RECORDS = 64 * len(APPEND_PHASES)
+MAX_BYTES = MAX_RECORDS * RECORD.size + MAX_APPEND_RECORDS * APPEND_RECORD.size + 12
+
+
+class ObservedAppendConnection(sqlite3.Connection):
+    """Diagnostic connection for owned synthetic tests, disabled outside a selected append."""
+
+    append_stage: Callable[[str], None] | None = None
+
+    def _observe_append(self, phase: str) -> None:
+        try:
+            if self.append_stage is not None:
+                self.append_stage(phase)
+        except Exception:
+            pass
+
+    def execute(self, sql: str, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+        if self.append_stage is None or sql != "BEGIN IMMEDIATE":
+            return super().execute(sql, *args, **kwargs)
+        # _append has finished planning when it reaches this exact statement.
+        self._observe_append("begin_entered")
+        cursor = super().execute(sql, *args, **kwargs)
+        self._observe_append("transaction_started")
+        return cursor
+
+    def commit(self) -> None:
+        if self.append_stage is None:
+            return super().commit()
+        self._observe_append("commit_entered")
+        super().commit()
+        self._observe_append("commit_returned")
 
 
 class QueueProgress:
@@ -32,6 +66,7 @@ class QueueProgress:
         self.admitted = 0
         self.written = 0
         self.attempts = 0
+        self.append_attempts = 0
 
     def emit(self, phase: str) -> None:
         # All work remains outside this best-effort diagnostic boundary. The
@@ -55,6 +90,43 @@ class QueueProgress:
         except Exception:
             pass
 
+    def emit_append(self, phase: str) -> None:
+        try:
+            if (
+                phase not in APPEND_PHASES or self.append_attempts >= MAX_APPEND_RECORDS
+                or not 0 <= self.written < 64
+            ):
+                return
+            self.append_attempts += 1
+            # The ordinal and four-stage index fit in one byte.
+            index = self.written * len(APPEND_PHASES) + APPEND_PHASES.index(phase)
+            elapsed = int(min(60_000, max(0, (time.monotonic() - self.started) * 1000)))
+            if self.fd is not None:
+                os.write(self.fd, APPEND_RECORD.pack(ord("A"), index, elapsed))
+        except Exception:
+            pass
+
+
+def _append_summary(
+    entered: dict[int, int], stages: list[dict[int, int]],
+) -> list[dict[str, str | int]]:
+    rows: list[dict[str, str | int]] = []
+    previous = entered
+    for boundary, marks in zip(APPEND_PHASES, stages, strict=True):
+        if marks:
+            ordinal = max(marks)
+            durations = [
+                elapsed - previous[index] for index, elapsed in marks.items()
+                if index in previous and elapsed >= previous[index]
+            ]
+            rows.append({
+                "boundary": boundary, "ordinal": ordinal, "elapsed_ms": marks[ordinal],
+                "complete_count": len(durations), "total_ms": min(60_000, sum(durations)),
+                "max_ms": max(durations, default=0),
+            })
+        previous = marks
+    return rows
+
 
 def decode_progress(raw: bytes, stages: dict[int, str]) -> tuple[int, str, dict[str, Any] | None]:
     """Decode only fixed categories/counts; malformed bytes never become text."""
@@ -62,6 +134,9 @@ def decode_progress(raw: bytes, stages: dict[int, str]) -> tuple[int, str, dict[
     stage = "unavailable"
     latest = None
     history = {}
+    entered: dict[int, int] = {}
+    append_marks: list[dict[int, int]] = [{} for _ in APPEND_PHASES]
+    previous_append_index = -1
     if len(raw) > MAX_BYTES:
         return len(raw), "invalid", None
     while offset < len(raw):
@@ -81,13 +156,29 @@ def decode_progress(raw: bytes, stages: dict[int, str]) -> tuple[int, str, dict[
                 "elapsed_ms": elapsed, "phase_elapsed_ms": phase_elapsed,
             }
             history[PHASES[phase]] = latest
+            if PHASES[phase] == "write_entered" and written < 64:
+                entered[written + 1] = elapsed
             offset += RECORD.size
+        elif code == ord("A"):
+            if len(raw) - offset < APPEND_RECORD.size:
+                return count, "invalid", None
+            _, index, elapsed = APPEND_RECORD.unpack_from(raw, offset)
+            if index <= previous_append_index or elapsed > 60_000:
+                return count, "invalid", None
+            previous_append_index = index
+            ordinal, phase = divmod(index, len(APPEND_PHASES))
+            append_marks[phase][ordinal + 1] = elapsed
+            offset += APPEND_RECORD.size
         else:
             count += 1
             if code not in stages or count > 12:
                 return len(raw), "invalid", None
             stage = stages[code]
             offset += 1
-    return count, stage, (
-        {"latest": latest, "observed": list(history.values())} if latest is not None else None
-    )
+    append = _append_summary(entered, append_marks)
+    if latest is None and not append:
+        return count, stage, None
+    progress = {"latest": latest, "observed": list(history.values())}
+    if append:
+        progress["append"] = append
+    return count, stage, progress

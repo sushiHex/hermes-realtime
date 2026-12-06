@@ -327,7 +327,7 @@ def test_closed_activation_loop_aborts_sync_rollover_handoff_fail_closed(
         owner_generation=20,
         retention_hours=24,
     )
-    diagnostic = RolloverDiagnostics(runtime, monkeypatch)
+    diagnostic = RolloverDiagnostics(runtime, monkeypatch, append_stages=True)
     with asyncio.Runner() as runner:
         runner.run(_activate(runtime, _create_epoch()))
         _settle_maximum_proactive(runtime)
