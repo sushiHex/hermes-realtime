@@ -15,12 +15,13 @@ Speech recognition and synthesis can run locally. The conversation model can use
 | Area | Current capability |
 | --- | --- |
 | **Natural delegation** | The foreground can hand a self-contained objective to Hermes. Choose per-task confirmation or explicitly configured standing authorization, so requested work can start without a confirmation card. Work is reported as started only after an accepted dispatch acknowledgment. |
-| **Conversation while work runs** | Task status, completion updates and follow-up result recall share bounded conversation context. Speaking or **Stop speaking** interrupts the reply, independently of background work. Task cancellation and approvals remain explicit user controls. |
+| **Conversation while work runs** | Ask how a task is going or what it found. The configured native preview has demonstrated recalling a completed result without starting another lookup. Speaking or selecting **Stop speaking** interrupts playback while the task continues. |
+| **Stopping a task** | Use the task card, or ask Hermes to cancel. With several tasks running, the host names the selected task and asks for confirmation. Check the task card for the outcome. A spoken claim can precede cancellation and can be wrong if the provider fails. [Known limitation](https://github.com/sushiHex/hermes-realtime/issues/582) |
 | **Local speech** | Moonshine Voice streaming STT, including the Medium tier; Kokoro ONNX TTS on CPU or an explicitly managed Windows CUDA worker. Faster Whisper and Edge TTS remain alternative providers. |
 | **Browser controls** | Microphone and voice selection, speaker volume/mute, output style, typed input and diagnostics. Model/effort selection is available where the configured provider supports it. |
 | **Speech and readable results** | Short conversational replies and supporting result detail, supported unit/time projection, and explicit bounded pronunciation overrides. The optional native web-evidence handoff builds speech and display from the same passage-backed answer. |
 | **Continuity** | A durable local voice tail. With the optional Hermes-side companion, bounded voice archiving, native memory/skills review, asynchronous memory readback and conversation-archive deletion. |
-| **Deployment and verification** | Source/wheel/runtime-bound desktop preview preparation, owned startup and shutdown, saved-state handoff, typed native journey checks, and installed-wheel/browser/LiveKit CI gates. |
+| **Deployment and verification** | Source/wheel/runtime-bound desktop preview preparation, owned startup and shutdown, saved-state handoff, typed and synthetic-audio conversation checks, and installed-wheel/browser/LiveKit CI gates. |
 
 These are implemented paths, not guarantees of model obedience, factual completeness or universal pronunciation quality. Tools and local-system access depend on the configured Hermes profile. Current delivery and remaining acceptance work live in [the desktop MVP tracker](https://github.com/sushiHex/hermes-realtime/issues/159); [Implementation status](docs/implementation-status.md) records evidence and qualification limits.
 
@@ -70,7 +71,7 @@ On the locally exercised Hermes v0.20 source surface, enabling the entry point p
 | **Task-capable Windows desktop preview** | [Native work preview](docs/native-work-preview.md): prepare a source-bound plan, verify prerequisites, then perform normal stop, saved-state handoff and persistent launch. This is the maintained path for native Hermes work. |
 | **Manual full-host composition** | [Local LiveKit and full-host setup](docs/local-livekit.md): authenticated Hermes API, explicit providers, browser launch and optional companion configuration. |
 | **Conversation-only demo** | [Local conversation profile](#local-conversation-profile) below: Ollama, Faster Whisper and Edge TTS. Task dispatch and approvals are disabled. |
-| **Check an existing native preview without microphone input** | [Typed native journey client](docs/native-typed-journey.md): admitted input, task evidence, delivery and cleanup checks. It does not establish audible quality. |
+| **Check an existing native preview without microphone input** | [Native journey client](docs/native-typed-journey.md) exercises typed requests and can inject synthetic speech for supported scenarios, including cancellation confirmation. Use it to verify task outcomes before testing pronunciation or room acoustics with a microphone. |
 
 The managed preview's `prepare` step is offline. `launch` reports a request to start, not readiness; wait for the owner's readiness receipt. Use the maintained owner commands for stop and handoff. The [native preview guide](docs/native-work-preview.md) also explains the narrower DEV readiness policy and its limits.
 
