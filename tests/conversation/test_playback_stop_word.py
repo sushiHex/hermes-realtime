@@ -752,6 +752,40 @@ async def test_completion_after_a_consumed_stop_word_is_spoken_on_the_idle_floor
 
 
 @pytest.mark.asyncio
+async def test_completion_after_an_abandoned_utterance_with_a_declined_resume_is_spoken() -> None:
+    """The resume window closes with the utterance that opened it, resumed or not."""
+
+    # A heard partial commits the barge-in; the final is an echo, so the utterance is
+    # abandoned and the interrupted reply is offered for resume.
+    async with _stack((("Wait",), "Echoed words."), hold_second=True) as stack:
+        stack.guard._transcript_echoes = frozenset({"Echoed words."})
+        resumes: list[bool] = []
+
+        async def declined_resume() -> bool:
+            # Evidence can refuse a replay; the suffix then stays unheard.
+            resumes.append(False)
+            return False
+
+        stack.executor.resume_foreground = declined_resume  # type: ignore[method-assign]
+        task = await _start_task(stack)
+        await _start_speaking(stack)
+        await stack.speak()
+        await asyncio.wait_for(stack.worker.wait_for_responses(), timeout=2)
+        assert resumes == [False]
+        assert stack.executor.foreground_active is False
+
+        await stack.session.updates.put(
+            terminal_event(task_id=task.task_id, summary="The synthetic work is done.")
+        )
+        await _until(
+            lambda: any("synthetic work is done" in text for text in stack.playback.played),
+            "completion spoken",
+        )
+        assert stack.executor._speech._resumable_speech is None
+        assert len(stack.inference.requests) == 1
+
+
+@pytest.mark.asyncio
 async def test_completion_queued_behind_a_reply_is_spoken_after_a_typed_command() -> None:
     """A command starts no turn, so it must hand the idle floor to pending mentions."""
 

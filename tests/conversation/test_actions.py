@@ -726,7 +726,7 @@ async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn
             self.played_text.append(chunk.text)
 
     class DecidedThenGatedPolicy:
-        """Production policy; hold its decision until a user turn owns the floor."""
+        """Production policy; hold its decision until a user turn is being admitted."""
 
         def __init__(self, policy: ProactiveCompletionUpdatePolicy) -> None:
             self._policy = policy
@@ -739,7 +739,22 @@ async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn
             await self.release.wait()
             return directive
 
+    class UserStartGate(ForegroundTurnCoordinator):
+        """Hold the user turn after admission begins but before it owns the floor."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def start(self, turn_id: str, runner: Any) -> Any:
+            if turn_id == "turn_recall":
+                self.entered.set()
+                await self.release.wait()
+            return await super().start(turn_id, runner)
+
     context = ConversationContextStore()
+    gate = UserStartGate()
     policy = DecidedThenGatedPolicy(
         ProactiveCompletionUpdatePolicy(projection=BrowserEventProjection())
     )
@@ -757,7 +772,7 @@ async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn
     playback = RecordingPlayback()
     speech = StreamingSpeechLoop(
         context=context,
-        foreground=ForegroundTurnCoordinator(),
+        foreground=gate,
         inference=RecordingInference(),
         synthesizer=Synthesizer(),
         playback=playback,
@@ -765,6 +780,7 @@ async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn
     )
     executor = ConversationUpdateExecutor(director=director, speech=speech)
     executor.start()
+    # The completion is decided while the floor is idle.
     await asyncio.wait_for(policy.decided.wait(), timeout=1)
 
     response = asyncio.create_task(
@@ -773,13 +789,18 @@ async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn
             Transcript(text="What did that lookup find?", final=True),
         )
     )
-    for _ in range(100):
-        if speech.foreground_active:
-            break
-        await asyncio.sleep(0)
-    assert speech.foreground_active
+    await asyncio.wait_for(gate.entered.wait(), timeout=1)
+    # The user turn is admitted but does not own the floor yet, so a check of
+    # foreground_active alone would still see an idle floor.
+    assert not speech.foreground_active
 
     policy.release.set()
+    for _ in range(100):
+        await asyncio.sleep(0)
+    assert playback.played_text == []
+    assert len(director.pending_mentions()) == 1
+
+    gate.release.set()
     await asyncio.wait_for(response, timeout=1)
     for _ in range(100):
         if len(playback.played_text) == 2:

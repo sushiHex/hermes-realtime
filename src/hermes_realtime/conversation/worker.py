@@ -631,6 +631,10 @@ class ConversationSessionWorker:
                         self._raise_if_closed()
                     if not self._utterance_has_final_transcript:
                         await self._revoke_active_ticket("utterance_abandoned")
+                        # Whether or not the interrupted speech resumed, its window ends
+                        # with the utterance that opened it.
+                        await self._actions.input_resolved_without_turn(speak_pending=True)
+                        self._raise_if_closed()
                     self._utterance_has_final_transcript = False
                     self._interruption_committed = False
                     self._interruption_confirmation_pending = False
