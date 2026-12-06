@@ -2,6 +2,8 @@
 
 Times describe the last completed observation, not time inside a blocked call.
 The next phase's first timestamp also bounds the preceding close/inspection.
+A write_entered sample records completed writes before entering the next append.
+It shares the writes phase timer with the post-append sample.
 """
 
 from __future__ import annotations
@@ -14,9 +16,10 @@ from typing import Any
 PHASES = (
     "admission", "writes", "initial_close", "inspection", "scan",
     "prepared_report", "prepared_sent", "purge", "final_report", "final_sent",
+    "write_entered",
 )
 RECORD = struct.Struct("<BBHHII")
-MAX_RECORDS = 144
+MAX_RECORDS = 208
 MAX_BYTES = MAX_RECORDS * RECORD.size + 12
 
 
@@ -38,8 +41,9 @@ class QueueProgress:
                 return
             self.attempts += 1
             now = time.monotonic()
-            if phase != self.phase:
-                self.phase, self.phase_started = phase, now
+            timing_phase = "writes" if phase == "write_entered" else phase
+            if timing_phase != self.phase:
+                self.phase, self.phase_started = timing_phase, now
             raw = RECORD.pack(
                 ord("Q"), PHASES.index(phase),
                 min(64, max(0, self.admitted)), min(64, max(0, self.written)),

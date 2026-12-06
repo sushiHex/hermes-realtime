@@ -29,7 +29,7 @@ from scripts.equivalence_process import (
     _write_frame,
 )
 from scripts.spool_crash_oracle import FAILPOINTS_V1
-from scripts.storage_queue_diagnostics import MAX_BYTES, decode_progress
+from scripts.storage_queue_diagnostics import MAX_BYTES, PHASES, decode_progress
 from scripts.synthetic_fault_oracle import CASES_V1
 from scripts.task13_artifact_orchestrator import CandidateIdentityV1
 from scripts.windows_storage_oracle import (
@@ -175,14 +175,14 @@ def _storage_refusal_evidence(
                     action == "synthetic" and point == "queue_capacity_coupled"
                     and queue_progress is not None
                 ):
-                    for row in queue_progress["observed"][:10]:
+                    for row in queue_progress["observed"][:len(PHASES)]:
                         phase = row["phase"]
                         print("[storage-queue]" + json.dumps({
                             "version": 1,
                             "phase": phase if phase in {
                                 "admission", "writes", "initial_close", "inspection", "scan",
                                 "prepared_report", "prepared_sent", "purge", "final_report",
-                                "final_sent",
+                                "final_sent", "write_entered",
                             } else "unknown",
                             "admitted": int(min(64, max(0, row["admitted"]))),
                             "written": int(min(64, max(0, row["written"]))),
