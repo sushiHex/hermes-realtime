@@ -583,7 +583,6 @@ async def _stack(
         context=context, completions=controller,
         policy=ProactiveCompletionUpdatePolicy(
             projection=BrowserEventProjection(),
-            floor_available=lambda: not speech.foreground_active,
         ),
     )
     executor = ConversationUpdateExecutor(director=director, speech=speech)

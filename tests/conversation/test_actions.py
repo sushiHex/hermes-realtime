@@ -667,7 +667,6 @@ async def test_idle_mention_speaks_concise_projection_and_retains_full_context()
         source,
         policy=ProactiveCompletionUpdatePolicy(
             projection=BrowserEventProjection(),
-            floor_available=lambda: False,
         ),
     )
     playback = BlockingPlayback()
@@ -708,6 +707,88 @@ async def test_idle_mention_speaks_concise_projection_and_retains_full_context()
     assert playback.played_text == [
         "I have the report.",
         "The result was observed at 2 AM local time.",
+    ]
+    assert director.pending_mentions() == ()
+    await executor.close()
+
+
+@pytest.mark.asyncio
+async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn() -> None:
+    """#589: floor idleness is decided at start time, not when the completion was decided."""
+
+    class RecordingPlayback(Playback):
+        def __init__(self) -> None:
+            self.played_text: list[str] = []
+
+        async def play(self, chunk: SpeechChunk, *, is_valid: Any) -> None:
+            if not is_valid():
+                raise asyncio.CancelledError
+            self.played_text.append(chunk.text)
+
+    class DecidedThenGatedPolicy:
+        """Production policy; hold its decision until a user turn owns the floor."""
+
+        def __init__(self, policy: ProactiveCompletionUpdatePolicy) -> None:
+            self._policy = policy
+            self.decided = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def decide(self, policy_input: UpdatePolicyInput) -> UpdateDirective:
+            directive = await self._policy.decide(policy_input)
+            self.decided.set()
+            await self.release.wait()
+            return directive
+
+    context = ConversationContextStore()
+    policy = DecidedThenGatedPolicy(
+        ProactiveCompletionUpdatePolicy(projection=BrowserEventProjection())
+    )
+    director = director_for_test(
+        context,
+        CompletionSource(
+            TaskTerminalOutcome(
+                task_id="task_recalled_lookup",
+                status="completed",
+                summary="The lookup result is ready.",
+            )
+        ),
+        policy=policy,
+    )
+    playback = RecordingPlayback()
+    speech = StreamingSpeechLoop(
+        context=context,
+        foreground=ForegroundTurnCoordinator(),
+        inference=RecordingInference(),
+        synthesizer=Synthesizer(),
+        playback=playback,
+        ledger=DeliveredSpeechLedger(),
+    )
+    executor = ConversationUpdateExecutor(director=director, speech=speech)
+    executor.start()
+    await asyncio.wait_for(policy.decided.wait(), timeout=1)
+
+    response = asyncio.create_task(
+        executor.respond(
+            "turn_recall",
+            Transcript(text="What did that lookup find?", final=True),
+        )
+    )
+    for _ in range(100):
+        if speech.foreground_active:
+            break
+        await asyncio.sleep(0)
+    assert speech.foreground_active
+
+    policy.release.set()
+    await asyncio.wait_for(response, timeout=1)
+    for _ in range(100):
+        if len(playback.played_text) == 2:
+            break
+        await asyncio.sleep(0)
+
+    assert playback.played_text == [
+        "I have the report.",
+        "The lookup result is ready.",
     ]
     assert director.pending_mentions() == ()
     await executor.close()

@@ -143,7 +143,6 @@ async def _stack() -> AsyncIterator[_Stack]:
         context=context, completions=controller,
         policy=ProactiveCompletionUpdatePolicy(
             projection=BrowserEventProjection(),
-            floor_available=lambda: not speech.foreground_active,
         ),
     )
     executor = ConversationUpdateExecutor(director=director, speech=speech)
@@ -214,7 +213,7 @@ async def test_cancel_terminal_landing_during_speech_is_deferred_into_the_next_p
 
 
 @pytest.mark.asyncio
-async def test_superseded_cancel_announcement_leaves_the_note_only_as_a_task_result() -> None:
+async def test_unheard_cancel_announcement_is_requeued_into_the_next_prompt() -> None:
     from hermes_realtime.providers import OllamaStreamingInference
 
     async with _stack() as stack:
@@ -229,21 +228,19 @@ async def test_superseded_cancel_announcement_leaves_the_note_only_as_a_task_res
 
         await stack.say("What happened to that task?")
         await stack.worker.wait_for_responses()
-        await _until(
-            lambda: any(
-                record.decision.kind == "interrupt" for record in stack.executor.action_records()
-            ),
-            "settled announcement",
-        )
+        await _until(lambda: len(stack.executor.action_records()) == 2, "requeued announcement")
 
-        (record,) = stack.executor.action_records()
-        assert (record.decision.kind, record.disposition) == ("interrupt", "superseded")
-        # Settled without requeueing: nothing is left to mention on a later turn.
+        # Unheard is not delivered: the cut-off announcement is requeued and reaches the
+        # user's turn as a pending update, never as a heard assistant row.
+        assert [
+            (record.decision.kind, record.disposition)
+            for record in stack.executor.action_records()
+        ] == [("mention_next", "requeued"), ("mention_next", "delivered")]
         assert stack.director.pending_mentions() == ()
         assert len(stack.inference.requests) == 1
         prompt = _prompt(stack, 0)
         assert OllamaStreamingInference.prompt_metadata(prompt)["reference_kinds"] == [
-            "recent_task_results",
+            "recent_task_results", "updates",
         ]
         (result,) = _references(prompt)["recent_task_results"]
         assert (result["task_id"], result["status"]) == (task_id, "interrupted")

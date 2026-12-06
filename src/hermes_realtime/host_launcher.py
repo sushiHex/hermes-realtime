@@ -1789,20 +1789,18 @@ def _load_hermes_context(context_file: Path | None) -> HermesRepresentativeConte
 
 
 class ProactiveCompletionUpdatePolicy:
-    """Project terminal task state now and speak only into an idle floor."""
+    """Project terminal task state now and speak only into an idle floor.
 
-    def __init__(
-        self,
-        *,
-        projection: BrowserEventProjection,
-        floor_available: Callable[[], bool] | None = None,
-    ) -> None:
+    Every completion is a mention. The executor's idle drain speaks it at once when the
+    floor is idle, deciding idleness atomically at speech start; otherwise it waits for
+    the next turn. Deciding idleness here instead would go stale before speech starts and
+    let the announcement replace a user turn admitted in between (#589).
+    """
+
+    def __init__(self, *, projection: BrowserEventProjection) -> None:
         if type(projection) is not BrowserEventProjection:
             raise TypeError("projection must be an exact BrowserEventProjection")
-        if floor_available is not None and not callable(floor_available):
-            raise TypeError("floor_available must be callable")
         self._projection = projection
-        self._floor_available = floor_available
 
     async def decide(self, policy_input: UpdatePolicyInput) -> UpdateDirective:
         if type(policy_input) is not UpdatePolicyInput:
@@ -1835,23 +1833,10 @@ class ProactiveCompletionUpdatePolicy:
                 "text": browser_detail,
             },
         )
-        floor_available = False
-        if self._floor_available is not None:
-            floor_available = self._floor_available()
-            if type(floor_available) is not bool:
-                raise TypeError("floor_available must return an exact boolean")
         return UpdateDirective(
-            kind="interrupt" if floor_available else "mention_next",
-            text=(
-                _voice_friendly_completion_text(completion.status, voice_detail)
-                if floor_available else
-                _conversation_completion_text(completion.status, voice_detail, visual_detail)
-            ),
-            speech_text=(
-                None
-                if floor_available
-                else _voice_friendly_completion_text(completion.status, voice_detail)
-            ),
+            kind="mention_next",
+            text=_conversation_completion_text(completion.status, voice_detail, visual_detail),
+            speech_text=_voice_friendly_completion_text(completion.status, voice_detail),
         )
 
 
@@ -2833,10 +2818,7 @@ def build_local_host_launcher(
         policy=(
             ConversationOnlyUpdatePolicy()
             if qualification_no_hermes_tasks
-            else ProactiveCompletionUpdatePolicy(
-                projection=projection,
-                floor_available=completion_floor_available,
-            )
+            else ProactiveCompletionUpdatePolicy(projection=projection)
         ),
         on_latched=host_fatal.reporter("update_director"),
     )

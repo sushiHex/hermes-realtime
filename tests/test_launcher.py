@@ -3307,12 +3307,9 @@ def test_full_host_loads_bounded_compact_hermes_context(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_full_host_policy_speaks_completion_when_user_and_foreground_are_idle() -> None:
+async def test_full_host_policy_queues_completion_for_the_idle_floor_with_voice_text() -> None:
     projection = BrowserEventProjection()
-    policy = ProactiveCompletionUpdatePolicy(
-        projection=projection,
-        floor_available=lambda: True,
-    )
+    policy = ProactiveCompletionUpdatePolicy(projection=projection)
     directive = await policy.decide(
         UpdatePolicyInput(
             sequence=1,
@@ -3325,7 +3322,9 @@ async def test_full_host_policy_speaks_completion_when_user_and_foreground_are_i
         )
     )
 
-    assert directive.kind == "interrupt"
+    # Idleness is decided by the executor's idle drain at speech start, never here (#589).
+    assert directive.kind == "mention_next"
+    assert directive.speech_text == "Release evidence is consistent."
     assert directive.text == "Release evidence is consistent."
     assert "task_release_check" not in directive.text
 
@@ -3347,30 +3346,6 @@ async def test_full_host_policy_speaks_completion_when_user_and_foreground_are_i
             },
         ),
     ]
-
-
-@pytest.mark.asyncio
-async def test_full_host_policy_defers_completion_while_conversation_owns_floor() -> None:
-    projection = BrowserEventProjection()
-    policy = ProactiveCompletionUpdatePolicy(
-        projection=projection,
-        floor_available=lambda: False,
-    )
-
-    directive = await policy.decide(
-        UpdatePolicyInput(
-            sequence=1,
-            completion=TaskTerminalOutcome(
-                task_id="task_busy_floor",
-                status="completed",
-                summary="the current information is ready",
-            ),
-            context=ConversationContextStore().snapshot(),
-        )
-    )
-
-    assert directive.kind == "mention_next"
-    assert directive.text == "The current information is ready."
 
 
 @pytest.mark.parametrize(

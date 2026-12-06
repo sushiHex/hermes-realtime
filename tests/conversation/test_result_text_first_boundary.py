@@ -245,9 +245,7 @@ async def _stack() -> AsyncIterator[_Stack]:
     projection = BrowserEventProjection()
     director = ConversationUpdateDirector(
         context=context, completions=controller,
-        policy=ProactiveCompletionUpdatePolicy(
-            projection=projection, floor_available=lambda: not speech.foreground_active,
-        ),
+        policy=ProactiveCompletionUpdatePolicy(projection=projection),
     )
     executor = ConversationUpdateExecutor(director=director, speech=speech)
 
@@ -417,10 +415,11 @@ async def test_no_admitted_result_text_makes_a_later_stage_raise(status: str) ->
         text = "".join(generator.choice(pieces) for _ in range(generator.randint(1, 40)))
         texts.append(text if text.strip() else "x")
 
-    # Nothing here drains queued announcements, and the director holds at most 32 of them.
-    for start in range(0, len(texts), 25):
+    # Each task command cuts off the previous result's announcement, which is requeued for
+    # the next real user turn; none occurs here, and the director holds at most 16 mentions.
+    for start in range(0, len(texts), 12):
         async with _stack() as stack:
-            for text in texts[start : start + 25]:
+            for text in texts[start : start + 12]:
                 task_id = await stack.finish_task(status, text)
                 assert stack.latched == [], (text.encode("unicode_escape"), stack.failure())
                 shown = stack.results()[task_id][1]

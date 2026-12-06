@@ -268,7 +268,6 @@ async def _stack(
         context=context, completions=controller,
         policy=ProactiveCompletionUpdatePolicy(
             projection=BrowserEventProjection(),
-            floor_available=lambda: not speech.foreground_active,
         ),
         on_latched=host_fatal.reporter("update_director"),
     )
