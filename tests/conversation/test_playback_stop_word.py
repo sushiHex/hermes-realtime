@@ -64,7 +64,7 @@ from tests.conversation.test_deferred_cancel_note import _GatedPlayback
 from tests.conversation.test_idle_cancel_note import _until
 from tests.conversation.test_proposal_capture import CommandSurface
 from tests.conversation.test_streaming import SegmentSynthesizer
-from tests.conversation.test_tasks import QueuedUpdateSession
+from tests.conversation.test_tasks import QueuedUpdateSession, terminal_event
 from tests.conversation.test_worker import (
     ScriptedEchoGuard,
     ScriptedSpeechPresenceVerifier,
@@ -717,9 +717,9 @@ async def test_consumed_stop_word_does_not_resume_the_interrupted_reply(
         await stack.speak()
         await _assert_stopped_without_a_turn(stack, task)
 
-        # Nothing replayed the unheard suffix, which is still retained as resumable.
+        # Nothing replayed the unheard suffix, and the stop word closed its resume window.
         assert stack.playback.played == [first, second]
-        assert stack.executor._speech._resumable_speech is not None
+        assert stack.executor._speech._resumable_speech is None
         (heard,) = [
             row for row in stack.context.durable_view().messages if row.role == "assistant"
         ]
@@ -728,6 +728,52 @@ async def test_consumed_stop_word_does_not_resume_the_interrupted_reply(
         await _assert_next_spoken_utterance_is_a_turn(stack, task)
         # Only fresh replies followed; the cut-off suffix was never replayed on its own.
         assert stack.playback.played == [first, second, first, second, first, second]
+
+
+@pytest.mark.asyncio
+async def test_completion_after_a_consumed_stop_word_is_spoken_on_the_idle_floor() -> None:
+    """The stop word closes the resume window, so it cannot hold later completions back."""
+
+    async with _stack(((), "Stop."), hold_second=True) as stack:
+        task = await _start_task(stack)
+        await _start_speaking(stack)
+        await stack.speak()
+        await _assert_stopped_without_a_turn(stack, task)
+
+        await stack.session.updates.put(
+            terminal_event(task_id=task.task_id, summary="The synthetic work is done.")
+        )
+        await _until(
+            lambda: any("synthetic work is done" in text for text in stack.playback.played),
+            "completion spoken",
+        )
+        # No model turn ran for it: the idle floor spoke the completion itself.
+        assert len(stack.inference.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_completion_queued_behind_a_reply_is_spoken_after_a_typed_command() -> None:
+    """A command starts no turn, so it must hand the idle floor to pending mentions."""
+
+    async with _stack() as stack:
+        task = await _start_task(stack)
+        await _start_speaking(stack)
+        # The reply owns the floor, so the completion waits as a mention.
+        await stack.session.updates.put(
+            terminal_event(
+                task_id=task.task_id, event_id="evt_completed_queued", sequence=100,
+                summary="The synthetic work is done.",
+            )
+        )
+        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
+
+        # A typed command cuts the reply off and is handled without a model turn.
+        await stack.say(f"cancel task: {task.task_id}")
+        await _until(
+            lambda: any("synthetic work is done" in text for text in stack.playback.played),
+            "completion spoken",
+        )
+        assert len(stack.inference.requests) == 1
 
 
 # --- Pending proposals: a consumed stop word is intervening input, never a confirmation ---

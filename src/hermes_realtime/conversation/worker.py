@@ -863,6 +863,7 @@ class ConversationSessionWorker:
         if router is not None:
             router.intervening_spoken_input()
         await self._revoke_active_ticket("playback_stop_word")
+        await self._actions.input_resolved_without_turn(speak_pending=False)
 
     def _without_transcript_echoes(
         self,
@@ -1068,6 +1069,7 @@ class ConversationSessionWorker:
         self._raise_if_closed()
         if handled:
             await self._revoke_active_ticket("command_routed")
+            await self._actions.input_resolved_without_turn(speak_pending=True)
         else:
             self._start_response(transcript, user_authority, typed_input=typed_input)
 

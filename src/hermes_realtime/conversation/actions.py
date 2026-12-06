@@ -579,6 +579,24 @@ class ConversationUpdateExecutor:
             raise TypeError("speech conditional cancellation result must be an exact boolean")
         return cancelled
 
+    async def input_resolved_without_turn(self, *, speak_pending: bool) -> None:
+        """A final input started no turn: interrupted speech can no longer resume.
+
+        With ``speak_pending``, pending mentions may take the idle floor now; a stop word
+        passes False so the silence it asked for is kept until the next trigger.
+        """
+
+        if type(speak_pending) is not bool:
+            raise TypeError("speak_pending must be an exact bool")
+        if not self._started:
+            raise RuntimeError("conversation update executor is not started")
+        if self._closed:
+            raise RuntimeError("conversation update executor is closed")
+        self._raise_terminal_error()
+        await self._speech.close_resume_window()
+        if speak_pending:
+            self._start_idle_mention_drain()
+
     async def resume_foreground(self) -> bool:
         """Replay a retained unconfirmed suffix without starting inference."""
 
