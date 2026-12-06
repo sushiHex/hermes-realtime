@@ -203,6 +203,8 @@ def _queue(
         progress.emit("writes")
     for _ in range(64):
         item = scheduler.dequeue_nowait()
+        if progress is not None:
+            progress.emit("write_entered")
         result = owned.append_record(item.payload)
         decisions.append(result.value)
         _require(

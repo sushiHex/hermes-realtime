@@ -21,7 +21,7 @@ def capture(monkeypatch):
 
 def test_bounded_records_and_private_or_invalid_bytes_never_render(monkeypatch):
     progress, writes, clock = capture(monkeypatch)
-    for _ in range(200):
+    for _ in range(diagnostics.MAX_RECORDS + 1):
         progress.emit("writes")
     assert len(writes) == diagnostics.MAX_RECORDS
     assert sum(map(len, writes)) + 12 == diagnostics.MAX_BYTES < 4096
@@ -41,7 +41,7 @@ def test_broken_diagnostic_sink_never_changes_work_exception(monkeypatch):
     def broken(*args):
         raise OSError("private sink failure")
     monkeypatch.setattr(diagnostics.os, "write", broken)
-    for _ in range(200):
+    for _ in range(diagnostics.MAX_RECORDS + 1):
         progress.emit("writes")
     assert progress.attempts == diagnostics.MAX_RECORDS
 
@@ -123,10 +123,13 @@ def test_actual_queue_and_run_distinguish_write_from_reporting_delay(
     assert count == 0 and stage == "unavailable"
     assert spool.closed == 1
     latest = observed["latest"]
-    assert latest["phase"] == ("writes" if delayed_write else "prepared_report")
+    assert latest["phase"] == ("write_entered" if delayed_write else "prepared_report")
     phases = {row["phase"]: row for row in observed["observed"]}
     assert phases["writes"]["admitted"] == 64
     assert phases["writes"]["written"] == (7 if delayed_write else 64)
+    assert phases["write_entered"]["written"] == (7 if delayed_write else 63)
+    expected_entry_elapsed = 7 if delayed_write else 63
+    assert abs(phases["write_entered"]["phase_elapsed_ms"] - expected_entry_elapsed) <= 1
     assert ("inspection" in phases) is not delayed_write
     assert latest["written"] == (7 if delayed_write else 64)
     assert clock[0] > 10
@@ -192,7 +195,7 @@ def test_real_pipe_retains_mixed_stages_and_maximum_queue_records():
         os.write(write, b"BICOSFDRPUEZ")
         progress = diagnostics.QueueProgress(write)
         progress.admitted = progress.written = 64
-        for _ in range(200):
+        for _ in range(diagnostics.MAX_RECORDS + 1):
             progress.emit("final_sent")
         count, stage, queue = storage_process._read_worker_progress(read)
         assert count == 12 and stage == "complete"
