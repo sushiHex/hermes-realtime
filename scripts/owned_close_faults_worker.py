@@ -9,6 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from hermes_realtime.production_observation import CloseResultV1, CloseStageObservationV1
 from scripts.equivalence_process import (
     _bind_owned_close_diagnostic,
     _owned_close_diagnostic,
@@ -16,6 +17,24 @@ from scripts.equivalence_process import (
 )
 from scripts.equivalence_worker import _observation
 from scripts.owned_close_faults import ARMS_V1
+
+
+def _first_close_boundary(composition: Any, running: Any) -> str:
+    """Snapshot the first unsuccessful recorded close stage before any retry."""
+    try:
+        observations = composition.production_observations(running)
+        records = observations.records()
+        if observations.status().trace_complete is not True:
+            return "trace_incomplete"
+        for record in records:
+            if (
+                type(record) is CloseStageObservationV1
+                and record.result is not CloseResultV1.SUCCEEDED
+            ):
+                return f"{record.stage.value}.{record.result.value}"
+    except BaseException:
+        return "unavailable"
+    return "none_observed"
 
 
 class _CloseFault:
@@ -30,6 +49,7 @@ class _CloseFault:
         self.entered, self.release = asyncio.Event(), asyncio.Event()
         self.calls = 0
         self.failure_observer = failure_observer
+        self.close_boundary: str | None = None
 
     def _failed(self, phase: str, error: BaseException) -> None:
         if self.failure_observer is not None:
@@ -124,6 +144,8 @@ class _CloseFault:
                 "owned close retained unfinished stages or callers",
             )
         except BaseException as error:
+            if phase == "close_first" and not (self.retry or self.cancelled):
+                self.close_boundary = _first_close_boundary(composition, running)
             self._failed(phase, error)
             raise
         finally:
@@ -150,7 +172,9 @@ async def _run_arm(name: str, workspace: Path, livekit_url: str, key: bytes) -> 
     def observe_failure(phase: str, error: BaseException) -> None:
         nonlocal first_failure
         if first_failure is None:
-            first_failure = _owned_close_diagnostic(name, phase, error)
+            first_failure = _owned_close_diagnostic(
+                name, phase, error, close_boundary=fault.close_boundary,
+            )
 
     fault = _CloseFault(name, observe_failure)
     observed: list[dict[str, Any]] = []
