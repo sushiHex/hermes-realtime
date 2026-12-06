@@ -16,7 +16,7 @@ from typing import Any
 
 from scripts.equivalence_process import _read_frame, _require, _require_ack, _write_frame
 from scripts.evidence_protocol_oracle import canonical_json_bytes
-from scripts.storage_queue_diagnostics import QueueProgress
+from scripts.storage_queue_diagnostics import ObservedAppendConnection, QueueProgress
 from scripts.synthetic_fault_oracle import (
     ADJACENT,
     CASES_V1,
@@ -49,7 +49,7 @@ def _stage(code: bytes) -> None:
 _stage(b"I")
 
 
-class _InjectedConnection(sqlite3.Connection):
+class _InjectedConnection(ObservedAppendConnection):
     inject = False
     injections = 0
     transaction_events: tuple[tuple[str, bool], ...] = ()
@@ -313,7 +313,15 @@ def _run(
             before = observe_database(case)
             _stage(b"F")
             if case_id == "queue_capacity_coupled":
-                fault, source = _queue(owned, seed, progress)
+                connection = None
+                if progress is not None:
+                    connection = owned.connection
+                    connection.append_stage = progress.emit_append
+                try:
+                    fault, source = _queue(owned, seed, progress)
+                finally:
+                    if connection is not None:
+                        connection.append_stage = None
             else:
                 source = (
                     "Bearer " + "x" * 24

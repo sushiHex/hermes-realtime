@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from threading import Lock
 from time import monotonic
 
@@ -10,18 +11,22 @@ KINDS = (
     "claim", "handoff", "completion", "submit_append", "submit_rollover", "submit_drain",
     "store_append", "store_rollover", "store_drain",
 )
+APPEND_STAGES = (
+    "append_plan", "begin_entered", "transaction_started", "commit_entered", "commit_returned",
+)
 RESULTS = ("accepted", "committed", "idempotent", "rejected", "faulted", "closed")
 
 
 class RolloverDiagnostics:
-    def __init__(self, runtime, monkeypatch):
+    def __init__(self, runtime, monkeypatch, *, append_stages=False):
         self.runtime = runtime
         self.monkeypatch = monkeypatch
         self.started = monotonic()
         self.lock = Lock()
         self.complete = True
         self.snapshots = 0
-        self.calls = {kind: [0, 0, 0, 0, 0] for kind in KINDS}
+        kinds = KINDS + APPEND_STAGES if append_stages else KINDS
+        self.calls = {kind: [0, 0, 0, 0, 0] for kind in kinds}
         self.observed = {
             stage: [0] * len(RESULTS)
             for stage in ("claimed", "queued", "durable", "published", "terminal")
@@ -42,6 +47,8 @@ class RolloverDiagnostics:
 
             def spool_create():
                 spool = spool_factory()
+                if append_stages:
+                    self.observe_append_stages(spool)
                 for method, kind in (
                     ("append_record", "store_append"), ("rollover_session", "store_rollover"),
                     ("drain_and_close", "store_drain"),
@@ -58,6 +65,49 @@ class RolloverDiagnostics:
             return daemon
 
         monkeypatch.setattr(runtime, "create_sqlite_transport", create)
+
+    def observe_append_stages(self, spool):
+        from scripts.storage_queue_diagnostics import ObservedAppendConnection
+
+        if spool._factory is not sqlite3.Connection:
+            self.complete = False
+            return
+        self.monkeypatch.setattr(spool, "_factory", ObservedAppendConnection)
+        append = spool.append_record
+        plan = spool._plan_append
+
+        def stage(kind):
+            self.tick(kind, 0)
+
+        def append_record(*args, **kwargs):
+            connection = spool._connection
+            if not isinstance(connection, ObservedAppendConnection):
+                self.complete = False
+                return append(*args, **kwargs)
+            connection.append_stage = stage
+            try:
+                return append(*args, **kwargs)
+            finally:
+                connection.append_stage = None
+
+        def plan_append(*args, **kwargs):
+            connection = spool._connection
+            if (
+                not isinstance(connection, ObservedAppendConnection)
+                or connection.append_stage is not stage
+            ):
+                return plan(*args, **kwargs)
+            self.tick("append_plan", 0)
+            try:
+                result = plan(*args, **kwargs)
+            except BaseException:
+                self.tick("append_plan", 2)
+                raise
+            self.tick("append_plan", 1)
+            return result
+
+        self.monkeypatch.setattr(spool, "append_record", append_record)
+        self.monkeypatch.setattr(spool, "_plan_append", plan_append)
 
     def tick(self, kind, index):
         try:
@@ -162,10 +212,7 @@ class RolloverDiagnostics:
                         "wait_returned", "wait_failed", "close_returned", "close_failed",
                         "test_final",
                     } else "unknown",
-                    "kind": kind if kind in {
-                        "claim", "handoff", "completion", "submit_append", "submit_rollover",
-                        "submit_drain", "store_append", "store_rollover", "store_drain",
-                    } else "unknown",
+                    "kind": kind if kind in KINDS or kind in APPEND_STAGES else "unknown",
                     "entered": int(row[0]), "returned": int(row[1]), "failed": int(row[2]),
                     "first_ms": int(row[3]), "last_ms": int(row[4]),
                 }, sort_keys=True), flush=True)

@@ -13,6 +13,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "codex-dynamic-shape": {
         "src/hermes_realtime/providers/codex_app_server.py": 1,
     },
+    "storage-append": {
+        "scripts/storage_process.py": 1,
+    },
     "storage-queue": {
         "scripts/storage_process.py": 1,
     },
