@@ -316,15 +316,18 @@ def _checkpointed_runtime(database: Path, *, owner_generation: int, publication_
 
 def test_closed_activation_loop_aborts_sync_rollover_handoff_fail_closed(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from hermes_realtime.evidence import models as m
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+    from tests.support.rollover_diagnostics import RolloverDiagnostics
 
     runtime = HostEvidenceRuntimeV1(
         database=tmp_path / "capture-v1.sqlite3",
         owner_generation=20,
         retention_hours=24,
     )
+    diagnostic = RolloverDiagnostics(runtime, monkeypatch)
     with asyncio.Runner() as runner:
         runner.run(_activate(runtime, _create_epoch()))
         _settle_maximum_proactive(runtime)
@@ -357,7 +360,10 @@ def test_closed_activation_loop_aborts_sync_rollover_handoff_fail_closed(
     with sqlite3.connect(tmp_path / "capture-v1.sqlite3") as connection:
         assert connection.execute("SELECT count(*) FROM evidence_sessions").fetchone() == (1,)
 
-    asyncio.run(runtime.close())
+    diagnostic.observe(
+        _rollover_records(runtime), runtime.production_observations.status().trace_complete,
+    )
+    asyncio.run(_close_with_rollover_diagnostics(runtime, diagnostic))
     assert [(record.stage, record.result) for record in _rollover_records(runtime)] == (
         expected_rollover
     )
