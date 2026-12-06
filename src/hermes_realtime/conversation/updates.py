@@ -469,8 +469,11 @@ class ConversationUpdateDirector:
             raise RuntimeError("pending mention capacity exhausted during claim release")
         for claim in claims:
             del self._action_claims[id(claim)]
-        for decision in reversed(decisions):
-            self._mentions.appendleft(decision)
+        # Claims can be released out of claim order; consumers require strictly increasing
+        # sequences, so the queue is restored to sequence order rather than prepended.
+        self._mentions = deque(
+            sorted((*decisions, *self._mentions), key=lambda decision: decision.sequence)
+        )
 
     def _issue_action_claim(self, decision: UpdateDecision) -> _UpdateActionClaim:
         if len(self._action_claims) >= self._max_active_action_claims:
