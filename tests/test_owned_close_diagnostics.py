@@ -11,10 +11,18 @@ class OpaqueRuntimeError(RuntimeError):
 
 
 def test_diagnostic_arm_catalogue_matches_the_maintained_controlled_matrix():
-    from scripts.equivalence_process import _OWNED_CLOSE_ARMS
+    from hermes_realtime.production_observation import CloseResultV1, CloseStageV1
+    from scripts.equivalence_process import _OWNED_CLOSE_ARMS, _OWNED_CLOSE_BOUNDARIES
     from scripts.owned_close_faults import ARMS_V1
 
     assert frozenset(ARMS_V1) == _OWNED_CLOSE_ARMS
+    assert {
+        "none_observed", "trace_incomplete", "unavailable",
+    } | {
+        f"{stage.value}.{result.value}"
+        for stage in CloseStageV1 for result in CloseResultV1
+        if result is not CloseResultV1.SUCCEEDED
+    } == _OWNED_CLOSE_BOUNDARIES
 
 
 def test_bound_diagnostic_does_not_read_or_export_exception_content():
@@ -55,6 +63,12 @@ def test_legacy_failure_and_bound_stage_survive_the_parent_abort():
     {"diagnostic": {"stage": "retry_consented.close_retry", "exceptionClass": 1}},
     {"diagnostic": {"stage": "retry_consented.close_retry", "exceptionClass": "RuntimeError",
                     "message": "credential"}},
+    {"diagnostic": {"stage": "ordinary_consented.close_first", "exceptionClass": "RuntimeError",
+                    "closeBoundary": "private transcript"}},
+    {"diagnostic": {"stage": "ordinary_consented.close_first", "exceptionClass": "RuntimeError",
+                    "closeBoundary": ["writer_drain.failed"]}},
+    {"diagnostic": {"stage": "retry_consented.close_retry", "exceptionClass": "RuntimeError",
+                    "closeBoundary": "writer_drain.failed"}},
     {"diagnostic": None}, {"diagnostic": []},
     {"sourceLine": True}, {"sourceLine": -1}, {"sourceLine": 100_001},
     {"failure": "private transcript"}, {"failure": ["credential"]},
@@ -219,3 +233,84 @@ async def test_the_expected_injected_and_caught_fault_is_not_reported():
         "provider_entered", "provider_failed", "caller_failed",
         "provider_entered", "provider_returned", "retry_returned",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("observations", "expected"),
+    [
+        ("observed", "writer_drain.timed_out"),
+        ("absent", "none_observed"),
+        ("incomplete", "trace_incomplete"),
+        ("unavailable", "unavailable"),
+    ],
+)
+async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
+    tmp_path, monkeypatch, observations, expected,
+):
+    from hermes_realtime.production_observation import (
+        CloseResultV1,
+        CloseStageObservationV1,
+        CloseStageV1,
+    )
+    from scripts.equivalence_process import _archived_failure_message
+    from scripts.equivalence_worker import _failure_observation
+    from scripts.owned_close_faults_worker import _run_arm
+    from tests.integration import test_qualification_full_host_ingress as ingress
+
+    primary = RuntimeError("private original close failure")
+    cleanup = RuntimeError("private cleanup failure")
+    running = SimpleNamespace(_host=SimpleNamespace(_closed=False))
+    records = [CloseStageObservationV1(CloseStageV1.LIVEKIT_WORKER, CloseResultV1.SUCCEEDED)]
+    if observations == "observed":
+        records += [
+            CloseStageObservationV1(CloseStageV1.WRITER_DRAIN, CloseResultV1.TIMED_OUT),
+            CloseStageObservationV1(CloseStageV1.EVIDENCE_RUNTIME, CloseResultV1.FAILED),
+        ]
+    calls = []
+
+    class Composition:
+        async def close_host(self, host):
+            calls.append("close")
+            raise primary
+
+        def production_observations(self, host):
+            calls.append("snapshot")
+            if observations == "unavailable":
+                raise ValueError("private observer error")
+            read = False
+
+            def read_records():
+                nonlocal read
+                read = True
+                return tuple(records)
+
+            return SimpleNamespace(
+                records=read_records,
+                status=lambda: SimpleNamespace(trace_complete=not (
+                    observations == "incomplete" and read
+                )),
+            )
+
+        async def retry_owned_close(self, host):
+            calls.append("retry")
+            records.clear()
+            raise cleanup
+
+    async def run_arm(**kwargs):
+        await kwargs["close_driver"](Composition(), running)
+
+    monkeypatch.setattr(ingress, "_run_non_mutation_arm", run_arm)
+    with pytest.raises(RuntimeError) as raised:
+        await _run_arm("ordinary_consented", tmp_path, "ws://127.0.0.1:1", b"x" * 32)
+    assert raised.value is cleanup
+    assert cleanup.__context__ is primary
+    assert calls == ["close", "snapshot", "retry"]
+    value = _failure_observation("owned_close_faults", cleanup, 120)
+    assert value["diagnostic"] == {
+        "stage": "ordinary_consented.close_first", "exceptionClass": "RuntimeError",
+        "closeBoundary": expected,
+    }
+    message = _archived_failure_message("owned_close_faults", value)
+    assert message.endswith(f" [close boundary: {expected}]")
+    assert "private" not in message
