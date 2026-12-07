@@ -168,7 +168,7 @@ def test_refusal_retains_queue_diagnostic_without_masking_error(monkeypatch, cap
 
 @pytest.mark.parametrize(("action", "case", "failure"), [
     ("crash", "queue_capacity_coupled", True), ("synthetic", "deny_filter", True),
-    ("synthetic", "queue_capacity_coupled", False),
+    ("synthetic", "deny_filter", False),
 ])
 def test_queue_rows_only_on_matching_case_failure(monkeypatch, capsys, action, case, failure):
     progress, writes, _ = capture(monkeypatch)
@@ -186,6 +186,81 @@ def test_queue_rows_only_on_matching_case_failure(monkeypatch, capsys, action, c
     assert "[storage-queue]" not in output
     if not failure:
         assert output == ""
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_coupled_case_prints_counters_once_whether_it_passes_or_fails(
+    monkeypatch, capsys, failure,
+):
+    import json
+
+    progress, writes, clock = capture(monkeypatch)
+    progress.admitted = 64
+    for ordinal in range(2):
+        progress.written = ordinal
+        progress.emit("write_entered")
+        for boundary in diagnostics.APPEND_PHASES:
+            clock[0] += .001
+            progress.emit_append(boundary)
+        progress.written = ordinal + 1
+        progress.emit("writes")
+    progress.emit("final_sent")
+    decoded = diagnostics.decode_progress(b"".join(writes), {})
+    reads = []
+
+    def read(fd):
+        reads.append(fd)
+        return decoded
+
+    monkeypatch.setattr(storage_process, "_read_worker_progress", read)
+    error = TimeoutError("private")
+    try:
+        with storage_process._storage_refusal_evidence(123, "synthetic", "queue_capacity_coupled"):
+            if failure:
+                raise error
+    except TimeoutError as caught:
+        assert failure and caught is error
+    output = capsys.readouterr().out
+    assert "private" not in output
+    lines = output.splitlines()
+    queue = [json.loads(line.removeprefix("[storage-queue]"))
+             for line in lines if line.startswith("[storage-queue]")]
+    append = [json.loads(line.removeprefix("[storage-append]"))
+              for line in lines if line.startswith("[storage-append]")]
+    workers = [line for line in lines if line.startswith("[storage-worker]")]
+    assert reads == [123]
+    assert queue == [{"version": 1, **row} for row in decoded[2]["observed"]]
+    assert append == [{"version": 1, **row} for row in decoded[2]["append"]]
+    assert {row["boundary"]: row["complete_count"] for row in append}["commit_returned"] == 2
+    assert len(workers) == (1 if failure else 0)
+    assert len(lines) == len(workers) + len(queue) + len(append)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows nonblocking pipe sampling")
+def test_coupled_case_success_reads_counters_after_every_writer_closed(capsys):
+    read, write = os.pipe()
+    try:
+        os.write(write, b"BC")
+        progress = diagnostics.QueueProgress(write)
+        progress.admitted = 1
+        progress.emit("write_entered")
+        for boundary in diagnostics.APPEND_PHASES:
+            progress.emit_append(boundary)
+        progress.written = 1
+        progress.emit("final_sent")
+        # On success the worker has exited and the parent closed its write end.
+        os.close(write)
+        write = None
+        with storage_process._storage_refusal_evidence(read, "synthetic", "queue_capacity_coupled"):
+            pass
+    finally:
+        if write is not None:
+            os.close(write)
+        os.close(read)
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split("]", 1)[0] + "]" for line in lines] == (
+        ["[storage-queue]"] * 2 + ["[storage-append]"] * len(diagnostics.APPEND_PHASES)
+    )
 
 
 def test_failed_diagnostic_writes_leave_queue_result_and_close_unchanged(monkeypatch, tmp_path):
