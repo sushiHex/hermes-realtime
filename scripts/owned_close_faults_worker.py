@@ -19,14 +19,24 @@ from scripts.equivalence_worker import _observation
 from scripts.owned_close_faults import ARMS_V1
 
 
-def _first_close_boundary(composition: Any, running: Any) -> str:
-    """Snapshot the first unsuccessful recorded close stage before any retry."""
+def _close_record_count(composition: Any, running: Any) -> int | None:
+    """Count the append-only records the deliberate fault explains; unknown is never zero."""
+    try:
+        return len(composition.production_observations(running).records())
+    except Exception:
+        return None
+
+
+def _first_close_boundary(composition: Any, running: Any, *, after: int | None = 0) -> str:
+    """Snapshot the first unsuccessful close stage recorded after ``after`` expected records."""
+    if after is None:
+        return "unavailable"
     try:
         observations = composition.production_observations(running)
         records = observations.records()
         if observations.status().trace_complete is not True:
             return "trace_incomplete"
-        for record in records:
+        for record in records[after:]:
             if (
                 type(record) is CloseStageObservationV1
                 and record.result is not CloseResultV1.SUCCEEDED
@@ -50,6 +60,7 @@ class _CloseFault:
         self.calls = 0
         self.failure_observer = failure_observer
         self.close_boundary: str | None = None
+        self.expected_records: int | None = 0
 
     def _failed(self, phase: str, error: BaseException) -> None:
         if self.failure_observer is not None:
@@ -83,6 +94,7 @@ class _CloseFault:
                         str(error) == "qualification provider close fault", "wrong close fault"
                     )
                     self.events.append("caller_failed")
+                    self.expected_records = _close_record_count(composition, running)
                 else:
                     raise ValueError("provider close fault was not observed")
                 previous = running._host._close_operation
@@ -144,8 +156,10 @@ class _CloseFault:
                 "owned close retained unfinished stages or callers",
             )
         except BaseException as error:
-            if phase == "close_first" and not (self.retry or self.cancelled):
-                self.close_boundary = _first_close_boundary(composition, running)
+            # Snapshot before the cleanup retry below can append to the trace.
+            self.close_boundary = _first_close_boundary(
+                composition, running, after=self.expected_records,
+            )
             self._failed(phase, error)
             raise
         finally:
