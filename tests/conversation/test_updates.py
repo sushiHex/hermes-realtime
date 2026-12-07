@@ -649,6 +649,30 @@ async def test_ignore_is_auditable_without_retaining_conversational_text() -> No
 
 
 @pytest.mark.asyncio
+async def test_audit_keeps_the_most_recent_records_and_never_refuses_a_decision() -> None:
+    """#627: a long-lived director must not fail once the audit is full."""
+
+    count = 5
+    director = _director_for_test(
+        context=ConversationContextStore(),
+        completions=QueuedCompletionSource(
+            *(
+                TaskTerminalOutcome(task_id=f"task_{index}", status="completed", summary="ok")
+                for index in range(count)
+            )
+        ),
+        policy=ScriptedUpdatePolicy(*(UpdateDirective(kind="ignore") for _ in range(count))),
+        max_audit_records=2,
+    )
+
+    for _ in range(count):
+        await asyncio.wait_for(director.next_decision(), timeout=1)
+
+    assert [record.sequence for record in director.audit_records()] == [4, 5]
+    await director.close()
+
+
+@pytest.mark.asyncio
 async def test_retain_capacity_failure_preserves_second_update_as_unresolved() -> None:
     first_completion = TaskTerminalOutcome(
         task_id="task_first",

@@ -324,8 +324,8 @@ class ConversationUpdateDirector:
         ] = {}
         self._max_completion_ids = max_completion_ids
         self._seen_task_ids: set[str] = set()
-        self._max_audit_records = max_audit_records
-        self._audit: list[UpdateAuditRecord] = []
+        # A diagnostic ring: the oldest record is dropped, never a decision refused (#627).
+        self._audit: deque[UpdateAuditRecord] = deque(maxlen=max_audit_records)
         self._sequence = 0
         self._consumer: asyncio.Task[None] | None = None
         self._condition = asyncio.Condition()
@@ -719,8 +719,6 @@ class ConversationUpdateDirector:
                 await self._condition.wait()
             if self._closed:
                 raise RuntimeError("conversation update director is closed")
-            if len(self._audit) >= self._max_audit_records:
-                raise RuntimeError("update audit capacity exhausted")
             if trusted.kind == UpdateDecisionKind.RETAIN.value:
                 if len(self._retained) >= self._max_retained_updates:
                     raise RuntimeError("retained update capacity exhausted")
