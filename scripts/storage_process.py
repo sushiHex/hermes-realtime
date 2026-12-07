@@ -121,6 +121,42 @@ def _finalization_refusal_summary(failure: BaseException) -> dict[str, Any] | No
     }
 
 
+def _print_queue_progress(
+    action: str, point: str, queue_progress: dict[str, Any] | None,
+) -> None:
+    """Print the coupled case's content-free queue counters; never a result input."""
+    if action != "synthetic" or point != "queue_capacity_coupled" or queue_progress is None:
+        return
+    for row in queue_progress["observed"][:len(PHASES)]:
+        phase = row["phase"]
+        print("[storage-queue]" + json.dumps({
+            "version": 1,
+            "phase": phase if phase in {
+                "admission", "writes", "initial_close", "inspection", "scan",
+                "prepared_report", "prepared_sent", "purge", "final_report",
+                "final_sent", "write_entered",
+            } else "unknown",
+            "admitted": int(min(64, max(0, row["admitted"]))),
+            "written": int(min(64, max(0, row["written"]))),
+            "elapsed_ms": int(min(60_000, max(0, row["elapsed_ms"]))),
+            "phase_elapsed_ms": int(min(60_000, max(0, row["phase_elapsed_ms"]))),
+        }, separators=(",", ":"), sort_keys=True), flush=True)
+    for row in queue_progress.get("append", [])[:len(APPEND_PHASES)]:
+        boundary = row["boundary"]
+        print("[storage-append]" + json.dumps({
+            "version": 1,
+            "boundary": boundary if boundary in {
+                "begin_entered", "transaction_started", "commit_entered",
+                "commit_returned",
+            } else "unknown",
+            "ordinal": int(min(64, max(0, row["ordinal"]))),
+            "elapsed_ms": int(min(60_000, max(0, row["elapsed_ms"]))),
+            "complete_count": int(min(64, max(0, row["complete_count"]))),
+            "total_ms": int(min(60_000, max(0, row["total_ms"]))),
+            "max_ms": int(min(60_000, max(0, row["max_ms"]))),
+        }, separators=(",", ":"), sort_keys=True), flush=True)
+
+
 @contextmanager
 def _storage_refusal_evidence(
     fd: int | None, action: str, point: str, *, mode: int = 0, clock: str = "",
@@ -134,6 +170,11 @@ def _storage_refusal_evidence(
         failure = error
         raise
     finally:
+        if failure is None and fd is not None:
+            # A passing run prints the same bounded counters once, as the baseline
+            # its failures are compared with (#612). It cannot change the result.
+            with suppress(Exception):
+                _print_queue_progress(action, point, _read_worker_progress(fd)[2])
         if failure is not None:
             # This channel is diagnostic only. Missing evidence cannot replace
             # the original refusal, and worker bytes never authorize a result.
@@ -171,38 +212,7 @@ def _storage_refusal_evidence(
                     + json.dumps(evidence, separators=(",", ":"), sort_keys=True),
                     flush=True,
                 )
-                if (
-                    action == "synthetic" and point == "queue_capacity_coupled"
-                    and queue_progress is not None
-                ):
-                    for row in queue_progress["observed"][:len(PHASES)]:
-                        phase = row["phase"]
-                        print("[storage-queue]" + json.dumps({
-                            "version": 1,
-                            "phase": phase if phase in {
-                                "admission", "writes", "initial_close", "inspection", "scan",
-                                "prepared_report", "prepared_sent", "purge", "final_report",
-                                "final_sent", "write_entered",
-                            } else "unknown",
-                            "admitted": int(min(64, max(0, row["admitted"]))),
-                            "written": int(min(64, max(0, row["written"]))),
-                            "elapsed_ms": int(min(60_000, max(0, row["elapsed_ms"]))),
-                            "phase_elapsed_ms": int(min(60_000, max(0, row["phase_elapsed_ms"]))),
-                        }, separators=(",", ":"), sort_keys=True), flush=True)
-                    for row in queue_progress.get("append", [])[:len(APPEND_PHASES)]:
-                        boundary = row["boundary"]
-                        print("[storage-append]" + json.dumps({
-                            "version": 1,
-                            "boundary": boundary if boundary in {
-                                "begin_entered", "transaction_started", "commit_entered",
-                                "commit_returned",
-                            } else "unknown",
-                            "ordinal": int(min(64, max(0, row["ordinal"]))),
-                            "elapsed_ms": int(min(60_000, max(0, row["elapsed_ms"]))),
-                            "complete_count": int(min(64, max(0, row["complete_count"]))),
-                            "total_ms": int(min(60_000, max(0, row["total_ms"]))),
-                            "max_ms": int(min(60_000, max(0, row["max_ms"]))),
-                        }, separators=(",", ":"), sort_keys=True), flush=True)
+                _print_queue_progress(action, point, queue_progress)
                 finalization = _finalization_refusal_summary(failure)
                 if finalization is not None:
                     print(
