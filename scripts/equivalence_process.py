@@ -36,9 +36,10 @@ _OWNED_CLOSE_PHASES = frozenset({
 _OWNED_CLOSE_STAGES = frozenset(
     arm + "." + phase for arm in _OWNED_CLOSE_ARMS for phase in _OWNED_CLOSE_PHASES
 )
-_ORDINARY_CLOSE_FIRST = frozenset({
-    "ordinary_disabled.close_first", "ordinary_consented.close_first", "perturbed.close_first",
-})
+_CLOSE_DRIVER_STAGES = frozenset(
+    arm + "." + phase for arm in _OWNED_CLOSE_ARMS for phase in _OWNED_CLOSE_PHASES
+    if phase.startswith("close_")
+)
 _OWNED_CLOSE_BOUNDARIES = frozenset({
     "none_observed", "trace_incomplete", "unavailable",
 }) | frozenset(
@@ -80,7 +81,7 @@ def _owned_close_diagnostic(
         return None
     stage = arm + "." + phase
     value = {"stage": stage, "exceptionClass": _EXCEPTION_CLASSES.get(type(error), "other")}
-    if (stage in _ORDINARY_CLOSE_FIRST and type(close_boundary) is str
+    if (stage in _CLOSE_DRIVER_STAGES and type(close_boundary) is str
             and close_boundary in _OWNED_CLOSE_BOUNDARIES):
         value["closeBoundary"] = close_boundary
     return value
@@ -94,7 +95,7 @@ def _valid_owned_close_diagnostic(value: Any) -> bool:
             and type(value["exceptionClass"]) is str
             and value["exceptionClass"] in _EXCEPTION_CLASS_NAMES
             and ("closeBoundary" not in value or (
-                value["stage"] in _ORDINARY_CLOSE_FIRST
+                value["stage"] in _CLOSE_DRIVER_STAGES
                 and type(value["closeBoundary"]) is str
                 and value["closeBoundary"] in _OWNED_CLOSE_BOUNDARIES
             )))
