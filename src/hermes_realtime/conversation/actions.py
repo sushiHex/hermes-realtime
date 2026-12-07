@@ -593,7 +593,9 @@ class ConversationUpdateExecutor:
         if not self._started:
             raise RuntimeError("conversation update executor is not started")
         if self._closed:
-            raise RuntimeError("conversation update executor is closed")
+            # Host shutdown closes the executor before the worker. A closed executor holds
+            # no resume window and speaks nothing, so a late utterance end is not a fault.
+            return
         self._raise_terminal_error()
         await self._speech.close_resume_window()
         if speak_pending:

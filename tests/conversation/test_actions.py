@@ -816,6 +816,27 @@ async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn
 
 
 @pytest.mark.asyncio
+async def test_input_resolved_after_executor_close_is_not_a_failure() -> None:
+    """Host shutdown closes the executor before the worker; a late utterance end is benign."""
+
+    context = ConversationContextStore()
+    director = director_for_test(context, GatedCompletionSource(TaskTerminalOutcome(
+        task_id="task_never_released", status="completed", summary="Synthetic completed work",
+    )))
+    speech = StreamingSpeechLoop(
+        context=context, foreground=ForegroundTurnCoordinator(), inference=RecordingInference(),
+        synthesizer=Synthesizer(), playback=Playback(), ledger=DeliveredSpeechLedger(),
+    )
+    executor = ConversationUpdateExecutor(director=director, speech=speech)
+    executor.start()
+    await executor.close()
+
+    # A closed executor holds no resume window and speaks nothing.
+    await executor.input_resolved_without_turn(speak_pending=True)
+    await executor.input_resolved_without_turn(speak_pending=False)
+
+
+@pytest.mark.asyncio
 async def test_idle_mention_cannot_preempt_foreground_during_startup() -> None:
     context = ConversationContextStore()
     source = GatedCompletionSource(
