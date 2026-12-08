@@ -255,12 +255,14 @@ _OVERSIZED_TOOL_RESULT = {
     "state": "rejected",
     "reason": "work control returned an oversized result",
 }
-_KNOWLEDGE_LOOKUP_CLAIM = re.compile(
+# A lookup outcome may recall an earlier task's result; a first-person lookup never does.
+_LOOKUP_OUTCOME_CLAIM = re.compile(
     r"\b(?:lookup|search)(?:\s+results?)?\s+"
-    r"(?:timed\s+out|failed|did\s+not|didn't)\b|"
-    r"\bi\s+(?:looked\s+up|searched)\b",
+    r"(?:timed\s+out|failed|did\s+not|didn't)\b",
     re.IGNORECASE,
 )
+_FIRST_PERSON_LOOKUP_CLAIM = re.compile(r"\bi\s+(?:looked\s+up|searched)\b", re.IGNORECASE)
+_LOOKUP_FRESHNESS = re.compile(r"\b(?:live|current|just\s+now|again|right\s+now)\b", re.IGNORECASE)
 
 
 def _codex_app_server_command(executable: str) -> tuple[str, ...]:
@@ -1088,6 +1090,8 @@ class CodexAppServerStreamingInference:
         # Only the accepted-start acknowledgment may say work started.
         start_ack = turn.accepted_objective is not None
         snapshot = turn.request
+        # A task result in this turn's context lets the model recall that earlier work.
+        recall_context = bool(snapshot.recent_task_results) or bool(turn.updates)
         self._validate_turn_id(turn_id)
         async with self._turn_lock:
             await self._ensure_started()
@@ -1503,6 +1507,7 @@ class CodexAppServerStreamingInference:
                                 segment,
                                 thread_id=server_thread_id,
                                 turn_id=server_turn_id,
+                                recall_context=recall_context,
                             )
                             if not emitted_speech:
                                 self._observe_inference_timing(
@@ -1549,6 +1554,7 @@ class CodexAppServerStreamingInference:
                         segment,
                         thread_id=server_thread_id,
                         turn_id=server_turn_id,
+                        recall_context=recall_context,
                     )
                     if not emitted_speech:
                         self._observe_inference_timing("first_speakable_segment", timing_started)
@@ -1675,11 +1681,23 @@ class CodexAppServerStreamingInference:
         *,
         thread_id: str,
         turn_id: str,
+        recall_context: bool,
     ) -> None:
-        if _KNOWLEDGE_LOOKUP_CLAIM.search(segment) is None:
+        if type(recall_context) is not bool:
+            raise TypeError("recall_context must be an exact boolean")
+        first_person = _FIRST_PERSON_LOOKUP_CLAIM.search(segment) is not None
+        if not first_person and _LOOKUP_OUTCOME_CLAIM.search(segment) is None:
             return
         routing = self._turn_routing.get((thread_id, turn_id))
-        if routing is None or not routing.lookup_attempted:
+        if routing is not None and routing.lookup_attempted:
+            return
+        # Without a lookup this turn, only an outcome recalled from a task result in this
+        # turn's context passes, and never one worded as fresh (#589).
+        if (
+            first_person
+            or not recall_context
+            or _LOOKUP_FRESHNESS.search(segment) is not None
+        ):
             self._refuse_output("unverified_lookup_claim")
 
     @staticmethod
