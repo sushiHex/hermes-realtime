@@ -396,7 +396,16 @@ def action_executor_probe() -> tuple[
     async def close(self: ConversationUpdateExecutor) -> None:
         del self
 
+    async def input_resolved_without_turn(
+        self: ConversationUpdateExecutor, *, speak_pending: bool,
+    ) -> None:
+        del self, speak_pending
+
     executor.start = MethodType(start, executor)  # type: ignore[method-assign]
+    executor.input_resolved_without_turn = MethodType(  # type: ignore[method-assign]
+        input_resolved_without_turn,
+        executor,
+    )
     executor.cancel_foreground = MethodType(  # type: ignore[method-assign]
         cancel_foreground,
         executor,

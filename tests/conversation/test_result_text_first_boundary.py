@@ -245,9 +245,7 @@ async def _stack() -> AsyncIterator[_Stack]:
     projection = BrowserEventProjection()
     director = ConversationUpdateDirector(
         context=context, completions=controller,
-        policy=ProactiveCompletionUpdatePolicy(
-            projection=projection, floor_available=lambda: not speech.foreground_active,
-        ),
+        policy=ProactiveCompletionUpdatePolicy(projection=projection),
     )
     executor = ConversationUpdateExecutor(director=director, speech=speech)
 

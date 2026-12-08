@@ -806,6 +806,22 @@ class StreamingSpeechLoop:
         finally:
             self._priority_admissions -= 1
 
+    async def close_resume_window(self) -> None:
+        """Drop interrupted speech once the interrupting input has resolved.
+
+        Only an abandoned utterance resumes interrupted speech. Once the input yields a
+        final, the window is closed; keeping the suffix would only hold idle speech back.
+        """
+
+        # A revocation that preserves its suffix captures it in cleanup; wait those out so
+        # none can capture again after the window is closed.
+        while True:
+            async with self._lifecycle_lock:
+                if not self._resumable_cleanup_count:
+                    self._resumable_speech = None
+                    return
+            await self._settle_owned_cleanups()
+
     def _bind_update_executor(self, owner: object) -> _UpdateSpeechAuthority:
         if owner is None:
             raise TypeError("update action owner must not be None")
@@ -939,6 +955,7 @@ class StreamingSpeechLoop:
             update_operation=operation,
             idle_only=True,
             preserve_resumable_on_cancel=False,
+            yield_to_live_speech=True,
             evidence_lease=evidence_lease,
         )
 

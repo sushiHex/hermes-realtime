@@ -21,8 +21,7 @@ async def test_completed_result_redacts_every_projection_private_namespace_befor
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("idle", [False, True])
-async def test_result_preserves_visual_sources_and_observation_time_in_each_projection(idle):
+async def test_result_preserves_visual_sources_and_observation_time_in_each_projection():
     voice = "The monitor counted 12 sessions at 07:53 UTC, per https://monitor.example.invalid/status."
     detail = (
         "The monitor counted 12 sessions. Observed at 07:53 UTC; retrieved at 09:30 UTC. "
@@ -30,30 +29,21 @@ async def test_result_preserves_visual_sources_and_observation_time_in_each_proj
         "https://archive.example.invalid/records."
     )
     projection = BrowserEventProjection()
-    policy = ProactiveCompletionUpdatePolicy(projection=projection, floor_available=lambda: idle)
+    policy = ProactiveCompletionUpdatePolicy(projection=projection)
     directive = await policy.decide(UpdatePolicyInput(sequence=1, completion=TaskTerminalOutcome(
         task_id="task_source_result", status="completed",
         summary=f"<voice>{voice}</voice><detail>{detail}</detail>",
     ), context=ConversationContextStore().snapshot()))
     assert projection.events_after(0)[-1].data["text"] == detail
-    assert directive.kind == ("interrupt" if idle else "mention_next")
+    assert directive.kind == "mention_next"
     assert directive.speech_text == (
-        None
-        if idle
-        else "The monitor counted 12 sessions at 07:53 UTC, per monitor.example.invalid."
+        "The monitor counted 12 sessions at 07:53 UTC, per monitor.example.invalid."
     )
-    assert "07:53 UTC" in directive.text
     assert "the source link" not in directive.text
-    if idle:
-        assert directive.text == (
-            "The monitor counted 12 sessions at 07:53 UTC, per monitor.example.invalid."
-        )
-        assert "archive.example.invalid" not in directive.text
-    else:
-        assert directive.text == (
-            "The monitor counted 12 sessions. Observed at 07:53 UTC; retrieved at 09:30 UTC. "
-            "See Monitor report and archive.example.invalid."
-        )
+    assert directive.text == (
+        "The monitor counted 12 sessions. Observed at 07:53 UTC; retrieved at 09:30 UTC. "
+        "See Monitor report and archive.example.invalid."
+    )
 
 
 def test_source_catalog_keeps_distinct_hosts_and_subdomains_in_first_seen_order():
@@ -132,13 +122,13 @@ def test_malformed_spoken_url_keeps_a_bounded_reference_without_reading_raw_auth
 @pytest.mark.asyncio
 async def test_idle_uses_supplied_voice_instead_of_rewriting_full_detail():
     projection = BrowserEventProjection()
-    policy = ProactiveCompletionUpdatePolicy(projection=projection, floor_available=lambda: True)
+    policy = ProactiveCompletionUpdatePolicy(projection=projection)
     directive = await policy.decide(UpdatePolicyInput(sequence=1, completion=TaskTerminalOutcome(
         task_id="task_voice_projection", status="completed",
         summary="<voice>The monitor counted 12 sessions.</voice>"
         "<detail>The monitor counted 12 sessions at 07:53 UTC.</detail>",
     ), context=ConversationContextStore().snapshot()))
-    assert directive.text == "The monitor counted 12 sessions."
+    assert directive.speech_text == "The monitor counted 12 sessions."
     assert "07:53 UTC" in projection.events_after(0)[-1].data["text"]
 
 
@@ -207,8 +197,7 @@ async def test_deferred_source_catalog_speaks_each_label_once_without_losing_lin
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("idle", [False, True])
-async def test_dated_utc_result_localizes_speech_and_keeps_original_detail(monkeypatch, idle):
+async def test_dated_utc_result_localizes_speech_and_keeps_original_detail(monkeypatch):
     from datetime import datetime, timedelta, timezone
 
     from hermes_realtime.providers import _speech_text
@@ -223,14 +212,13 @@ async def test_dated_utc_result_localizes_speech_and_keeps_original_detail(monke
     voice = "It was 72°F at 20:53 UTC on November 3, 2026."
     detail = voice + "\n\nSource timestamp: 2026-11-03T20:53:00Z."
     projection = BrowserEventProjection()
-    directive = await ProactiveCompletionUpdatePolicy(
-        projection=projection, floor_available=lambda: idle,
-    ).decide(UpdatePolicyInput(sequence=1, completion=TaskTerminalOutcome(
+    policy = ProactiveCompletionUpdatePolicy(projection=projection)
+    directive = await policy.decide(UpdatePolicyInput(sequence=1, completion=TaskTerminalOutcome(
         task_id="task_local_time", status="completed",
         summary=f"<voice>{voice}</voice><detail>{detail}</detail>",
     ), context=ConversationContextStore().snapshot()))
     expected = ("It was 72 degrees Fahrenheit at 12:53 PM Pacific Standard Time "
                 "on November 3, 2026.")
     assert projection.events_after(0)[-1].data["text"] == detail
-    assert directive.kind == ("interrupt" if idle else "mention_next")
-    assert (directive.text if idle else directive.speech_text) == expected
+    assert directive.kind == "mention_next"
+    assert directive.speech_text == expected

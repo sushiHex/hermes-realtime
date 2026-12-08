@@ -667,7 +667,6 @@ async def test_idle_mention_speaks_concise_projection_and_retains_full_context()
         source,
         policy=ProactiveCompletionUpdatePolicy(
             projection=BrowserEventProjection(),
-            floor_available=lambda: False,
         ),
     )
     playback = BlockingPlayback()
@@ -711,6 +710,130 @@ async def test_idle_mention_speaks_concise_projection_and_retains_full_context()
     ]
     assert director.pending_mentions() == ()
     await executor.close()
+
+
+@pytest.mark.asyncio
+async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn() -> None:
+    """#589: floor idleness is decided at start time, not when the completion was decided."""
+
+    class RecordingPlayback(Playback):
+        def __init__(self) -> None:
+            self.played_text: list[str] = []
+
+        async def play(self, chunk: SpeechChunk, *, is_valid: Any) -> None:
+            if not is_valid():
+                raise asyncio.CancelledError
+            self.played_text.append(chunk.text)
+
+    class DecidedThenGatedPolicy:
+        """Production policy; hold its decision until a user turn is being admitted."""
+
+        def __init__(self, policy: ProactiveCompletionUpdatePolicy) -> None:
+            self._policy = policy
+            self.decided = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def decide(self, policy_input: UpdatePolicyInput) -> UpdateDirective:
+            directive = await self._policy.decide(policy_input)
+            self.decided.set()
+            await self.release.wait()
+            return directive
+
+    class UserStartGate(ForegroundTurnCoordinator):
+        """Hold the user turn after admission begins but before it owns the floor."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def start(self, turn_id: str, runner: Any) -> Any:
+            if turn_id == "turn_recall":
+                self.entered.set()
+                await self.release.wait()
+            return await super().start(turn_id, runner)
+
+    context = ConversationContextStore()
+    gate = UserStartGate()
+    policy = DecidedThenGatedPolicy(
+        ProactiveCompletionUpdatePolicy(projection=BrowserEventProjection())
+    )
+    director = director_for_test(
+        context,
+        CompletionSource(
+            TaskTerminalOutcome(
+                task_id="task_recalled_lookup",
+                status="completed",
+                summary="The lookup result is ready.",
+            )
+        ),
+        policy=policy,
+    )
+    playback = RecordingPlayback()
+    speech = StreamingSpeechLoop(
+        context=context,
+        foreground=gate,
+        inference=RecordingInference(),
+        synthesizer=Synthesizer(),
+        playback=playback,
+        ledger=DeliveredSpeechLedger(),
+    )
+    executor = ConversationUpdateExecutor(director=director, speech=speech)
+    executor.start()
+    # The completion is decided while the floor is idle.
+    await asyncio.wait_for(policy.decided.wait(), timeout=1)
+
+    response = asyncio.create_task(
+        executor.respond(
+            "turn_recall",
+            Transcript(text="What did that lookup find?", final=True),
+        )
+    )
+    await asyncio.wait_for(gate.entered.wait(), timeout=1)
+    # The user turn is admitted but does not own the floor yet, so a check of
+    # foreground_active alone would still see an idle floor.
+    assert not speech.foreground_active
+
+    policy.release.set()
+    for _ in range(100):
+        await asyncio.sleep(0)
+    assert playback.played_text == []
+    assert len(director.pending_mentions()) == 1
+
+    gate.release.set()
+    await asyncio.wait_for(response, timeout=1)
+    for _ in range(100):
+        if len(playback.played_text) == 2:
+            break
+        await asyncio.sleep(0)
+
+    assert playback.played_text == [
+        "I have the report.",
+        "The lookup result is ready.",
+    ]
+    assert director.pending_mentions() == ()
+    await executor.close()
+
+
+@pytest.mark.asyncio
+async def test_input_resolved_after_executor_close_is_not_a_failure() -> None:
+    """Host shutdown closes the executor before the worker; a late utterance end is benign."""
+
+    context = ConversationContextStore()
+    director = director_for_test(context, GatedCompletionSource(TaskTerminalOutcome(
+        task_id="task_never_released", status="completed", summary="Synthetic completed work",
+    )))
+    speech = StreamingSpeechLoop(
+        context=context, foreground=ForegroundTurnCoordinator(), inference=RecordingInference(),
+        synthesizer=Synthesizer(), playback=Playback(), ledger=DeliveredSpeechLedger(),
+    )
+    executor = ConversationUpdateExecutor(director=director, speech=speech)
+    executor.start()
+    await executor.close()
+
+    # A closed executor holds no resume window and speaks nothing.
+    await executor.input_resolved_without_turn(speak_pending=True)
+    await executor.input_resolved_without_turn(speak_pending=False)
 
 
 @pytest.mark.asyncio

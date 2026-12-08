@@ -78,14 +78,9 @@ async def test_idle_typed_cancel_keeps_cancelled_task_note_in_next_prompt() -> N
         surface=surface, observer=observe, reserve_observer_capacity=lambda: None,
         validate_user_input=context.validate_user_text, record_user_input=record_command_input,
     )
-    # The host's own floor check (host_launcher.completion_floor_available); typed input
-    # never sets the host's user_speaking flag.
     director = ConversationUpdateDirector(
         context=context, completions=controller,
-        policy=ProactiveCompletionUpdatePolicy(
-            projection=BrowserEventProjection(),
-            floor_available=lambda: not speech.foreground_active,
-        ),
+        policy=ProactiveCompletionUpdatePolicy(projection=BrowserEventProjection()),
     )
     executor = ConversationUpdateExecutor(director=director, speech=speech)
     worker = ConversationSessionWorker(
@@ -127,10 +122,10 @@ async def test_idle_typed_cancel_keeps_cancelled_task_note_in_next_prompt() -> N
 
         assert len(inference.requests) == 1
         prompt = OllamaStreamingInference._messages(ForegroundTurn(inference.requests[0]))
-        # Idle floor: the policy spoke the terminal at once rather than deferring it to
+        # Idle floor: the idle drain spoke the terminal at once rather than deferring it to
         # this turn, so the note reaches the prompt as a reference and a heard row,
         # never as a pending update.
-        assert (record.decision.kind, record.disposition) == ("interrupt", "delivered")
+        assert (record.decision.kind, record.disposition) == ("mention_next", "delivered")
         assert OllamaStreamingInference.prompt_metadata(prompt)["reference_kinds"] == [
             "recent_task_results",
         ]
@@ -140,7 +135,7 @@ async def test_idle_typed_cancel_keeps_cancelled_task_note_in_next_prompt() -> N
         assert [(row["role"], row["content"]) for row in prompt[1:]] == [
             ("user", "task: Keep working on the synthetic cancellation task."),
             ("user", f"cancel task: {task.task_id}"),
-            ("assistant", record.decision.text),
+            ("assistant", record.decision.speech_text),
             ("user", "What happened to that task?"),
         ]
     finally:
