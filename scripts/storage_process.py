@@ -47,6 +47,10 @@ _WORKER_STAGES = dict(zip(
         "checkpoint_entered", "checkpoint_frame_written",
     ), strict=True,
 ))
+# Liveness bound for one whole worker exchange, not a performance requirement. Ten passing
+# hosted runs finished the slowest case in 1.8-3.5 s; a slow runner window needed about
+# 14.6 s and failed the former 10 s bound (#612). A hung worker still fails here.
+_EXCHANGE_DEADLINE_SECONDS = 30
 _PARENT_STAGES = {
     "launch", "first_observation", "preparation_audit", "final_observation",
     "release_audit", "process_exit", "validation",
@@ -505,7 +509,7 @@ def _run_storage_worker(
             nonce = secrets.token_hex(32)
 
             def execute() -> tuple[Any, int, bool]:
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + _EXCHANGE_DEADLINE_SECONDS
                 _write_frame(
                     request_write,
                     {
