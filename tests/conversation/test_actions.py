@@ -816,7 +816,9 @@ async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn
 
 
 @pytest.mark.asyncio
-async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn() -> None:
+async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """#630: an interrupt yields to a user turn admitted before it starts, then follows it."""
 
     class RecordingPlayback(Playback):
@@ -896,6 +898,15 @@ async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn(
     assert refused.disposition == "requeued"
     assert playback.played_text == []
     assert [decision.kind for decision in director.pending_mentions()] == ["mention_next"]
+    refusal_lines = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("[update-interrupt-refusal] ")
+    ]
+    assert refusal_lines == [
+        '[update-interrupt-refusal] {"version":1,"kind":"interrupt",'
+        '"category":"turn_admitted_not_speaking","outcome":"requeued"}'
+    ]
 
     gate.release.set()
     await asyncio.wait_for(response, timeout=1)

@@ -1122,8 +1122,25 @@ class ConversationUpdateExecutor:
             )
             if not started and disposition == "delivered":
                 # Refused before speaking (#630): it waits as a mention, never delivered.
-                await self._director._requeue_interrupt_as_mention(self, claim)
-                self._record(decision, "requeued")
+                outcome = "failed"
+                try:
+                    await self._director._requeue_interrupt_as_mention(self, claim)
+                    self._record(decision, "requeued")
+                    outcome = "requeued"
+                finally:
+                    print(
+                        "[update-interrupt-refusal] "
+                        + json.dumps(
+                            {
+                                "version": 1,
+                                "kind": "interrupt",
+                                "category": "turn_admitted_not_speaking",
+                                "outcome": outcome,
+                            },
+                            separators=(",", ":"),
+                        ),
+                        flush=True,
+                    )
             else:
                 if disposition == "delivered" and not delivered:
                     disposition = "failed"
