@@ -940,19 +940,9 @@ class ConversationUpdateExecutor:
             if evidence_lease is None or unopened_retirement_attempted:
                 return
             unopened_retirement_attempted = True
-            _, admission = self._resolve_evidence_pair()
-            if admission is None or evidence_authority is None:
-                if required:
-                    raise RuntimeError(
-                        "proactive evidence owner disappeared before retirement"
-                    )
-                return
-            discarded = admission.discard_unopened_proactive_turn(
-                evidence_lease,
-                evidence_authority,
+            self._discard_unopened_proactive_lease(
+                evidence_lease, evidence_authority, required=required
             )
-            if required and not discarded:
-                raise RuntimeError("unopened proactive evidence lease could not be retired")
 
         try:
             if reservation is None:
@@ -1004,6 +994,27 @@ class ConversationUpdateExecutor:
                 self._director._release_mention_action_claims(self, (claim,))
                 self._record(decision, "requeued")
         return delivered
+
+    def _discard_unopened_proactive_lease(
+        self,
+        evidence_lease: EvidenceTurnLease,
+        evidence_authority: ProactiveTurnAuthorityV1 | None,
+        *,
+        required: bool,
+    ) -> None:
+        _, admission = self._resolve_evidence_pair()
+        if admission is None or evidence_authority is None:
+            if required:
+                raise RuntimeError(
+                    "proactive evidence owner disappeared before retirement"
+                )
+            return
+        discarded = admission.discard_unopened_proactive_turn(
+            evidence_lease,
+            evidence_authority,
+        )
+        if required and not discarded:
+            raise RuntimeError("unopened proactive evidence lease could not be retired")
 
     def _mention_drain_done(self, task: asyncio.Task[None]) -> None:
         self._operation_done(task)
@@ -1085,14 +1096,19 @@ class ConversationUpdateExecutor:
                 evidence_authority,
             )
         disposition = "delivered"
+        started = True
         try:
-            await self._speech._announce_update(
+            started = await self._speech._announce_update(
                 self._speech_authority,
                 operation,
                 turn_id,
                 decision,
                 evidence_lease,
             )
+            if not started and evidence_lease is not None:
+                self._discard_unopened_proactive_lease(
+                    evidence_lease, evidence_authority, required=True
+                )
         except asyncio.CancelledError:
             disposition = "superseded"
             raise
@@ -1104,10 +1120,15 @@ class ConversationUpdateExecutor:
                 self._speech_authority,
                 operation,
             )
-            if disposition == "delivered" and not delivered:
-                disposition = "failed"
-            self._director._settle_action_claim(self, claim)
-            self._record(decision, disposition)
+            if not started and disposition == "delivered":
+                # Refused before speaking (#630): it waits as a mention, never delivered.
+                await self._director._requeue_interrupt_as_mention(self, claim)
+                self._record(decision, "requeued")
+            else:
+                if disposition == "delivered" and not delivered:
+                    disposition = "failed"
+                self._director._settle_action_claim(self, claim)
+                self._record(decision, disposition)
 
     def _operation_done(self, task: asyncio.Task[None]) -> None:
         self._owned_operations.discard(task)

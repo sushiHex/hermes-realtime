@@ -816,6 +816,111 @@ async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn
 
 
 @pytest.mark.asyncio
+async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn() -> None:
+    """#630: an interrupt yields to a user turn admitted before it starts, then follows it."""
+
+    class RecordingPlayback(Playback):
+        def __init__(self) -> None:
+            self.played_text: list[str] = []
+
+        async def play(self, chunk: SpeechChunk, *, is_valid: Any) -> None:
+            if not is_valid():
+                raise asyncio.CancelledError
+            self.played_text.append(chunk.text)
+
+    class DecidedThenGatedInterruptPolicy:
+        def __init__(self) -> None:
+            self.decided = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def decide(self, policy_input: UpdatePolicyInput) -> UpdateDirective:
+            del policy_input
+            self.decided.set()
+            await self.release.wait()
+            return UpdateDirective(kind="interrupt", text="Stop: the selected bridge is closed.")
+
+    class UserStartGate(ForegroundTurnCoordinator):
+        """Hold the user turn after admission begins but before it owns the floor."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.entered = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def start(self, turn_id: str, runner: Any) -> Any:
+            if turn_id == "turn_recall":
+                self.entered.set()
+                await self.release.wait()
+            return await super().start(turn_id, runner)
+
+    context = ConversationContextStore()
+    gate = UserStartGate()
+    policy = DecidedThenGatedInterruptPolicy()
+    director = director_for_test(
+        context,
+        CompletionSource(
+            TaskTerminalOutcome(
+                task_id="task_route",
+                status="completed",
+                summary="The selected bridge is closed.",
+            )
+        ),
+        policy=policy,
+    )
+    playback = RecordingPlayback()
+    speech = StreamingSpeechLoop(
+        context=context,
+        foreground=gate,
+        inference=RecordingInference(),
+        synthesizer=Synthesizer(),
+        playback=playback,
+        ledger=DeliveredSpeechLedger(),
+    )
+    executor = ConversationUpdateExecutor(director=director, speech=speech)
+    executor.start()
+    await asyncio.wait_for(policy.decided.wait(), timeout=1)
+
+    response = asyncio.create_task(
+        executor.respond(
+            "turn_recall",
+            Transcript(text="What did that lookup find?", final=True),
+        )
+    )
+    await asyncio.wait_for(gate.entered.wait(), timeout=1)
+    assert not speech.foreground_active
+
+    policy.release.set()
+    refused = await asyncio.wait_for(executor.wait_for_action_record(1), timeout=1)
+    # Refused at start: requeued as a mention, never counted as delivered or dropped.
+    assert refused.decision.kind == "interrupt"
+    assert refused.disposition == "requeued"
+    assert playback.played_text == []
+    assert [decision.kind for decision in director.pending_mentions()] == ["mention_next"]
+
+    gate.release.set()
+    await asyncio.wait_for(response, timeout=1)
+    assert not response.cancelled()
+    for _ in range(200):
+        if executor.action_records()[-1].disposition == "delivered":
+            break
+        await asyncio.sleep(0)
+
+    assert playback.played_text == [
+        "I have the report.",
+        "Stop: the selected bridge is closed.",
+    ]
+    assert director.pending_mentions() == ()
+    records = [
+        (record.decision.kind, record.disposition) for record in executor.action_records()
+    ]
+    # Idle drains attempted while the user turn still held the floor requeue it again.
+    assert records[0] == ("interrupt", "requeued")
+    assert records[-1] == ("mention_next", "delivered")
+    assert set(records[1:-1]) <= {("mention_next", "requeued")}
+    await executor.close()
+
+
+@pytest.mark.asyncio
 async def test_input_resolved_after_executor_close_is_not_a_failure() -> None:
     """Host shutdown closes the executor before the worker; a late utterance end is benign."""
 
