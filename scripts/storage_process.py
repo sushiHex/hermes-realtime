@@ -126,19 +126,28 @@ def _finalization_refusal_summary(failure: BaseException) -> dict[str, Any] | No
 
 
 def _print_queue_progress(
-    action: str, point: str, queue_progress: dict[str, Any] | None,
+    action: str, point: str, queue_progress: dict[str, Any] | None, case: dict[str, Any],
 ) -> None:
-    """Print the coupled case's content-free queue counters; never a result input."""
-    if action != "synthetic" or point != "queue_capacity_coupled" or queue_progress is None:
+    """Print a case's content-free step counters; never a result input.
+
+    The coupled synthetic case and every crash-arm case print them, passing or not,
+    each row carrying the run's bounded case projection.
+    """
+    if queue_progress is None or not (
+        (action == "synthetic" and point == "queue_capacity_coupled")
+        or (action == "crash" and point in FAILPOINTS_V1)
+    ):
         return
     for row in queue_progress["observed"][:len(PHASES)]:
         phase = row["phase"]
         print("[storage-queue]" + json.dumps({
             "version": 1,
+            **case,
             "phase": phase if phase in {
                 "admission", "writes", "initial_close", "inspection", "scan",
                 "prepared_report", "prepared_sent", "purge", "final_report",
-                "final_sent", "write_entered",
+                "final_sent", "write_entered", "spool_open", "spool_ready", "armed",
+                "checkpoint",
             } else "unknown",
             "admitted": int(min(64, max(0, row["admitted"]))),
             "written": int(min(64, max(0, row["written"]))),
@@ -149,6 +158,7 @@ def _print_queue_progress(
         boundary = row["boundary"]
         print("[storage-append]" + json.dumps({
             "version": 1,
+            **case,
             "boundary": boundary if boundary in {
                 "begin_entered", "transaction_started", "commit_entered",
                 "commit_returned",
@@ -167,6 +177,23 @@ def _storage_refusal_evidence(
 ) -> Iterator[dict[str, str]]:
     started = time.monotonic()
     stage = {"parent_stage": "launch"}
+    # The run's projection onto fixed categories; anything else is "unknown".
+    case: dict[str, Any] = {
+        "action": action if action in {
+            "crash", "recover", "purge", "repeat_purge", "synthetic",
+        } else "unknown",
+        "case": point if (
+            (action == "crash" and point in FAILPOINTS_V1)
+            or (action == "synthetic" and point in CASES_V1)
+        ) else "unknown",
+    }
+    if action == "crash":
+        case["crash_mode"] = 197 if mode == 197 else 198 if mode == 198 else 0
+        case["crash_clock"] = (
+            "caught-up" if clock == "caught-up"
+            else "regressed" if clock == "regressed"
+            else "unknown"
+        )
     failure: BaseException | None = None
     try:
         yield stage
@@ -178,7 +205,7 @@ def _storage_refusal_evidence(
             # A passing run prints the same bounded counters once, as the baseline
             # its failures are compared with (#612). It cannot change the result.
             with suppress(Exception):
-                _print_queue_progress(action, point, _read_worker_progress(fd)[2])
+                _print_queue_progress(action, point, _read_worker_progress(fd)[2], case)
         if failure is not None:
             # This channel is diagnostic only. Missing evidence cannot replace
             # the original refusal, and worker bytes never authorize a result.
@@ -188,13 +215,7 @@ def _storage_refusal_evidence(
                 )
                 evidence = {
                     "version": 1,
-                    "action": action if action in {
-                        "crash", "recover", "purge", "repeat_purge", "synthetic",
-                    } else "unknown",
-                    "case": point if (
-                        (action == "crash" and point in FAILPOINTS_V1)
-                        or (action == "synthetic" and point in CASES_V1)
-                    ) else "unknown",
+                    **case,
                     "failure": "timeout" if isinstance(failure, TimeoutError) else "value"
                     if isinstance(failure, ValueError) else "os"
                     if isinstance(failure, OSError) else "other",
@@ -204,19 +225,12 @@ def _storage_refusal_evidence(
                     "stage_count": count,
                     "elapsed_ms": int(min(60_000, max(0, (time.monotonic() - started) * 1000))),
                 }
-                if action == "crash":
-                    evidence["crash_mode"] = 197 if mode == 197 else 198 if mode == 198 else 0
-                    evidence["crash_clock"] = (
-                        "caught-up" if clock == "caught-up"
-                        else "regressed" if clock == "regressed"
-                        else "unknown"
-                    )
                 print(
                     "[storage-worker]"
                     + json.dumps(evidence, separators=(",", ":"), sort_keys=True),
                     flush=True,
                 )
-                _print_queue_progress(action, point, queue_progress)
+                _print_queue_progress(action, point, queue_progress, case)
                 finalization = _finalization_refusal_summary(failure)
                 if finalization is not None:
                     print(
