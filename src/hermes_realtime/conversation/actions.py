@@ -582,10 +582,10 @@ class ConversationUpdateExecutor:
     async def input_resolved_without_turn(self, *, speak_pending: bool) -> None:
         """An input ended without starting a turn: interrupted speech can no longer resume.
 
-        That is a handled command, a consumed stop word, or an abandoned utterance after
-        its resume attempt. With ``speak_pending``, pending mentions may take the idle
-        floor now; a stop word passes False so the silence it asked for is kept until the
-        next trigger.
+        That is a handled command, a consumed stop word, a context delete, or an abandoned
+        utterance after its resume attempt. With ``speak_pending``, pending mentions may
+        take the idle floor now; a stop word or delete passes False so the silence it asked
+        for is kept until the next trigger.
         """
 
         if type(speak_pending) is not bool:
@@ -734,6 +734,10 @@ class ConversationUpdateExecutor:
             self._owned_operations.add(operation)
             operation.add_done_callback(self._operation_done)
         await asyncio.shield(operation)
+        if binding_closed:
+            # No speech of a closed binding may resume, including a suffix captured
+            # before the close or by an earlier cancellation this close joined.
+            await self._speech.close_resume_window()
 
     async def close(self) -> None:
         operation = self._close_operation

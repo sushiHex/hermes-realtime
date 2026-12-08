@@ -1113,6 +1113,8 @@ class ConversationSessionWorker:
                 )
                 if pending:
                     raise TimeoutError("foreground delete cleanup exceeded its bound")
+            # Speech of the deleted context must never resume; the delete keeps silence.
+            await self._actions.input_resolved_without_turn(speak_pending=False)
             self._clear_pre_roll()
             self._clear_echo_candidate()
             self._raise_terminal_error()
