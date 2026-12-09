@@ -816,10 +816,12 @@ async def test_completion_decided_on_idle_floor_cannot_replace_a_newer_user_turn
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("queue_full", [False, True], ids=["space-available", "queue-full"])
 async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn(
     capsys: pytest.CaptureFixture[str],
+    queue_full: bool,
 ) -> None:
-    """#630: an interrupt yields to a user turn admitted before it starts, then follows it."""
+    """An interrupt yields to a user turn admitted before the announcement starts."""
 
     class RecordingPlayback(Playback):
         def __init__(self) -> None:
@@ -836,7 +838,9 @@ async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn(
             self.release = asyncio.Event()
 
         async def decide(self, policy_input: UpdatePolicyInput) -> UpdateDirective:
-            del policy_input
+            if policy_input.completion.task_id == "task_queued":
+                await first_mention_allowed.wait()
+                return UpdateDirective(kind="mention_next", text="Earlier report ready.")
             self.decided.set()
             await self.release.wait()
             return UpdateDirective(kind="interrupt", text="Stop: the selected bridge is closed.")
@@ -858,16 +862,23 @@ async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn(
     context = ConversationContextStore()
     gate = UserStartGate()
     policy = DecidedThenGatedInterruptPolicy()
+    first_mention_allowed = asyncio.Event()
+    completion = TaskTerminalOutcome(
+        task_id="task_route",
+        status="completed",
+        summary="The selected bridge is closed.",
+    )
+    completions = [completion]
+    if queue_full:
+        completions.insert(
+            0,
+            TaskTerminalOutcome(task_id="task_queued", status="completed", summary="Ready."),
+        )
     director = director_for_test(
         context,
-        CompletionSource(
-            TaskTerminalOutcome(
-                task_id="task_route",
-                status="completed",
-                summary="The selected bridge is closed.",
-            )
-        ),
+        ManyCompletionSource(completions),
         policy=policy,
+        max_pending_mentions=1,
     )
     playback = RecordingPlayback()
     speech = StreamingSpeechLoop(
@@ -880,7 +891,8 @@ async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn(
     )
     executor = ConversationUpdateExecutor(director=director, speech=speech)
     executor.start()
-    await asyncio.wait_for(policy.decided.wait(), timeout=1)
+    if not queue_full:
+        await asyncio.wait_for(policy.decided.wait(), timeout=1)
 
     response = asyncio.create_task(
         executor.respond(
@@ -890,14 +902,23 @@ async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn(
     )
     await asyncio.wait_for(gate.entered.wait(), timeout=1)
     assert not speech.foreground_active
+    if queue_full:
+        first_mention_allowed.set()
+        await asyncio.wait_for(policy.decided.wait(), timeout=1)
 
     policy.release.set()
-    refused = await asyncio.wait_for(executor.wait_for_action_record(1), timeout=1)
-    # Refused at start: requeued as a mention, never counted as delivered or dropped.
+    for count in range(1, 4):
+        refused = await asyncio.wait_for(executor.wait_for_action_record(count), timeout=1)
+        if refused.decision.kind == "interrupt":
+            break
     assert refused.decision.kind == "interrupt"
-    assert refused.disposition == "requeued"
+    outcome = "failed" if queue_full else "requeued"
+    assert refused.disposition == outcome
     assert playback.played_text == []
-    assert [decision.kind for decision in director.pending_mentions()] == ["mention_next"]
+    pending_task = "task_queued" if queue_full else "task_route"
+    assert [
+        (decision.kind, decision.completion.task_id) for decision in director.pending_mentions()
+    ] == [("mention_next", pending_task)]
     refusal_lines = [
         line
         for line in capsys.readouterr().out.splitlines()
@@ -905,7 +926,7 @@ async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn(
     ]
     assert refusal_lines == [
         '[update-interrupt-refusal] {"version":1,"kind":"interrupt",'
-        '"category":"turn_admitted_not_speaking","outcome":"requeued"}'
+        '"category":"turn_admitted_not_speaking","outcome":"' + outcome + '"}'
     ]
 
     gate.release.set()
@@ -918,16 +939,17 @@ async def test_interrupt_decided_on_idle_floor_cannot_replace_a_newer_user_turn(
 
     assert playback.played_text == [
         "I have the report.",
-        "Stop: the selected bridge is closed.",
+        "Earlier report ready." if queue_full else "Stop: the selected bridge is closed.",
     ]
     assert director.pending_mentions() == ()
+    assert not director._action_claims
     records = [
         (record.decision.kind, record.disposition) for record in executor.action_records()
     ]
     # Idle drains attempted while the user turn still held the floor requeue it again.
-    assert records[0] == ("interrupt", "requeued")
+    assert [record for record in records if record[0] == "interrupt"] == [("interrupt", outcome)]
     assert records[-1] == ("mention_next", "delivered")
-    assert set(records[1:-1]) <= {("mention_next", "requeued")}
+    assert set(records[:-1]) <= {("interrupt", outcome), ("mention_next", "requeued")}
     await executor.close()
 
 
