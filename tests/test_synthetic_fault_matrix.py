@@ -387,11 +387,15 @@ def _diagnostic_archive(tmp_path, *, pause=False):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires retained Windows process identities")
-def test_storage_timeout_reports_last_worker_stage_once(tmp_path, capsys):
+def test_storage_timeout_reports_last_worker_stage_once(tmp_path, capsys, monkeypatch):
     import json
 
+    from scripts import storage_process
     from scripts.storage_process import _run_storage_worker
 
+    # The fixture pauses the worker for 12s; bound the exchange below that, whatever the
+    # production liveness bound is.
+    monkeypatch.setattr(storage_process, "_EXCHANGE_DEADLINE_SECONDS", 10)
     with pytest.raises(TimeoutError, match="equivalence frame deadline expired"):
         _run_storage_worker(
             _diagnostic_archive(tmp_path, pause=True),
