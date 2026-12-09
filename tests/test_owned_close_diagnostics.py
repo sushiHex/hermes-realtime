@@ -71,6 +71,14 @@ def test_legacy_failure_and_bound_stage_survive_the_parent_abort():
                     "exceptionClass": "RuntimeError", "closeBoundary": "writer_drain.failed"}},
     {"diagnostic": {"stage": "cancelled_consented.close_release_provider",
                     "exceptionClass": "RuntimeError", "closeBoundary": "private transcript"}},
+    *({"diagnostic": {"stage": "ordinary_consented.close_first",
+                      "exceptionClass": "RuntimeError", "closeBoundary": boundary,
+                      "launcherRemaining": remaining}}
+      for boundary, remaining in (
+          ("launcher.failed", "private transcript"), ("launcher.failed", "provider[3]"),
+          ("launcher.failed", "runtime,runtime"), ("launcher.failed", "verifier,runtime"),
+          ("launcher.failed", ["runtime"]), ("writer_drain.failed", "runtime"),
+      )),
     {"diagnostic": None}, {"diagnostic": []},
     {"sourceLine": True}, {"sourceLine": -1}, {"sourceLine": 100_001},
     {"failure": "private transcript"}, {"failure": ["credential"]},
@@ -239,16 +247,20 @@ async def test_the_expected_injected_and_caught_fault_is_not_reported():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("observations", "expected"),
+    ("observations", "expected", "remaining"),
     [
-        ("observed", "writer_drain.timed_out"),
-        ("absent", "none_observed"),
-        ("incomplete", "trace_incomplete"),
-        ("unavailable", "unavailable"),
+        ("observed", "writer_drain.timed_out", None),
+        ("absent", "none_observed", None),
+        ("incomplete", "trace_incomplete", None),
+        ("unavailable", "unavailable", None),
+        ("launcher", "launcher.failed", "runtime"),
+        ("launcher", "launcher.failed", "verifier"),
+        ("launcher", "launcher.failed", "runtime,provider[0],provider[2]"),
+        ("launcher", "launcher.failed", "unavailable"),
     ],
 )
 async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
-    tmp_path, monkeypatch, observations, expected,
+    tmp_path, monkeypatch, observations, expected, remaining,
 ):
     from hermes_realtime.production_observation import (
         CloseResultV1,
@@ -262,13 +274,21 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
 
     primary = RuntimeError("private original close failure")
     cleanup = RuntimeError("private cleanup failure")
-    running = SimpleNamespace(_host=SimpleNamespace(_closed=False))
+    host = SimpleNamespace(_closed=False)
+    running = SimpleNamespace(_host=host)
     records = [CloseStageObservationV1(CloseStageV1.LIVEKIT_WORKER, CloseResultV1.SUCCEEDED)]
     if observations == "observed":
         records += [
             CloseStageObservationV1(CloseStageV1.WRITER_DRAIN, CloseResultV1.TIMED_OUT),
             CloseStageObservationV1(CloseStageV1.EVIDENCE_RUNTIME, CloseResultV1.FAILED),
         ]
+    if observations == "launcher":
+        records.append(CloseStageObservationV1(CloseStageV1.LAUNCHER, CloseResultV1.FAILED))
+        if remaining != "unavailable":
+            host._runtime_closed = not remaining.startswith("runtime")
+            host._verifier_connected = remaining == "verifier"
+            host._provider_closed = ["provider[0]" not in remaining, True,
+                                     "provider[2]" not in remaining]
     calls = []
 
     class Composition:
@@ -297,6 +317,9 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
         async def retry_owned_close(self, host):
             calls.append("retry")
             records.clear()
+            host._host._runtime_closed = True
+            host._host._verifier_connected = False
+            host._host._provider_closed = [True, True, True]
             raise cleanup
 
     async def run_arm(**kwargs):
@@ -309,12 +332,18 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
     assert cleanup.__context__ is primary
     assert calls == ["close", "snapshot", "retry"]
     value = _failure_observation("owned_close_faults", cleanup, 120)
-    assert value["diagnostic"] == {
+    diagnostic = {
         "stage": "ordinary_consented.close_first", "exceptionClass": "RuntimeError",
         "closeBoundary": expected,
     }
+    if remaining is not None:
+        diagnostic["launcherRemaining"] = remaining
+    assert value["diagnostic"] == diagnostic
     message = _archived_failure_message("owned_close_faults", value)
-    assert message.endswith(f" [close boundary: {expected}]")
+    suffix = f" [close boundary: {expected}]"
+    if remaining is not None:
+        suffix += f" [launcher remaining: {remaining}]"
+    assert message.endswith(suffix)
     assert "private" not in message
 
 
