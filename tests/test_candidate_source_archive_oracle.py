@@ -63,6 +63,15 @@ _AUTHORIZED_GIT_IDENTITIES = frozenset(
             "git version 2.56.1.windows.1",
             4,
         ),
+        # Official https://github.com/git-for-windows/git/releases/tag/v2.56.1.windows.2
+        # Git-2.56.1.2-64-bit.tar.bz2 SHA256: 72af905d9b890c0d3f9d5107dad790cc9a6218d9fd66514556cb790e5ea91875.
+        # Independently hashed ucrt64/bin/git.exe matches the hosted executable.
+        # Version and four installed links were measured on the hosted runner.
+        (
+            "e7a4965b06aa75ac8f1ed6799e19567c30a268e4f12412e748d162c04414d0f0",
+            "git version 2.56.1.windows.2",
+            4,
+        ),
     }
 )
 
@@ -1785,6 +1794,25 @@ def test_hosted_git_2561_qualification_requires_exact_identity(monkeypatch):
         _GIT_FIXTURE_PIN,
         sha256="9bf8ee81d79f38a11eaf7799499a634c46a718e009a4a9b2b20b115804643302",
         version="git version 2.56.1.windows.1", link_count=4,
+    )
+    monkeypatch.setitem(globals(), "_measure_git_pin", lambda _: qualified)
+    assert _initialize_git_fixture(GIT) == qualified
+    for changed in (
+        replace(qualified, sha256="0" * 64),
+        replace(qualified, version="git version 2.56.1.windows.999"),
+        replace(qualified, link_count=3),
+    ):
+        monkeypatch.setitem(globals(), "_measure_git_pin", lambda _, value=changed: value)
+        with pytest.raises(RuntimeError, match="unapproved Git fixture identity"):
+            _initialize_git_fixture(GIT)
+
+
+def test_hosted_git_2561_windows2_qualification_requires_exact_identity(monkeypatch):
+    qualified = replace(
+        _GIT_FIXTURE_PIN,
+        sha256="e7a4965b06aa75ac8f1ed6799e19567c30a268e4f12412e748d162c04414d0f0",
+        version="git version 2.56.1.windows.2",
+        link_count=4,
     )
     monkeypatch.setitem(globals(), "_measure_git_pin", lambda _: qualified)
     assert _initialize_git_fixture(GIT) == qualified
