@@ -37,10 +37,18 @@ _OWNED_CLOSE_PHASES = frozenset({
 _OWNED_CLOSE_STAGES = frozenset(
     arm + "." + phase for arm in _OWNED_CLOSE_ARMS for phase in _OWNED_CLOSE_PHASES
 )
+_OVERFLOW_CLOSE_STAGES = frozenset({
+    "overflow_disabled.close_first", "overflow_consented.close_first",
+})
+_DIAGNOSTIC_STAGES = {
+    "owned_close_faults": _OWNED_CLOSE_STAGES,
+    "over_budget_turn": _OVERFLOW_CLOSE_STAGES,
+}
+_CLOSE_STAGES = _OWNED_CLOSE_STAGES | _OVERFLOW_CLOSE_STAGES
 _CLOSE_DRIVER_STAGES = frozenset(
     arm + "." + phase for arm in _OWNED_CLOSE_ARMS for phase in _OWNED_CLOSE_PHASES
     if phase.startswith("close_")
-)
+) | _OVERFLOW_CLOSE_STAGES
 _OWNED_CLOSE_BOUNDARIES = frozenset({
     "none_observed", "trace_incomplete", "unavailable",
 }) | frozenset(
@@ -87,10 +95,11 @@ def _owned_close_diagnostic(
     launcher_remaining: str | None = None,
 ) -> dict[str, str] | None:
     """Only declared stage and exception categories; never inspect exception content."""
-    if (type(arm) is not str or arm not in _OWNED_CLOSE_ARMS
-            or type(phase) is not str or phase not in _OWNED_CLOSE_PHASES):
+    if type(arm) is not str or type(phase) is not str:
         return None
     stage = arm + "." + phase
+    if stage not in _CLOSE_STAGES:
+        return None
     value = {"stage": stage, "exceptionClass": _EXCEPTION_CLASSES.get(type(error), "other")}
     if (stage in _CLOSE_DRIVER_STAGES and type(close_boundary) is str
             and close_boundary in _OWNED_CLOSE_BOUNDARIES):
@@ -106,7 +115,7 @@ def _valid_owned_close_diagnostic(value: Any) -> bool:
             and set(value) in ({"stage", "exceptionClass"},
                                {"stage", "exceptionClass", "closeBoundary"},
                                {"stage", "exceptionClass", "closeBoundary", "launcherRemaining"})
-            and type(value["stage"]) is str and value["stage"] in _OWNED_CLOSE_STAGES
+            and type(value["stage"]) is str and value["stage"] in _CLOSE_STAGES
             and type(value["exceptionClass"]) is str
             and value["exceptionClass"] in _EXCEPTION_CLASS_NAMES
             and ("closeBoundary" not in value or (
@@ -163,7 +172,8 @@ def _archived_failure_message(stage: str, failure: Any) -> str:
     suffix = ""
     if "diagnostic" in failure:
         diagnostic = failure["diagnostic"]
-        if stage != "owned_close_faults" or not _valid_owned_close_diagnostic(diagnostic):
+        if (not _valid_owned_close_diagnostic(diagnostic)
+                or diagnostic["stage"] not in _DIAGNOSTIC_STAGES.get(stage, ())):
             return malformed
         suffix = f" [{diagnostic['stage']}: {diagnostic['exceptionClass']}]"
         if "closeBoundary" in diagnostic:

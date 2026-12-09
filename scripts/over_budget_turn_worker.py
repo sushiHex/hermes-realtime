@@ -7,10 +7,15 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 
-from scripts.equivalence_process import _require
+from scripts.equivalence_process import (
+    _bind_owned_close_diagnostic,
+    _owned_close_diagnostic,
+    _require,
+)
 from scripts.equivalence_worker import _observation
 from scripts.evidence_observation import (
     _accept_consent,
@@ -25,6 +30,11 @@ from scripts.evidence_observation import (
     _request_commitment,
     _snapshot,
     _user_commitment,
+)
+from scripts.owned_close_faults_worker import (
+    _close_record_count,
+    _first_close_boundary,
+    _remaining_launcher_components,
 )
 
 
@@ -370,7 +380,20 @@ async def _arm(workspace: Path, url: str, capture: bool, key: bytes) -> dict[str
         finally:
             try:
                 if running is not None:
-                    await composition.close_host(running)
+                    close_records = None
+                    with suppress(BaseException):
+                        close_records = _close_record_count(composition, running)
+                    try:
+                        await composition.close_host(running)
+                    except BaseException as error:
+                        boundary = _first_close_boundary(composition, running, after=close_records)
+                        arm = "overflow_consented" if capture else "overflow_disabled"
+                        _bind_owned_close_diagnostic(error, _owned_close_diagnostic(
+                            arm, "close_first", error, close_boundary=boundary,
+                            launcher_remaining=_remaining_launcher_components(running)
+                            if boundary == "launcher.failed" else None,
+                        ))
+                        raise
             finally:
                 for queue in queues:
                     queue.restore()
