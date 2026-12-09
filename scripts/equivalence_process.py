@@ -53,7 +53,10 @@ _OWNED_CLOSE_BOUNDARIES = frozenset({
     )
     for result in ("cancelled", "failed", "timed_out")
 )
-_LAUNCHER_COMPONENTS = ("runtime", "verifier", "provider[0]", "provider[1]", "provider[2]")
+_LAUNCHER_COMPONENTS = (
+    "runtime", "verifier",
+    "provider[0]", "provider[1]", "provider[2]", "provider[3]", "provider[4]",
+)
 _LAUNCHER_REMAINING = frozenset({"none", "unavailable"}) | frozenset(
     ",".join(parts)
     for count in range(1, len(_LAUNCHER_COMPONENTS) + 1)

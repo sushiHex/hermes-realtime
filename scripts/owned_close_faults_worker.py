@@ -49,11 +49,13 @@ def _first_close_boundary(composition: Any, running: Any, *, after: int | None =
 
 
 def _remaining_launcher_components(running: Any) -> str:
-    """Snapshot the qualification launcher's three provider slots and two other close flags."""
+    """Snapshot the qualification launcher's runtime, verifier and provider close flags."""
     try:
         launcher = running._host
         providers = launcher._provider_closed
-        if type(providers) is not list or len(providers) != len(_LAUNCHER_COMPONENTS) - 2:
+        # The full-host qualification always includes its four ordinary providers.
+        # Capture adds an evidence runtime at the end.
+        if type(providers) is not list or len(providers) not in (4, 5):
             return "unavailable"
         runtime_closed = launcher._runtime_closed
         verifier_connected = launcher._verifier_connected
@@ -61,7 +63,8 @@ def _remaining_launcher_components(running: Any) -> str:
             return "unavailable"
         closed = (runtime_closed, not verifier_connected, *providers)
         return ",".join(
-            part for part, settled in zip(_LAUNCHER_COMPONENTS, closed, strict=True) if not settled
+            part for part, settled in zip(_LAUNCHER_COMPONENTS[:len(closed)], closed, strict=True)
+            if not settled
         ) or "none"
     except BaseException:
         return "unavailable"

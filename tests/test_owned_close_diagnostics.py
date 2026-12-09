@@ -1,5 +1,6 @@
 """Failure-only archived diagnostics contain fixed stages/classes, never content."""
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -75,7 +76,7 @@ def test_legacy_failure_and_bound_stage_survive_the_parent_abort():
                       "exceptionClass": "RuntimeError", "closeBoundary": boundary,
                       "launcherRemaining": remaining}}
       for boundary, remaining in (
-          ("launcher.failed", "private transcript"), ("launcher.failed", "provider[3]"),
+          ("launcher.failed", "private transcript"), ("launcher.failed", "provider[5]"),
           ("launcher.failed", "runtime,runtime"), ("launcher.failed", "verifier,runtime"),
           ("launcher.failed", ["runtime"]), ("writer_drain.failed", "runtime"),
       )),
@@ -246,6 +247,43 @@ async def test_the_expected_injected_and_caught_fault_is_not_reported():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.skipif(sys.platform != "win32", reason="capture composition requires Windows")
+async def test_snapshot_matches_the_packaged_host_provider_layout(tmp_path, capture):
+    from hermes_realtime.host_launcher import build_local_host_launcher
+    from scripts.owned_close_faults_worker import _remaining_launcher_components
+    from tests.integration.test_qualification_full_host_ingress import (
+        _Inference,
+        _Presence,
+        _Synthesizer,
+        _Transcriber,
+        _Vad,
+    )
+    from tests.support.qualification import InProcessQualificationComposition
+
+    composition = InProcessQualificationComposition()
+    transcriber = _Transcriber()
+    registration = composition.compose_full_host(
+        lambda: build_local_host_launcher(
+            hermes_api_bearer=None,
+            livekit_url="ws://127.0.0.1:1",
+            evidence_capture=capture,
+            evidence_database=tmp_path / "capture-v1.sqlite3" if capture else None,
+        ),
+        inference_factory=_Inference,
+        speech_presence_factory=_Presence,
+        synthesizer_factory=_Synthesizer,
+        transcriber_factory=lambda: transcriber,
+        vad_factory=lambda: _Vad(transcriber),
+        identity_factory=lambda: "snapshot_verifier",
+    )
+    expected = "runtime,provider[0],provider[1],provider[2],provider[3]"
+    if capture:
+        expected += ",provider[4]"
+    assert _remaining_launcher_components(registration) == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("observations", "expected", "remaining"),
     [
@@ -255,7 +293,7 @@ async def test_the_expected_injected_and_caught_fault_is_not_reported():
         ("unavailable", "unavailable", None),
         ("launcher", "launcher.failed", "runtime"),
         ("launcher", "launcher.failed", "verifier"),
-        ("launcher", "launcher.failed", "runtime,provider[0],provider[2]"),
+        ("launcher", "launcher.failed", "runtime,provider[0],provider[4]"),
         ("launcher", "launcher.failed", "unavailable"),
     ],
 )
@@ -287,8 +325,9 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
         if remaining != "unavailable":
             host._runtime_closed = not remaining.startswith("runtime")
             host._verifier_connected = remaining == "verifier"
-            host._provider_closed = ["provider[0]" not in remaining, True,
-                                     "provider[2]" not in remaining]
+            host._provider_closed = [
+                f"provider[{index}]" not in remaining for index in range(5)
+            ]
     calls = []
 
     class Composition:
@@ -319,7 +358,7 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
             records.clear()
             host._host._runtime_closed = True
             host._host._verifier_connected = False
-            host._host._provider_closed = [True, True, True]
+            host._host._provider_closed = [True] * 5
             raise cleanup
 
     async def run_arm(**kwargs):
