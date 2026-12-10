@@ -370,6 +370,7 @@ async def test_snapshot_matches_the_packaged_host_provider_layout(tmp_path, capt
     ("observations", "expected", "remaining"),
     [
         ("observed", "writer_drain.timed_out", None),
+        ("rollover", "rollover_settlement.timed_out", None),
         ("absent", "none_observed", None),
         ("incomplete", "trace_incomplete", None),
         ("unavailable", "unavailable", None),
@@ -401,6 +402,11 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
         records += [
             CloseStageObservationV1(CloseStageV1.WRITER_DRAIN, CloseResultV1.TIMED_OUT),
             CloseStageObservationV1(CloseStageV1.EVIDENCE_RUNTIME, CloseResultV1.FAILED),
+        ]
+    if observations == "rollover":
+        records += [
+            CloseStageObservationV1(CloseStageV1.ROLLOVER_SETTLEMENT, CloseResultV1.TIMED_OUT),
+            CloseStageObservationV1(CloseStageV1.LAUNCHER, CloseResultV1.FAILED),
         ]
     if observations == "launcher":
         records.append(CloseStageObservationV1(CloseStageV1.LAUNCHER, CloseResultV1.FAILED))

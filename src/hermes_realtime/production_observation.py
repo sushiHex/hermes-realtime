@@ -55,6 +55,7 @@ class CloseStageV1(StrEnum):
     LIVEKIT_WORKER = "livekit_worker"
     RETENTION_CANCELLATION = "retention_cancellation"
     REVOKE_OBSERVER_CANCELLATION = "revoke_observer_cancellation"
+    ROLLOVER_SETTLEMENT = "rollover_settlement"
     SESSION_WORKER = "session_worker"
     SPEECH_LOOP = "speech_loop"
     TRANSPORT_CLOSE = "transport_close"
