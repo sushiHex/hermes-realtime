@@ -889,7 +889,13 @@ class StreamingSpeechLoop:
         turn_id: str,
         decision: UpdateDecision,
         evidence_lease: EvidenceTurnLease | None = None,
-    ) -> None:
+    ) -> bool:
+        """Replace live speech with one interrupt announcement.
+
+        Returns False without speaking when a newer turn was admitted but does not own
+        the floor yet: an interrupt replaces speech, never a turn before it speaks (#630).
+        """
+
         self._require_update_authority(authority)
         self._require_update_operation(operation, turn_id)
         if type(decision) is not UpdateDecision:
@@ -908,13 +914,14 @@ class StreamingSpeechLoop:
         assert decision.text is not None
         self._priority_admissions += 1
         try:
-            await self._run_turn(
+            return await self._run_turn(
                 turn_id,
                 transcript=None,
                 announcement=decision.text,
                 updates=(),
                 update_operation=operation,
                 evidence_lease=evidence_lease,
+                yield_to_admitted_turn=True,
             )
         finally:
             self._priority_admissions -= 1
@@ -1059,6 +1066,7 @@ class StreamingSpeechLoop:
         replay_identity: _ReplayIdentity | None = None,
         evidence_lease: EvidenceTurnLease | None = None,
         yield_to_live_speech: bool = False,
+        yield_to_admitted_turn: bool = False,
         typed_input: tuple[int, int] | None = None,
         cancel_target: str | tuple[str, ...] | None = None,
         retired_start_proposal: bool = False,
@@ -1515,6 +1523,14 @@ class StreamingSpeechLoop:
             ):
                 return False
             if yield_to_live_speech and self.foreground_active:
+                return False
+            # The caller holds one priority admission. Another one with no live speech is a
+            # turn admitted but not yet on the floor: replacing it would cut it off unheard.
+            if (
+                yield_to_admitted_turn
+                and self._priority_admissions > 1
+                and not self.foreground_active
+            ):
                 return False
             if expected_resumable is not None and (
                 self._resumable_speech is not expected_resumable

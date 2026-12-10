@@ -492,15 +492,18 @@ async def test_cancelled_close_does_not_cancel_pending_handoff_and_retry_settles
 @pytest.mark.asyncio
 async def test_sync_worker_terminal_settlement_hands_rollover_to_activation_loop(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from hermes_realtime.evidence import models as m
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+    from tests.support.rollover_diagnostics import RolloverDiagnostics
 
     runtime = HostEvidenceRuntimeV1(
         database=tmp_path / "capture-v1.sqlite3",
         owner_generation=21,
         retention_hours=24,
     )
+    diagnostic = RolloverDiagnostics(runtime, monkeypatch, append_stages=True)
     command = _create_epoch()
     await _activate(runtime, command)
     admission = runtime.evidence_admission
@@ -541,7 +544,7 @@ async def test_sync_worker_terminal_settlement_hands_rollover_to_activation_loop
         assert worker_had_loop == [False]
         assert outcome == [m.AppendDisposition.ADMITTED]
         runtime.operation_scheduler.release(operation)
-        await _wait_for_rollover(runtime)
+        await _wait_for_rollover(runtime, diagnostic)
 
         with sqlite3.connect(tmp_path / "capture-v1.sqlite3") as connection:
             sessions = connection.execute(
@@ -566,7 +569,7 @@ async def test_sync_worker_terminal_settlement_hands_rollover_to_activation_loop
         assert diagnostics.capture_state is m.CaptureState.ACTIVE
         assert diagnostics.sticky_fault is None
     finally:
-        await runtime.close()
+        await _close_with_rollover_diagnostics(runtime, diagnostic)
 
     diagnostics = admission.diagnostics()
     assert diagnostics.queue_record_count == 0
