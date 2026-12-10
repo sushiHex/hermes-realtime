@@ -19,6 +19,7 @@ from typing import Any, cast
 
 from scripts.deterministic_equivalence import ARMS_V1
 from scripts.equivalence_process import (
+    _DIAGNOSTIC_STAGES,
     _bound_owned_close_diagnostic,
     _read_frame,
     _require,
@@ -53,10 +54,9 @@ def _failure_observation(scenario: str, error: BaseException, source_line: int) 
     observation: dict[str, Any] = {
         "failure": failure_kinds.get(type(error), "other"), "sourceLine": source_line,
     }
-    if scenario == "owned_close_faults":
-        diagnostic = _bound_owned_close_diagnostic(error)
-        if diagnostic is not None:
-            observation["diagnostic"] = diagnostic
+    diagnostic = _bound_owned_close_diagnostic(error)
+    if diagnostic is not None and diagnostic["stage"] in _DIAGNOSTIC_STAGES.get(scenario, ()):
+        observation["diagnostic"] = diagnostic
     return observation
 
 
