@@ -929,6 +929,39 @@ async def test_two_real_maximum_turns_roll_over_through_runtime_writer_and_sqlit
 
 
 @pytest.mark.asyncio
+async def test_close_records_real_rollover_pending_at_deadline(tmp_path: Path) -> None:
+    from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+    from hermes_realtime.production_observation import (
+        CloseStageObservationV1,
+        RolloverCloseObservationV1,
+    )
+
+    runtime = HostEvidenceRuntimeV1(
+        database=tmp_path / "capture-v1.sqlite3",
+        owner_generation=12,
+        retention_hours=24,
+    )
+    entered, release = threading.Event(), threading.Event()
+    transport = _BlockingRolloverTransport(runtime.create_sqlite_transport(), entered, release)
+    await _activate(runtime, _create_epoch(), transport=transport)
+    try:
+        _settle_maximum_proactive(runtime)
+        _settle_maximum_proactive(runtime)
+        assert await asyncio.to_thread(entered.wait, 2.0)
+
+        with pytest.raises(RuntimeError, match="capacity rollover did not settle"):
+            await runtime.close()
+        records = runtime.production_observations.records()
+        assert not any(type(record) is CloseStageObservationV1 for record in records)
+        assert [
+            record for record in records if type(record) is RolloverCloseObservationV1
+        ] == [RolloverCloseObservationV1(settled_by_deadline=False)]
+    finally:
+        release.set()
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_close_accepts_real_rollover_completed_before_deadline_during_loop_stall(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -936,6 +969,10 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
     from hermes_realtime.evidence import models as m
     from hermes_realtime.evidence import runtime as runtime_module
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+    from hermes_realtime.production_observation import (
+        CloseStageObservationV1,
+        RolloverCloseObservationV1,
+    )
 
     database = tmp_path / "capture-v1.sqlite3"
     runtime = HostEvidenceRuntimeV1(
@@ -987,6 +1024,15 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
         release_rollover.set()
 
     assert close_task.result() is None
+    records = runtime.production_observations.records()
+    assert [
+        record for record in records if type(record) is RolloverCloseObservationV1
+    ] == [RolloverCloseObservationV1(settled_by_deadline=True)]
+    assert all(
+        record.stage.value != "rollover_settlement"
+        for record in records
+        if type(record) is CloseStageObservationV1
+    )
 
 
 @pytest.mark.asyncio

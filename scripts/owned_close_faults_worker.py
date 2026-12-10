@@ -9,7 +9,11 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from hermes_realtime.production_observation import CloseResultV1, CloseStageObservationV1
+from hermes_realtime.production_observation import (
+    CloseResultV1,
+    CloseStageObservationV1,
+    RolloverCloseObservationV1,
+)
 from scripts.equivalence_process import (
     _LAUNCHER_COMPONENTS,
     _bind_owned_close_diagnostic,
@@ -38,6 +42,8 @@ def _first_close_boundary(composition: Any, running: Any, *, after: int | None =
         if observations.status().trace_complete is not True:
             return "trace_incomplete"
         for record in records[after:]:
+            if type(record) is RolloverCloseObservationV1 and not record.settled_by_deadline:
+                return "rollover_settlement.timed_out"
             if (
                 type(record) is CloseStageObservationV1
                 and record.result is not CloseResultV1.SUCCEEDED
