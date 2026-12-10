@@ -18,7 +18,7 @@ def test_diagnostic_arm_catalogue_matches_the_maintained_controlled_matrix():
 
     assert frozenset(ARMS_V1) == _OWNED_CLOSE_ARMS
     assert {
-        "none_observed", "trace_incomplete", "unavailable",
+        "none_observed", "trace_incomplete", "unavailable", "rollover_settlement.timed_out",
     } | {
         f"{stage.value}.{result.value}"
         for stage in CloseStageV1 for result in CloseResultV1
@@ -387,6 +387,7 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
         CloseResultV1,
         CloseStageObservationV1,
         CloseStageV1,
+        RolloverCloseObservationV1,
     )
     from scripts.equivalence_process import _archived_failure_message
     from scripts.equivalence_worker import _failure_observation
@@ -405,7 +406,8 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
         ]
     if observations == "rollover":
         records += [
-            CloseStageObservationV1(CloseStageV1.ROLLOVER_SETTLEMENT, CloseResultV1.TIMED_OUT),
+            RolloverCloseObservationV1(settled_by_deadline=True),
+            RolloverCloseObservationV1(settled_by_deadline=False),
             CloseStageObservationV1(CloseStageV1.LAUNCHER, CloseResultV1.FAILED),
         ]
     if observations == "launcher":

@@ -2122,9 +2122,8 @@ class HostEvidenceRuntimeV1:
                 active_rollover[0].ticket.event,
                 timeout_seconds=self._close_timeout_seconds,
             )
-            self._observe_close_stage(
-                CloseStageV1.ROLLOVER_SETTLEMENT,
-                CloseResultV1.SUCCEEDED if settled else CloseResultV1.TIMED_OUT,
+            self._production_observation_recorder.record_rollover_close(
+                settled_by_deadline=settled,
             )
             if not settled:
                 raise RuntimeError("capacity rollover did not settle before close timeout")

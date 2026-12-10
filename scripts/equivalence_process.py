@@ -50,14 +50,13 @@ _CLOSE_DRIVER_STAGES = frozenset(
     if phase.startswith("close_")
 ) | _OVERFLOW_CLOSE_STAGES
 _OWNED_CLOSE_BOUNDARIES = frozenset({
-    "none_observed", "trace_incomplete", "unavailable",
+    "none_observed", "trace_incomplete", "unavailable", "rollover_settlement.timed_out",
 }) | frozenset(
     stage + "." + result
     for stage in (
         "binding_cleanup", "browser_client", "consent_settlement", "epoch_retirement",
         "evidence_runtime", "foreground_close", "host_work", "launcher", "livekit_worker",
-        "retention_cancellation", "revoke_observer_cancellation", "rollover_settlement",
-        "session_worker",
+        "retention_cancellation", "revoke_observer_cancellation", "session_worker",
         "speech_loop", "transport_close", "update_executor", "writer_drain", "writer_stop",
     )
     for result in ("cancelled", "failed", "timed_out")
