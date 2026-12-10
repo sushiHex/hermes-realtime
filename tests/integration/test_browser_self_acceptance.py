@@ -23,10 +23,11 @@ from urllib.parse import urldefrag
 import pytest
 
 try:
-    from playwright.async_api import Browser, Page, async_playwright, expect
+    from playwright.async_api import Browser, Page, Response, async_playwright, expect
 except ModuleNotFoundError:
     Browser = Any
     Page = Any
+    Response = Any
     async_playwright = None
     expect = None
 
@@ -70,6 +71,8 @@ def _browser_observation(
     *,
     console_errors: int,
     typed_input_enabled: bool | None,
+    module_http_status: int | None = None,
+    page_errors: int = 0,
 ) -> str:
     """Render one bounded line describing why the browser did or did not become ready.
 
@@ -92,6 +95,8 @@ def _browser_observation(
         "markers": retained,
         "markers_dropped": dropped,
         "console_errors": console_errors,
+        "module_http_status": module_http_status,
+        "page_errors": page_errors,
         "typed_input_enabled": typed_input_enabled,
     }
     return _BROWSER_OBSERVATION_PREFIX + json.dumps(
@@ -350,6 +355,8 @@ async def test_system_chrome_typed_turn_advances_remote_audio_and_stops() -> Non
                     ],
                 )
                 page = await browser.new_page()
+                module_http_status: int | None = None
+                page_errors = 0
                 try:
                     def record_console_error(message: object) -> None:
                         if message.type != "error":
@@ -362,10 +369,23 @@ async def test_system_chrome_typed_turn_advances_remote_audio_and_stops() -> Non
                             return
                         console_errors.append(f"{message.text} @ {url}")
 
-                    page.on("console", record_console_error)
-                    page.on("pageerror", lambda error: console_errors.append(str(error)))
+                    def record_page_error(error: object) -> None:
+                        nonlocal page_errors
+                        page_errors += 1
+                        console_errors.append(str(error))
+
                     launch_origin, launch_fragment = urldefrag(running.url)
                     assert launch_fragment
+                    module_url = f"{launch_origin.rstrip('/')}/assets/app.js"
+
+                    def record_module_response(response: Response) -> None:
+                        nonlocal module_http_status
+                        if response.url == module_url:
+                            module_http_status = response.status
+
+                    page.on("console", record_console_error)
+                    page.on("pageerror", record_page_error)
+                    page.on("response", record_module_response)
                     navigated = asyncio.get_running_loop().create_future()
 
                     def record_navigation(frame: object) -> None:
@@ -422,6 +442,8 @@ async def test_system_chrome_typed_turn_advances_remote_audio_and_stops() -> Non
                         _browser_observation(
                             observed_markers,
                             console_errors=len(console_errors),
+                            module_http_status=module_http_status,
+                            page_errors=page_errors,
                             typed_input_enabled=typed_input_enabled,
                         )
                     )
