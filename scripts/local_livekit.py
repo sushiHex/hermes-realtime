@@ -150,16 +150,52 @@ def verify_upstream(*, fetch: Callable[[str], bytes] = _download) -> str:
     return "verified"
 
 
-def server_command(executable: Path) -> list[str]:
-    """The command every local launcher starts: development mode, signaling on loopback."""
-
-    return [str(executable), "--dev", "--bind", "127.0.0.1"]
+_DEFAULT_PORTS = frozenset({7880, 7881, 7882})
 
 
-def serve(environ: Mapping[str, str] | None = None) -> int:
+def _rtc_config_body(rtc_ports: object) -> str:
+    """Only the RTC TCP and UDP port numbers; addresses and candidates stay as development mode
+    sets them, because restricting them breaks media joins on Windows (see the module notes)."""
+
+    if type(rtc_ports) is not tuple or len(rtc_ports) != 2:
+        raise TypeError("RTC media ports must be a (tcp, udp) tuple")
+    for port in rtc_ports:
+        if type(port) is not int:
+            raise TypeError("RTC media port must be an int")
+        if not 1024 <= port <= 65535 or port in _DEFAULT_PORTS:
+            raise ValueError("RTC media port must be 1024-65535 and not a default LiveKit port")
+    tcp_port, udp_port = rtc_ports
+    if tcp_port == udp_port:
+        raise ValueError("RTC media ports must differ")
+    rtc = {"tcp_port": tcp_port, "udp_port": udp_port}
+    return json.dumps({"rtc": rtc}, separators=(",", ":"))
+
+
+def server_command(
+    executable: Path, *, rtc_ports: tuple[int, int] | None = None
+) -> list[str]:
+    """The command every local launcher starts: development mode, signaling on loopback.
+
+    ``rtc_ports`` moves only the RTC TCP and UDP media ports, so a second server can run
+    beside one that holds the defaults.
+    """
+
+    command = [str(executable), "--dev", "--bind", "127.0.0.1"]
+    if rtc_ports is not None:
+        command += ["--config-body", _rtc_config_body(rtc_ports)]
+    return command
+
+
+def serve(
+    environ: Mapping[str, str] | None = None, *, rtc_ports: tuple[int, int] | None = None
+) -> int:
     """Run the verified server in the foreground until it exits or Ctrl-C."""
 
-    command = server_command(verified_server(environ))
+    executable = verified_server(environ)
+    if rtc_ports is None:
+        command = server_command(executable)
+    else:
+        command = server_command(executable, rtc_ports=rtc_ports)
     environment = dict(os.environ) | {"LIVEKIT_KEYS": DEVELOPMENT_KEYS}
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=environment)
     try:
@@ -178,9 +214,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("install", help="download, verify and place the shared server")
     commands.add_parser("path", help="print the verified shared server")
-    commands.add_parser("serve", help="run the shared server until Ctrl-C")
+    serve_parser = commands.add_parser("serve", help="run the shared server until Ctrl-C")
+    serve_parser.add_argument("--rtc-tcp-port", type=int, help="RTC TCP media port")
+    serve_parser.add_argument("--rtc-udp-port", type=int, help="RTC UDP media port")
     commands.add_parser("verify-upstream", help="fetch the pinned release and compare its pins")
     arguments = parser.parse_args(argv)
+    rtc_ports: tuple[int, int] | None = None
+    if arguments.command == "serve":
+        tcp_port, udp_port = arguments.rtc_tcp_port, arguments.rtc_udp_port
+        if (tcp_port is None) != (udp_port is None):
+            parser.error("--rtc-tcp-port and --rtc-udp-port go together")
+        if tcp_port is not None:
+            rtc_ports = (tcp_port, udp_port)
+            try:
+                _rtc_config_body(rtc_ports)
+            except (TypeError, ValueError) as error:
+                parser.error(str(error))
     if arguments.command == "verify-upstream":
         category = verify_upstream(fetch=_download)
         # Categories only: no URL, path, digest or response text.
@@ -193,7 +242,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif arguments.command == "path":
             print(verified_server())
         else:
-            return serve()
+            return serve() if rtc_ports is None else serve(rtc_ports=rtc_ports)
     except LiveKitUnavailable as error:
         print(f"local-livekit: {error}", file=sys.stderr)
         return 1

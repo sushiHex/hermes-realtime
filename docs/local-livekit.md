@@ -64,6 +64,18 @@ On Windows, `--bind 127.0.0.1` restricts the HTTP/WebSocket signaling listener, 
 UDP 7882 on every interface address. Keep Windows Firewall enabled and do not add inbound
 allow rules for this development process.
 
+A second server can run beside one that holds 7881/7882 by moving only its RTC media ports
+(both or neither; 1024-65535, distinct, not 7880-7882). Its signaling port is the usual
+`--port` flag, which `serve` does not set, so a second server is normally started through
+`server_command(executable, rtc_ports=(tcp, udp))` plus `--port`:
+
+```sh
+uv run python -m scripts.local_livekit serve --rtc-tcp-port 17891 --rtc-udp-port 17892
+```
+
+This passes `--config-body '{"rtc":{"tcp_port":...,"udp_port":...}}'` and nothing else: the
+listener addresses stay as above. Do not combine it with `rtc.port_range_*`.
+
 These listeners cannot usefully be held to loopback. A configuration can do it
 (`rtc.tcp_port: 0` and `rtc.ips.includes: [127.0.0.1/32]` with
 `rtc.enable_loopback_candidate: true` and `rtc.node_ip: 127.0.0.1` leave only 127.0.0.1

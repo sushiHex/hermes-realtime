@@ -709,6 +709,19 @@ def test_livekit_command_binds_planned_port(monkeypatch, tmp_path):
     ]
 
 
+def test_livekit_command_can_move_rtc_media_ports(tmp_path):
+    executable = tmp_path / "livekit-server"
+
+    assert preview_cutover._livekit_command(executable, 17880, rtc_ports=(17891, 17892)) == [
+        str(executable), "--dev", "--bind", "127.0.0.1",
+        "--config-body", '{"rtc":{"tcp_port":17891,"udp_port":17892}}',
+        "--port", "17880",
+    ]
+    assert preview_cutover._livekit_command(executable, 17880) == [
+        str(executable), "--dev", "--bind", "127.0.0.1", "--port", "17880"
+    ]
+
+
 def test_speech_asset_hash_drift_refuses_preflight(tmp_path):
     plan_path, _ = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)

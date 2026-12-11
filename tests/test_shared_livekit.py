@@ -316,6 +316,62 @@ class _Launched:
         return 0
 
 
+def test_a_second_server_can_move_its_rtc_media_ports_and_nothing_else() -> None:
+    command = local_livekit.server_command(Path("livekit-server.exe"), rtc_ports=(17891, 17892))
+
+    assert command == [
+        "livekit-server.exe",
+        "--dev",
+        "--bind",
+        "127.0.0.1",
+        "--config-body",
+        '{"rtc":{"tcp_port":17891,"udp_port":17892}}',
+    ]
+
+
+@pytest.mark.parametrize(
+    "rtc_ports",
+    [
+        (17891, 17891),
+        (1023, 17892),
+        (17891, 65536),
+        (True, 17892),
+        (17891.0, 17892),
+        [17891, 17892],
+        (17891,),
+        (17891, 17892, 17893),
+        (7881, 17892),
+        (17891, 7882),
+        (7880, 17892),
+    ],
+)
+def test_rtc_ports_refuse_anything_but_two_distinct_free_range_integers(rtc_ports) -> None:
+    with pytest.raises((TypeError, ValueError), match="RTC media port"):
+        local_livekit.server_command(Path("livekit-server.exe"), rtc_ports=rtc_ports)
+
+
+def test_serve_passes_chosen_rtc_ports_to_the_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    launched = []
+    monkeypatch.setattr(local_livekit, "verified_server", lambda _: Path("fixture"))
+
+    class Exited:
+        def __init__(self, command, **kwargs):
+            launched.append(command)
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(local_livekit.subprocess, "Popen", Exited)
+    assert local_livekit.main(["serve", "--rtc-tcp-port", "17891", "--rtc-udp-port", "17892"]) == 0
+    assert launched == [local_livekit.server_command(Path("fixture"), rtc_ports=(17891, 17892))]
+
+
+def test_serve_cli_needs_both_rtc_ports_or_neither(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(local_livekit, "verified_server", lambda _: Path("fixture"))
+    with pytest.raises(SystemExit):
+        local_livekit.main(["serve", "--rtc-tcp-port", "17891"])
+
+
 def test_serve_kills_and_reaps_child_if_termination_times_out(monkeypatch):
     calls = []
     class Stuck:

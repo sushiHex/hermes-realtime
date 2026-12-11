@@ -2227,10 +2227,16 @@ def _gateway_child(active_path: Path) -> int:
     return result if type(result) is int else 0
 
 
-def _livekit_command(executable: Path, port: int) -> list[str]:
+def _livekit_command(
+    executable: Path, port: int, *, rtc_ports: tuple[int, int] | None = None
+) -> list[str]:
     from scripts import local_livekit
 
-    return local_livekit.server_command(executable) + ["--port", str(port)]
+    if rtc_ports is None:
+        command = local_livekit.server_command(executable)
+    else:
+        command = local_livekit.server_command(executable, rtc_ports=rtc_ports)
+    return command + ["--port", str(port)]
 
 
 def _emit_host_failure(facts: dict[str, str], error: BaseException) -> None:
