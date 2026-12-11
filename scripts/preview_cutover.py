@@ -140,6 +140,34 @@ class PreviewPlanV1:
     readiness_policy: str = "kernel_listeners"
 
 
+_MEDIA_PORT_KEYS = ("livekit_rtc_tcp", "livekit_rtc_udp")
+
+
+def _livekit_media_ports(plan: PreviewPlanV1) -> tuple[int, int] | None:
+    if _MEDIA_PORT_KEYS[0] not in plan.ports:
+        return None
+    return (plan.ports[_MEDIA_PORT_KEYS[0]], plan.ports[_MEDIA_PORT_KEYS[1]])
+
+
+def _planned_livekit_command(plan: PreviewPlanV1, executable: Path) -> list[str]:
+    media = _livekit_media_ports(plan)
+    if media is None:
+        # A plan without media ports spawns exactly as it did before they existed.
+        return _livekit_command(executable, plan.ports["livekit"])
+    return _livekit_command(executable, plan.ports["livekit"], rtc_ports=media)
+
+
+def _checked_ports(plan: PreviewPlanV1) -> list[int]:
+    """Owned TCP listeners verified free before spawn and counted after stop.
+
+    The UDP media port has no listener row to observe, so only RTC TCP joins the check.
+    """
+
+    ports = [plan.ports[name] for name in ("api", "companion", "livekit", "host")]
+    media = _livekit_media_ports(plan)
+    return ports if media is None else ports + [media[0]]
+
+
 def load_plan(path: Path) -> PreviewPlanV1:
     value = _json(_read(path))
     require(
@@ -260,19 +288,31 @@ def load_plan(path: Path) -> PreviewPlanV1:
         "wheel_digest",
     )
     ports = value["ports"]
+    # LiveKit's RTC media ports are optional, both or neither: a plan without them keeps
+    # the defaults, so it can never run beside another local LiveKit server.
     require(
         type(ports) is dict
-        and set(ports)
+        and set(ports) - set(_MEDIA_PORT_KEYS)
         == {
             "api",
             "companion",
             "livekit",
             "host",
             "protected",
-        },
+        }
+        and len(set(ports).intersection(_MEDIA_PORT_KEYS)) in {0, 2},
         "ports_fields",
     )
     owned = [ports[name] for name in ("api", "companion", "livekit", "host")]
+    if _MEDIA_PORT_KEYS[0] in ports:
+        from scripts import local_livekit
+
+        media = (ports[_MEDIA_PORT_KEYS[0]], ports[_MEDIA_PORT_KEYS[1]])
+        try:
+            local_livekit._validate_ports(ports["livekit"], media)
+        except (TypeError, ValueError):
+            require(False, "livekit_media_ports")
+        owned += list(media)
     protected = ports["protected"]
     require(
         all(type(port) is int and 1024 <= port <= 65535 for port in owned)
@@ -1920,7 +1960,7 @@ def _require_previous_quiescent(
         "previous_process_alive",
     )
     all_ports = sorted(
-        set(previous_ports) | {plan.ports[name] for name in ("api", "companion", "livekit", "host")}
+        set(previous_ports) | set(_checked_ports(plan))
     )
     require(not any(_endpoint_snapshot(plan, all_ports).values()), "previous_listener_alive")
     _require_host_locks_free(
@@ -2628,7 +2668,9 @@ def serve(active_path: Path) -> int:
     ports = [plan.ports[name] for name in ("api", "companion", "livekit", "host")]
     from scripts.lookup_backend_task import request_json
 
-    require(not any(_endpoint_snapshot(plan, ports).values()), "selected_port_occupied")
+    require(
+        not any(_endpoint_snapshot(plan, _checked_ports(plan)).values()), "selected_port_occupied"
+    )
     try:
         protected_before = _endpoint_snapshot(plan, plan.ports["protected"])
     except BaseException:
@@ -2699,7 +2741,7 @@ def serve(active_path: Path) -> int:
         livekit_env = _base_environment() | {"LIVEKIT_KEYS": local_livekit.DEVELOPMENT_KEYS}
         livekit_process = processes.spawn(
             "livekit",
-            _livekit_command(livekit_path, plan.ports["livekit"]),
+            _planned_livekit_command(plan, livekit_path),
             env=livekit_env,
             cwd=livekit_path.parent,
             log=Path(os.devnull),
@@ -2887,10 +2929,10 @@ def serve(active_path: Path) -> int:
         survivor_count = sum(survivors.values())
         remaining: int | None
         try:
-            remaining = _endpoint_count(plan, _endpoint_snapshot(plan, ports))
+            remaining = _endpoint_count(plan, _endpoint_snapshot(plan, _checked_ports(plan)))
         except BaseException:
             cleanup_failed = True
-            remaining = None if _dev_readiness(plan) else max(1, len(ports))
+            remaining = None if _dev_readiness(plan) else max(1, len(_checked_ports(plan)))
         try:
             protected_after = _endpoint_snapshot(plan, plan.ports["protected"])
             protected_unchanged = (

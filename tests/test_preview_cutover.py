@@ -722,6 +722,65 @@ def test_livekit_command_can_move_rtc_media_ports(tmp_path):
     ]
 
 
+def test_plan_without_media_ports_spawns_identical_livekit_command(tmp_path):
+    path, _ = _plan(tmp_path)
+    plan = preview_cutover.load_plan(path)
+    executable = tmp_path / "livekit-server"
+
+    assert set(plan.ports) == {"api", "companion", "livekit", "host", "protected"}
+    assert preview_cutover._livekit_media_ports(plan) is None
+    assert preview_cutover._planned_livekit_command(plan, executable) == (
+        preview_cutover._livekit_command(executable, 7880)
+    )
+    assert preview_cutover._checked_ports(plan) == [59876, 59877, 7880, 28765]
+
+
+def test_plan_media_ports_reach_the_livekit_spawn_command(tmp_path):
+    path, _ = _plan(tmp_path)
+    value = json.loads(path.read_text())
+    value["ports"].update({"livekit": 17880, "livekit_rtc_tcp": 17891, "livekit_rtc_udp": 17892})
+    path.write_text(json.dumps(value))
+    plan = preview_cutover.load_plan(path)
+    executable = tmp_path / "livekit-server"
+
+    assert preview_cutover._livekit_media_ports(plan) == (17891, 17892)
+    assert preview_cutover._planned_livekit_command(plan, executable) == [
+        str(executable), "--dev", "--bind", "127.0.0.1",
+        "--config-body", '{"rtc":{"tcp_port":17891,"udp_port":17892}}',
+        "--port", "17880",
+    ]
+    # The media TCP listener is verified free before spawn and counted after stop.
+    assert preview_cutover._checked_ports(plan) == [59876, 59877, 17880, 28765, 17891]
+
+
+@pytest.mark.parametrize(
+    ("media", "category"),
+    [
+        ({"livekit_rtc_tcp": 17891}, "ports_fields"),
+        ({"livekit_rtc_udp": 17892}, "ports_fields"),
+        ({"livekit_rtc_tcp": "17891", "livekit_rtc_udp": 17892}, "livekit_media_ports"),
+        ({"livekit_rtc_tcp": True, "livekit_rtc_udp": 17892}, "livekit_media_ports"),
+        ({"livekit_rtc_tcp": 80, "livekit_rtc_udp": 17892}, "livekit_media_ports"),
+        ({"livekit_rtc_tcp": 7881, "livekit_rtc_udp": 7882}, "livekit_media_ports"),
+        ({"livekit_rtc_tcp": 17891, "livekit_rtc_udp": 17891}, "livekit_media_ports"),
+        ({"livekit": 7880, "livekit_rtc_tcp": 17891, "livekit_rtc_udp": 17892},
+         "livekit_media_ports"),
+        ({"livekit_rtc_tcp": 17880, "livekit_rtc_udp": 17892}, "livekit_media_ports"),
+        ({"livekit_rtc_tcp": 59876, "livekit_rtc_udp": 17892}, "ports_values"),
+        ({"livekit_rtc_tcp": 17891, "livekit_rtc_udp": 28765}, "ports_values"),
+        ({"livekit_rtc_tcp": 17891, "livekit_rtc_udp": 8765}, "ports_values"),
+    ],
+)
+def test_plan_media_ports_refuse_invalid_or_colliding_values(tmp_path, media, category):
+    path, _ = _plan(tmp_path)
+    value = json.loads(path.read_text())
+    value["ports"].update({"livekit": 17880} | media)
+    path.write_text(json.dumps(value))
+
+    with pytest.raises(ValueError, match=category):
+        preview_cutover.load_plan(path)
+
+
 def test_speech_asset_hash_drift_refuses_preflight(tmp_path):
     plan_path, _ = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)
