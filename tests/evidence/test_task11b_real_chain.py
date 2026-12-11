@@ -965,6 +965,59 @@ async def test_close_records_real_rollover_pending_at_deadline(tmp_path: Path) -
 
 
 @pytest.mark.asyncio
+async def test_close_names_a_writer_that_dies_completing_a_real_rollover(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_realtime.evidence.admission import ReservationError
+    from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+    from hermes_realtime.production_observation import RolloverCloseObservationV1
+
+    runtime = HostEvidenceRuntimeV1(
+        database=tmp_path / "capture-v1.sqlite3",
+        owner_generation=13,
+        retention_hours=24,
+    )
+    entered, release = threading.Event(), threading.Event()
+    transport = _BlockingRolloverTransport(runtime.create_sqlite_transport(), entered, release)
+    await _activate(runtime, _create_epoch(), transport=transport)
+    writer = runtime._writer
+    admission = runtime._admission
+    assert writer is not None and admission is not None
+    try:
+        _settle_maximum_proactive(runtime)
+        _settle_maximum_proactive(runtime)
+        assert await asyncio.to_thread(entered.wait, 2.0)
+
+        def refuse(_preparation, _item, _disposition):  # type: ignore[no-untyped-def]
+            raise ReservationError("rollover completion is stale")
+
+        # Completing the rollover is refused on the writer thread, which dies
+        # without ever signalling the rollover ticket.
+        monkeypatch.setattr(admission, "prepare_rollover_completion", refuse)
+        release.set()
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="evidence writer failed") as raised:
+            await runtime.close()
+        elapsed = time.monotonic() - started
+
+        failure = writer.failure
+        assert type(failure) is ReservationError
+        assert raised.value.__cause__ is failure
+        assert elapsed < 1.0
+        # The dead writer's ticket never signalled: close still records that.
+        assert [
+            record
+            for record in runtime.production_observations.records()
+            if type(record) is RolloverCloseObservationV1
+        ] == [RolloverCloseObservationV1(settled_by_deadline=False)]
+    finally:
+        release.set()
+        monkeypatch.undo()
+        await asyncio.to_thread(writer.close, 2.0)
+
+
+@pytest.mark.asyncio
 async def test_close_accepts_real_rollover_completed_before_deadline_during_loop_stall(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1012,9 +1065,9 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
     original_wait = runtime_module._wait_for_thread_signal
     close_wait_entered = asyncio.Event()
 
-    async def observe_close_wait(event, *, timeout_seconds):  # type: ignore[no-untyped-def]
+    async def observe_close_wait(event, *, timeout_seconds, writer=None):  # type: ignore[no-untyped-def]
         close_wait_entered.set()
-        return await original_wait(event, timeout_seconds=timeout_seconds)
+        return await original_wait(event, timeout_seconds=timeout_seconds, writer=writer)
 
     monkeypatch.setattr(runtime_module, "_wait_for_thread_signal", observe_close_wait)
     close_task = asyncio.create_task(runtime.close())
