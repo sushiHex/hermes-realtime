@@ -50,7 +50,7 @@ _CLOSE_DRIVER_STAGES = frozenset(
     if phase.startswith("close_")
 ) | _OVERFLOW_CLOSE_STAGES
 _OWNED_CLOSE_BOUNDARIES = frozenset({
-    "none_observed", "trace_incomplete", "unavailable",
+    "none_observed", "trace_incomplete", "unavailable", "rollover_settlement.timed_out",
 }) | frozenset(
     stage + "." + result
     for stage in (

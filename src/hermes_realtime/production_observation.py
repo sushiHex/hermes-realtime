@@ -24,6 +24,7 @@ class ObservationKindV1(StrEnum):
     TERMINAL_SETTLED = "terminal_settled"
     CLOSE_STAGE = "close_stage"
     ROLLOVER = "rollover"
+    ROLLOVER_CLOSE = "rollover_close"
 
 
 class RolloverStageV1(StrEnum):
@@ -125,6 +126,21 @@ class CloseStageObservationV1:
 
 
 @dataclass(frozen=True, slots=True)
+class RolloverCloseObservationV1:
+    """Whether the active rollover ticket signaled by the close deadline."""
+
+    settled_by_deadline: bool
+
+    def __post_init__(self) -> None:
+        if type(self.settled_by_deadline) is not bool:
+            raise TypeError("settled_by_deadline must be an exact built-in bool")
+
+    @property
+    def kind(self) -> ObservationKindV1:
+        return ObservationKindV1.ROLLOVER_CLOSE
+
+
+@dataclass(frozen=True, slots=True)
 class RolloverObservationV1:
     stage: RolloverStageV1
     result: RolloverResultV1
@@ -156,6 +172,7 @@ ProductionObservationV1: TypeAlias = (
     | TerminalSettledObservationV1
     | CloseStageObservationV1
     | RolloverObservationV1
+    | RolloverCloseObservationV1
 )
 
 
@@ -236,6 +253,9 @@ class _ProductionObservationRecorderV1:
         # current final state, but must never rewrite the failed attempt that
         # preceded it; Task 11 compares this exact ordering.
         self._append(CloseStageObservationV1(stage=stage, result=result))
+
+    def record_rollover_close(self, *, settled_by_deadline: bool) -> None:
+        self._append(RolloverCloseObservationV1(settled_by_deadline=settled_by_deadline))
 
     def record_rollover(self, *, stage: RolloverStageV1, result: RolloverResultV1) -> None:
         self._append(RolloverObservationV1(stage=stage, result=result))
@@ -340,5 +360,6 @@ __all__ = [
     "ProductionObservationStatusV1",
     "ProductionObservationV1",
     "ProductionObservationViewV1",
+    "RolloverCloseObservationV1",
     "TerminalSettledObservationV1",
 ]

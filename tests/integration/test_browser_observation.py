@@ -21,7 +21,9 @@ def _payload(line: str) -> dict[str, object]:
 def test_browser_observation_emits_one_bounded_content_free_line() -> None:
     line = _browser_observation(
         ("bootstrap_complete: 812.4 ms", "typed_input_ready: 1204.0 ms"),
-        console_errors=0,
+        console_errors=1,
+        module_http_status=200,
+        page_errors=1,
         typed_input_enabled=True,
     )
 
@@ -30,13 +32,17 @@ def test_browser_observation_emits_one_bounded_content_free_line() -> None:
         "console_errors",
         "markers",
         "markers_dropped",
+        "module_http_status",
+        "page_errors",
         "typed_input_enabled",
         "version",
     }
     assert payload["version"] == 1
     assert payload["markers"] == ["bootstrap_complete: 812.4 ms", "typed_input_ready: 1204.0 ms"]
     assert payload["markers_dropped"] == 0
-    assert payload["console_errors"] == 0
+    assert payload["console_errors"] == 1
+    assert payload["module_http_status"] == 200
+    assert payload["page_errors"] == 1
     assert payload["typed_input_enabled"] is True
 
 
@@ -130,5 +136,6 @@ def test_browser_observation_reports_an_unreadable_page() -> None:
     assert '"markers":null' in line
     payload = _payload(line)
     assert payload["markers"] is None
+    assert payload["module_http_status"] is None
     assert payload["typed_input_enabled"] is None
     assert payload["markers_dropped"] == 0
