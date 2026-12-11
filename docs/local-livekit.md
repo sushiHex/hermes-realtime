@@ -64,17 +64,17 @@ On Windows, `--bind 127.0.0.1` restricts the HTTP/WebSocket signaling listener, 
 UDP 7882 on every interface address. Keep Windows Firewall enabled and do not add inbound
 allow rules for this development process.
 
-A second server can run beside one that holds 7881/7882 by moving only its RTC media ports
-(both or neither; 1024-65535, distinct, not 7880-7882). Its signaling port is the usual
-`--port` flag, which `serve` does not set, so a second server is normally started through
-`server_command(executable, rtc_ports=(tcp, udp))` plus `--port`:
+A second server can run beside one that holds 7880/7881/7882 by moving its signaling port
+and its RTC media ports (RTC ports both or neither; each 1024-65535, all distinct, none of
+7880-7882). The same options are `server_command(executable, port=..., rtc_ports=(tcp, udp))`:
 
 ```sh
-uv run python -m scripts.local_livekit serve --rtc-tcp-port 17891 --rtc-udp-port 17892
+uv run python -m scripts.local_livekit serve --port 17890 --rtc-tcp-port 17891 --rtc-udp-port 17892
 ```
 
-This passes `--config-body '{"rtc":{"tcp_port":...,"udp_port":...}}'` and nothing else: the
-listener addresses stay as above. Do not combine it with `rtc.port_range_*`.
+The RTC ports pass `--config-body '{"rtc":{"tcp_port":...,"udp_port":...}}'` and nothing
+else: the listener addresses stay as above. Do not combine it with `rtc.port_range_*`. A
+refused port prints one `[local-livekit-port-refusal]` line carrying only its category.
 
 These listeners cannot usefully be held to loopback. A configuration can do it
 (`rtc.tcp_port: 0` and `rtc.ips.includes: [127.0.0.1/32]` with

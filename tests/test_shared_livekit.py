@@ -346,7 +346,7 @@ def test_a_second_server_can_move_its_rtc_media_ports_and_nothing_else() -> None
     ],
 )
 def test_rtc_ports_refuse_anything_but_two_distinct_free_range_integers(rtc_ports) -> None:
-    with pytest.raises((TypeError, ValueError), match="RTC media port"):
+    with pytest.raises((TypeError, ValueError), match="LiveKit port"):
         local_livekit.server_command(Path("livekit-server.exe"), rtc_ports=rtc_ports)
 
 
@@ -370,6 +370,93 @@ def test_serve_cli_needs_both_rtc_ports_or_neither(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(local_livekit, "verified_server", lambda _: Path("fixture"))
     with pytest.raises(SystemExit):
         local_livekit.main(["serve", "--rtc-tcp-port", "17891"])
+
+
+def test_a_second_server_can_move_its_signaling_port_too() -> None:
+    command = local_livekit.server_command(
+        Path("livekit-server.exe"), port=17890, rtc_ports=(17891, 17892)
+    )
+
+    assert command == [
+        "livekit-server.exe", "--dev", "--bind", "127.0.0.1",
+        "--config-body", '{"rtc":{"tcp_port":17891,"udp_port":17892}}',
+        "--port", "17890",
+    ]
+    assert local_livekit.server_command(Path("livekit-server.exe"), port=17890) == [
+        "livekit-server.exe", "--dev", "--bind", "127.0.0.1", "--port", "17890",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("port", "rtc_ports"),
+    [(7880, None), (1023, None), (65536, None), (True, None), ("17890", None),
+     (17891, (17891, 17892)), (17892, (17891, 17892))],
+)
+def test_the_signaling_port_refuses_defaults_bounds_and_rtc_collisions(port, rtc_ports) -> None:
+    with pytest.raises((TypeError, ValueError), match="LiveKit port"):
+        local_livekit.server_command(Path("livekit-server.exe"), port=port, rtc_ports=rtc_ports)
+
+
+def test_serve_cli_passes_a_signaling_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    launched = []
+    monkeypatch.setattr(local_livekit, "verified_server", lambda _: Path("fixture"))
+
+    class Exited:
+        def __init__(self, command, **kwargs):
+            launched.append(command)
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(local_livekit.subprocess, "Popen", Exited)
+    argv = ["serve", "--port", "17890", "--rtc-tcp-port", "17891", "--rtc-udp-port", "17892"]
+    assert local_livekit.main(argv) == 0
+    assert local_livekit.main(["serve"]) == 0
+    assert launched == [
+        local_livekit.server_command(Path("fixture"), port=17890, rtc_ports=(17891, 17892)),
+        ["fixture", "--dev", "--bind", "127.0.0.1"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "category"),
+    [
+        ({"rtc_ports": (17891, 17891)}, "duplicate"),
+        ({"rtc_ports": (7881, 17892)}, "default_port"),
+        ({"rtc_ports": (17891, 1023)}, "range"),
+        ({"rtc_ports": [17891, 17892]}, "type"),
+        ({"port": 17891, "rtc_ports": (17891, 17892)}, "duplicate"),
+    ],
+)
+def test_a_refused_port_leaves_one_category_only_marker(
+    kwargs, category, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        local_livekit.server_command(Path("C:/private/livekit-server.exe"), **kwargs)
+
+    out = capsys.readouterr().out
+    assert out == (
+        '[local-livekit-port-refusal] {"version":1,"category":"' + category + '"}\n'
+    )
+
+
+def test_a_refused_cli_port_leaves_exactly_one_marker(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(local_livekit, "verified_server", lambda _: Path("fixture"))
+    for argv in (
+        ["serve", "--rtc-tcp-port", "17891", "--rtc-udp-port", "17891"],
+        ["serve", "--rtc-tcp-port", "17891"],
+    ):
+        with pytest.raises(SystemExit):
+            local_livekit.main(argv)
+        assert capsys.readouterr().out.count("[local-livekit-port-refusal]") == 1
+
+
+def test_an_accepted_port_leaves_no_marker(capsys: pytest.CaptureFixture[str]) -> None:
+    local_livekit.server_command(Path("x"), port=17890, rtc_ports=(17891, 17892))
+    local_livekit.server_command(Path("x"))
+    assert capsys.readouterr().out == ""
 
 
 def test_serve_kills_and_reaps_child_if_termination_times_out(monkeypatch):

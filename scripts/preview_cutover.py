@@ -2233,10 +2233,8 @@ def _livekit_command(
     from scripts import local_livekit
 
     if rtc_ports is None:
-        command = local_livekit.server_command(executable)
-    else:
-        command = local_livekit.server_command(executable, rtc_ports=rtc_ports)
-    return command + ["--port", str(port)]
+        return local_livekit.server_command(executable) + ["--port", str(port)]
+    return local_livekit.server_command(executable, port=port, rtc_ports=rtc_ports)
 
 
 def _emit_host_failure(facts: dict[str, str], error: BaseException) -> None:
