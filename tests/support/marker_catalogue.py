@@ -400,6 +400,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
         "src/hermes_realtime/client/http.py": 1,
         "src/hermes_realtime/client/session.py": 1,
     },
+    "local-livekit-port-refusal": {
+        "scripts/local_livekit.py": 1,
+    },
     "pinned-input": {
         "scripts/local_livekit.py": 1,
     },
