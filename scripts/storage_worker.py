@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any
 
 from scripts.equivalence_process import _read_frame, _require, _require_ack, _write_frame
+from scripts.storage_queue_diagnostics import ObservedAppendConnection, QueueProgress
 
 
-def _make_spool(case_root: Path, *, clock: Any = None) -> Any:
+def _make_spool(case_root: Path, *, clock: Any = None, connection_factory: Any = None) -> Any:
     from hermes_realtime.evidence.sqlite_spool import SQLiteEvidenceSpool
     from hermes_realtime.evidence.storage_security import WindowsStorageProbeV1
     from tests.evidence import spool_crash_worker as driver
@@ -26,7 +27,7 @@ def _make_spool(case_root: Path, *, clock: Any = None) -> Any:
         clock=clock or driver._Clock(),
         uuid_factory=driver._Uuids(),
         probe=WindowsStorageProbeV1(),
-        connection_factory=driver._CrashConnection,
+        connection_factory=connection_factory or driver._CrashConnection,
     )
 
 
@@ -110,12 +111,39 @@ def main() -> None:
 
         if config["action"] == "crash":
             _crash_stage(b"C")
-            driver._make_spool = _make_spool
+            # One-way, best-effort step timing at the driver's own seams (#640). The
+            # hooks only observe: every original call runs unchanged, in order.
+            progress = QueueProgress(getattr(sys, "_storage_phase_fd", None))
+
+            class ObservedCrashConnection(
+                ObservedAppendConnection, driver._CrashConnection  # type: ignore[misc]
+            ):
+                def __init__(self, *args: Any, **kwargs: Any) -> None:
+                    super().__init__(*args, **kwargs)
+                    self.append_stage = progress.emit_transaction
+
+            def make_spool(case_root: Path, *, clock: Any = None) -> Any:
+                progress.emit("spool_open")
+                spool = _make_spool(
+                    case_root, clock=clock, connection_factory=ObservedCrashConnection
+                )
+                progress.emit("spool_ready")
+                return spool
+
+            arm = driver._arm
+
+            def observed_arm(failpoint: str, operation: str, exit_mode: int) -> None:
+                arm(failpoint, operation, exit_mode)
+                progress.emit("armed")
+
+            driver._make_spool = make_spool
+            driver._arm = observed_arm
 
             def crashpoint(failpoint: str, exit_mode: int) -> None:
                 _require(
                     (failpoint, exit_mode) == (point, mode), "storage reached another checkpoint"
                 )
+                progress.emit("checkpoint")
                 _crash_stage(b"X")
                 _write_frame(
                     response,

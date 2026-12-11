@@ -4,6 +4,8 @@ Times describe the last completed observation, not time inside a blocked call.
 The next phase's first timestamp also bounds the preceding close/inspection.
 A write_entered sample records completed writes before entering the next append.
 It shares the writes phase timer with the post-append sample.
+The packaged crash driver reuses these records: its steps are the last four phases,
+and admitted/written count SQLite transactions entered/left (emit_transaction).
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from typing import Any
 PHASES = (
     "admission", "writes", "initial_close", "inspection", "scan",
     "prepared_report", "prepared_sent", "purge", "final_report", "final_sent",
-    "write_entered",
+    "write_entered", "spool_open", "spool_ready", "armed", "checkpoint",
 )
 RECORD = struct.Struct("<BBHHII")
 MAX_RECORDS = 208
@@ -56,6 +58,12 @@ class ObservedAppendConnection(sqlite3.Connection):
         super().commit()
         self._observe_append("commit_returned")
 
+    def rollback(self) -> None:
+        if self.append_stage is None:
+            return super().rollback()
+        super().rollback()
+        self._observe_append("rollback_returned")
+
 
 class QueueProgress:
     def __init__(self, fd: int | None) -> None:
@@ -67,6 +75,7 @@ class QueueProgress:
         self.written = 0
         self.attempts = 0
         self.append_attempts = 0
+        self.transaction_open = False
 
     def emit(self, phase: str) -> None:
         # All work remains outside this best-effort diagnostic boundary. The
@@ -103,6 +112,27 @@ class QueueProgress:
             elapsed = int(min(60_000, max(0, (time.monotonic() - self.started) * 1000)))
             if self.fd is not None:
                 os.write(self.fd, APPEND_RECORD.pack(ord("A"), index, elapsed))
+        except Exception:
+            pass
+
+    def emit_transaction(self, phase: str) -> None:
+        """Number each transaction by its entry: a BEGIN, or a commit with none open.
+
+        Commit or rollback leaves it; a transaction still open at the next entry
+        is counted as left, so ordinals stay strictly increasing.
+        """
+        try:
+            if phase == "begin_entered" or (
+                phase == "commit_entered" and not self.transaction_open
+            ):
+                if self.transaction_open:
+                    self.written += 1
+                self.admitted += 1
+                self.transaction_open = True
+            self.emit_append(phase)
+            if phase in {"commit_returned", "rollback_returned"} and self.transaction_open:
+                self.written += 1
+                self.transaction_open = False
         except Exception:
             pass
 

@@ -9,6 +9,8 @@ from scripts import storage_process
 from scripts import storage_queue_diagnostics as diagnostics
 from scripts import synthetic_fault_worker as worker
 
+COUPLED = {"action": "synthetic", "case": "queue_capacity_coupled"}
+
 
 def capture(monkeypatch):
     writes = []
@@ -159,10 +161,10 @@ def test_refusal_retains_queue_diagnostic_without_masking_error(monkeypatch, cap
     line = capsys.readouterr().out.strip()
     assert "secret" not in line and "123" not in line
     assert json.loads(line.splitlines()[1].removeprefix("[storage-queue]")) == {
-        "version": 1, **decoded[2]["latest"],
+        "version": 1, **COUPLED, **decoded[2]["latest"],
     }
     assert json.loads(line.splitlines()[2].removeprefix("[storage-append]")) == {
-        "version": 1, **decoded[2]["append"][0],
+        "version": 1, **COUPLED, **decoded[2]["append"][0],
     }
 
 
@@ -229,8 +231,8 @@ def test_coupled_case_prints_counters_once_whether_it_passes_or_fails(
               for line in lines if line.startswith("[storage-append]")]
     workers = [line for line in lines if line.startswith("[storage-worker]")]
     assert reads == [123]
-    assert queue == [{"version": 1, **row} for row in decoded[2]["observed"]]
-    assert append == [{"version": 1, **row} for row in decoded[2]["append"]]
+    assert queue == [{"version": 1, **COUPLED, **row} for row in decoded[2]["observed"]]
+    assert append == [{"version": 1, **COUPLED, **row} for row in decoded[2]["append"]]
     assert {row["boundary"]: row["complete_count"] for row in append}["commit_returned"] == 2
     assert len(workers) == (1 if failure else 0)
     assert len(lines) == len(workers) + len(queue) + len(append)
@@ -324,6 +326,84 @@ def test_append_summary_excludes_incomplete_commit(monkeypatch):
     assert summary["commit_returned"]["total_ms"] == 21
     assert summary["commit_returned"]["max_ms"] == 11
     assert summary["begin_entered"]["complete_count"] == 3
+
+
+def test_transactions_are_numbered_across_rollback_and_commit_without_begin(monkeypatch):
+    progress, writes, clock = capture(monkeypatch)
+    for phases in (
+        diagnostics.APPEND_PHASES,  # 1: committed
+        ("begin_entered", "transaction_started", "rollback_returned"),  # 2: rolled back
+        ("commit_entered", "commit_returned"),  # 3: script-opened, then committed
+        ("begin_entered",),  # 4: abandoned without commit or rollback
+        ("begin_entered",),  # 5: blocked at the checkpoint
+    ):
+        for phase in phases:
+            clock[0] += .001
+            progress.emit_transaction(phase)
+    progress.emit("checkpoint")
+    snapshot = diagnostics.decode_progress(b"".join(writes), {})[2]
+    assert {row["boundary"]: row["ordinal"] for row in snapshot["append"]} == {
+        "begin_entered": 5, "transaction_started": 2,
+        "commit_entered": 3, "commit_returned": 3,
+    }
+    assert snapshot["latest"]["phase"] == "checkpoint"
+    assert (snapshot["latest"]["admitted"], snapshot["latest"]["written"]) == (5, 4)
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_crash_case_prints_named_steps_with_bounded_case_on_pass_or_fail(
+    monkeypatch, capsys, failure,
+):
+    import json
+
+    progress, writes, clock = capture(monkeypatch)
+    for phase in ("spool_open", "spool_ready", "armed"):
+        clock[0] += .25
+        progress.emit(phase)
+    progress.emit_transaction("begin_entered")
+    decoded = diagnostics.decode_progress(b"".join(writes), storage_process._WORKER_STAGES)
+    monkeypatch.setattr(storage_process, "_read_worker_progress", lambda fd: decoded)
+    error = TimeoutError("private")
+    case = {
+        "action": "crash", "case": "before_rollback_db_latch",
+        "crash_mode": 198, "crash_clock": "regressed",
+    }
+    try:
+        with storage_process._storage_refusal_evidence(
+            123, "crash", "before_rollback_db_latch", mode=198, clock="regressed",
+        ):
+            if failure:
+                raise error
+    except TimeoutError as caught:
+        assert failure and caught is error
+    lines = capsys.readouterr().out.splitlines()
+    rows = [json.loads(line.split("]", 1)[1]) for line in lines]
+    assert [line.split("]", 1)[0] + "]" for line in lines] == (
+        ["[storage-worker]"] * failure + ["[storage-queue]"] * 3 + ["[storage-append]"]
+    )
+    assert [row["phase"] for row in rows[failure:failure + 3]] == [
+        "spool_open", "spool_ready", "armed",
+    ]
+    assert rows[failure + 2]["elapsed_ms"] == 750
+    assert rows[-1] == {
+        "version": 1, **case, "boundary": "begin_entered", "ordinal": 1,
+        "elapsed_ms": 750, "complete_count": 0, "total_ms": 0, "max_ms": 0,
+    }
+    assert all(row.items() >= case.items() for row in rows)
+
+
+def test_append_connection_observes_rollback_only_when_selected():
+    import sqlite3
+
+    with sqlite3.connect(":memory:", factory=diagnostics.ObservedAppendConnection) as conn:
+        stages = []
+        conn.execute("BEGIN IMMEDIATE")
+        conn.rollback()
+        conn.append_stage = stages.append
+        conn.execute("BEGIN IMMEDIATE")
+        conn.rollback()
+        assert stages == ["begin_entered", "transaction_started", "rollback_returned"]
+        assert not conn.in_transaction
 
 
 def test_append_connection_observes_success_and_nonfatal_sink_failure():
