@@ -150,16 +150,80 @@ def verify_upstream(*, fetch: Callable[[str], bytes] = _download) -> str:
     return "verified"
 
 
-def server_command(executable: Path) -> list[str]:
-    """The command every local launcher starts: development mode, signaling on loopback."""
-
-    return [str(executable), "--dev", "--bind", "127.0.0.1"]
+_DEFAULT_PORTS = frozenset({7880, 7881, 7882})
 
 
-def serve(environ: Mapping[str, str] | None = None) -> int:
+def _validate_ports(port: object, rtc_ports: object) -> None:
+    """Refuse a bad signaling or RTC port, leaving one category-only marker on refusal."""
+
+    category: str | None = None
+    try:
+        if rtc_ports is not None and (type(rtc_ports) is not tuple or len(rtc_ports) != 2):
+            category = "type"
+            raise TypeError("LiveKit port: RTC media ports must be a (tcp, udp) tuple")
+        chosen = [] if port is None else [port]
+        chosen += [] if rtc_ports is None else list(rtc_ports)
+        for value in chosen:
+            if type(value) is not int:
+                category = "type"
+                raise TypeError("LiveKit port must be an int")
+            if not 1024 <= value <= 65535:
+                category = "range"
+                raise ValueError("LiveKit port must be 1024-65535")
+            if value in _DEFAULT_PORTS:
+                category = "default_port"
+                raise ValueError("LiveKit port must not be a default port")
+        if len(set(chosen)) != len(chosen):
+            category = "duplicate"
+            raise ValueError("LiveKit ports must differ")
+    finally:
+        if category is not None:
+            marker = {"version": 1, "category": category}
+            print(
+                "[local-livekit-port-refusal] " + json.dumps(marker, separators=(",", ":")),
+                flush=True,
+            )
+
+
+def server_command(
+    executable: Path,
+    *,
+    port: int | None = None,
+    rtc_ports: tuple[int, int] | None = None,
+) -> list[str]:
+    """The command every local launcher starts: development mode, signaling on loopback.
+
+    ``port`` moves the signaling port and ``rtc_ports`` only the RTC TCP and UDP media ports
+    (addresses and candidates stay as development mode sets them, because restricting them
+    breaks media joins on Windows; see the module notes), so a second server can run beside
+    one that holds the defaults.
+    """
+
+    command = [str(executable), "--dev", "--bind", "127.0.0.1"]
+    if port is None and rtc_ports is None:
+        return command
+    _validate_ports(port, rtc_ports)
+    if rtc_ports is not None:
+        rtc = {"tcp_port": rtc_ports[0], "udp_port": rtc_ports[1]}
+        command += ["--config-body", json.dumps({"rtc": rtc}, separators=(",", ":"))]
+    if port is not None:
+        command += ["--port", str(port)]
+    return command
+
+
+def serve(
+    environ: Mapping[str, str] | None = None,
+    *,
+    port: int | None = None,
+    rtc_ports: tuple[int, int] | None = None,
+) -> int:
     """Run the verified server in the foreground until it exits or Ctrl-C."""
 
-    command = server_command(verified_server(environ))
+    executable = verified_server(environ)
+    if port is None and rtc_ports is None:
+        command = server_command(executable)
+    else:
+        command = server_command(executable, port=port, rtc_ports=rtc_ports)
     environment = dict(os.environ) | {"LIVEKIT_KEYS": DEVELOPMENT_KEYS}
     process = subprocess.Popen(command, stdin=subprocess.DEVNULL, env=environment)
     try:
@@ -178,9 +242,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("install", help="download, verify and place the shared server")
     commands.add_parser("path", help="print the verified shared server")
-    commands.add_parser("serve", help="run the shared server until Ctrl-C")
+    serve_parser = commands.add_parser("serve", help="run the shared server until Ctrl-C")
+    serve_parser.add_argument("--port", type=int, help="signaling port (default 7880)")
+    serve_parser.add_argument("--rtc-tcp-port", type=int, help="RTC TCP media port")
+    serve_parser.add_argument("--rtc-udp-port", type=int, help="RTC UDP media port")
     commands.add_parser("verify-upstream", help="fetch the pinned release and compare its pins")
     arguments = parser.parse_args(argv)
+    port: int | None = None
+    rtc_ports: tuple[int, int] | None = None
+    if arguments.command == "serve":
+        port = arguments.port
+        tcp_port, udp_port = arguments.rtc_tcp_port, arguments.rtc_udp_port
+        if tcp_port is not None or udp_port is not None:
+            rtc_ports = (tcp_port, udp_port)
+        if port is not None or rtc_ports is not None:
+            try:
+                # A lone RTC port arrives as (port, None) and is refused as a type.
+                _validate_ports(port, rtc_ports)
+            except (TypeError, ValueError) as error:
+                parser.error(str(error))
     if arguments.command == "verify-upstream":
         category = verify_upstream(fetch=_download)
         # Categories only: no URL, path, digest or response text.
@@ -193,7 +273,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif arguments.command == "path":
             print(verified_server())
         else:
-            return serve()
+            if port is None and rtc_ports is None:
+                return serve()
+            return serve(port=port, rtc_ports=rtc_ports)
     except LiveKitUnavailable as error:
         print(f"local-livekit: {error}", file=sys.stderr)
         return 1

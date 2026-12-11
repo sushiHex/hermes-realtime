@@ -2,6 +2,6 @@
 
 @AGENTS.md
 
-`AGENTS.md` is the canonical project policy for this session and delegated agents.
-Read its linked handoff and tracking guide, then the owning issue or PR before work.
-Do not duplicate or override the delivery and validation rules in this file.
+Verify the Git remote and revision before editing or delegating. Include both in the handoff.
+Follow `AGENTS.md` for project policy and its linked guides for handoff and tracking.
+Read the owning issue or PR for the current decision and its evidence.
