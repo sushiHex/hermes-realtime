@@ -70,6 +70,47 @@ _LAUNCHER_REMAINING = frozenset({"none", "unavailable"}) | frozenset(
     for count in range(1, len(_LAUNCHER_COMPONENTS) + 1)
     for parts in combinations(_LAUNCHER_COMPONENTS, count)
 )
+# Rollover settlement snapshot (#634): fixed tokens and bounded integers only.
+_ROLLOVER_CLASSES = frozenset({
+    "cleared", "late_signal", "not_queued", "writer_behind", "writer_in_item",
+    "completion_raised", "writer_died", "writer_stopped",
+})
+_ROLLOVER_RESULTS = frozenset({
+    "none", "committed", "idempotent", "conflict_tainted", "rejected_state", "faulted", "other",
+})
+_ROLLOVER_WRITER_DEATHS = frozenset({
+    "none", "RuntimeError", "ReservationError", "AssertionError", "ValueError", "TypeError",
+    "KeyError", "OSError", "TimeoutError", "other",
+})
+_ROLLOVER_MAX_AHEAD = 64
+_ROLLOVER_FIELDS: tuple[tuple[str, frozenset[str]], ...] = (
+    ("class", _ROLLOVER_CLASSES),
+    ("queued", frozenset({"0", "1", "na"})),
+    ("fired", frozenset({"0", "1", "na"})),
+    ("result", _ROLLOVER_RESULTS | {"na"}),
+    ("active", frozenset({"0", "1"})),
+    ("writer", frozenset({"alive", "dead", "absent"})),
+    ("ahead", frozenset({"na", "out", *(str(n) for n in range(_ROLLOVER_MAX_AHEAD + 1))})),
+    ("death", _ROLLOVER_WRITER_DEATHS),
+)
+
+
+def _valid_rollover_state(value: Any) -> bool:
+    """Accept only ``unavailable`` or every declared field, in order, from its closed set."""
+    if type(value) is not str:
+        return False
+    if value == "unavailable":
+        return True
+    parts = value.split(",")
+    if len(parts) != len(_ROLLOVER_FIELDS):
+        return False
+    for part, (name, allowed) in zip(parts, _ROLLOVER_FIELDS, strict=True):
+        key, separator, token = part.partition("=")
+        if key != name or separator != "=" or token not in allowed:
+            return False
+    return True
+
+
 _EXCEPTION_CLASSES: dict[type[BaseException], str] = {
     AssertionError: "AssertionError", TimeoutError: "TimeoutError", RuntimeError: "RuntimeError",
     ValueError: "ValueError", OSError: "OSError",
@@ -92,7 +133,8 @@ def _require(condition: bool, message: str) -> None:
 
 def _owned_close_diagnostic(
     arm: str, phase: str, error: BaseException, *, close_boundary: str | None = None,
-    launcher_remaining: str | None = None,
+    launcher_remaining: str | None = None, rollover_first: str | None = None,
+    rollover_retry: str | None = None,
 ) -> dict[str, str] | None:
     """Only declared stage and exception categories; never inspect exception content."""
     if type(arm) is not str or type(phase) is not str:
@@ -107,6 +149,11 @@ def _owned_close_diagnostic(
         if (close_boundary == "launcher.failed" and type(launcher_remaining) is str
                 and launcher_remaining in _LAUNCHER_REMAINING):
             value["launcherRemaining"] = launcher_remaining
+        if (close_boundary == "rollover_settlement.timed_out"
+                and type(rollover_first) is str and _valid_rollover_state(rollover_first)):
+            value["rolloverFirst"] = rollover_first
+            if type(rollover_retry) is str and _valid_rollover_state(rollover_retry):
+                value["rolloverRetry"] = rollover_retry
     return value
 
 
@@ -114,7 +161,10 @@ def _valid_owned_close_diagnostic(value: Any) -> bool:
     return (type(value) is dict
             and set(value) in ({"stage", "exceptionClass"},
                                {"stage", "exceptionClass", "closeBoundary"},
-                               {"stage", "exceptionClass", "closeBoundary", "launcherRemaining"})
+                               {"stage", "exceptionClass", "closeBoundary", "launcherRemaining"},
+                               {"stage", "exceptionClass", "closeBoundary", "rolloverFirst"},
+                               {"stage", "exceptionClass", "closeBoundary", "rolloverFirst",
+                                "rolloverRetry"})
             and type(value["stage"]) is str and value["stage"] in _CLOSE_STAGES
             and type(value["exceptionClass"]) is str
             and value["exceptionClass"] in _EXCEPTION_CLASS_NAMES
@@ -127,7 +177,12 @@ def _valid_owned_close_diagnostic(value: Any) -> bool:
                 value["closeBoundary"] == "launcher.failed"
                 and type(value["launcherRemaining"]) is str
                 and value["launcherRemaining"] in _LAUNCHER_REMAINING
-            )))
+            ))
+            and ("rolloverFirst" not in value or (
+                value["closeBoundary"] == "rollover_settlement.timed_out"
+                and _valid_rollover_state(value["rolloverFirst"])
+            ))
+            and ("rolloverRetry" not in value or _valid_rollover_state(value["rolloverRetry"])))
 
 
 def _bind_owned_close_diagnostic(error: BaseException, value: dict[str, str] | None) -> None:
@@ -139,6 +194,7 @@ def _bind_owned_close_diagnostic(error: BaseException, value: dict[str, str] | N
         object.__setattr__(error, "_owned_close_failure", (
             _DIAGNOSTIC_BINDING, value["stage"], value["exceptionClass"],
             value.get("closeBoundary"), value.get("launcherRemaining"),
+            value.get("rolloverFirst"), value.get("rolloverRetry"),
         ))
     except BaseException:
         pass
@@ -149,13 +205,15 @@ def _bound_owned_close_diagnostic(error: BaseException) -> dict[str, str] | None
         value = object.__getattribute__(error, "_owned_close_failure")
     except BaseException:
         return None
-    if type(value) is not tuple or len(value) != 5 or value[0] is not _DIAGNOSTIC_BINDING:
+    if type(value) is not tuple or len(value) != 7 or value[0] is not _DIAGNOSTIC_BINDING:
         return None
     diagnostic = {"stage": value[1], "exceptionClass": value[2]}
-    if value[3] is not None:
-        diagnostic["closeBoundary"] = value[3]
-    if value[4] is not None:
-        diagnostic["launcherRemaining"] = value[4]
+    for key, item in zip(
+        ("closeBoundary", "launcherRemaining", "rolloverFirst", "rolloverRetry"), value[3:],
+        strict=True,
+    ):
+        if item is not None:
+            diagnostic[key] = item
     return diagnostic if _valid_owned_close_diagnostic(diagnostic) else None
 
 
@@ -180,6 +238,10 @@ def _archived_failure_message(stage: str, failure: Any) -> str:
             suffix += f" [close boundary: {diagnostic['closeBoundary']}]"
         if "launcherRemaining" in diagnostic:
             suffix += f" [launcher remaining: {diagnostic['launcherRemaining']}]"
+        if "rolloverFirst" in diagnostic:
+            suffix += f" [rollover first: {diagnostic['rolloverFirst']}]"
+        if "rolloverRetry" in diagnostic:
+            suffix += f" [rollover retry: {diagnostic['rolloverRetry']}]"
     return (f"archived worker failed during {stage}: {failure['failure']} "
             f"at source line {failure['sourceLine']}" + suffix)
 
