@@ -150,9 +150,11 @@ def _livekit_media_ports(plan: PreviewPlanV1) -> tuple[int, int] | None:
 
 
 def _planned_livekit_command(plan: PreviewPlanV1, executable: Path) -> list[str]:
-    return _livekit_command(
-        executable, plan.ports["livekit"], rtc_ports=_livekit_media_ports(plan)
-    )
+    media = _livekit_media_ports(plan)
+    if media is None:
+        # A plan without media ports spawns exactly as it did before they existed.
+        return _livekit_command(executable, plan.ports["livekit"])
+    return _livekit_command(executable, plan.ports["livekit"], rtc_ports=media)
 
 
 def _checked_ports(plan: PreviewPlanV1) -> list[int]:
