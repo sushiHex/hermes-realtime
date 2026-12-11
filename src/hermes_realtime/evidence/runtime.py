@@ -2132,11 +2132,18 @@ class HostEvidenceRuntimeV1:
         with self._rollover_lock:
             active_rollover = self._active_rollover
         if active_rollover is not None:
-            settled = await _wait_for_thread_signal(
-                active_rollover[0].ticket.event,
-                timeout_seconds=self._close_timeout_seconds,
-                writer=self._writer,
-            )
+            try:
+                settled = await _wait_for_thread_signal(
+                    active_rollover[0].ticket.event,
+                    timeout_seconds=self._close_timeout_seconds,
+                    writer=self._writer,
+                )
+            except RuntimeError:
+                # A dead writer can never signal the ticket: it did not settle.
+                self._production_observation_recorder.record_rollover_close(
+                    settled_by_deadline=False,
+                )
+                raise
             self._production_observation_recorder.record_rollover_close(
                 settled_by_deadline=settled,
             )

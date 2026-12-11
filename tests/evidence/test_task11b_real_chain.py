@@ -971,6 +971,7 @@ async def test_close_names_a_writer_that_dies_completing_a_real_rollover(
 ) -> None:
     from hermes_realtime.evidence.admission import ReservationError
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+    from hermes_realtime.production_observation import RolloverCloseObservationV1
 
     runtime = HostEvidenceRuntimeV1(
         database=tmp_path / "capture-v1.sqlite3",
@@ -1004,6 +1005,12 @@ async def test_close_names_a_writer_that_dies_completing_a_real_rollover(
         assert type(failure) is ReservationError
         assert raised.value.__cause__ is failure
         assert elapsed < 1.0
+        # The dead writer's ticket never signalled: close still records that.
+        assert [
+            record
+            for record in runtime.production_observations.records()
+            if type(record) is RolloverCloseObservationV1
+        ] == [RolloverCloseObservationV1(settled_by_deadline=False)]
     finally:
         release.set()
         monkeypatch.undo()
