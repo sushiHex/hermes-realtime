@@ -1012,6 +1012,44 @@ def test_storage_observer_rejects_unsafe_files_when_candidate_probe_lies(
         observe_storage(root)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="runs the packaged Windows crash worker")
+def test_passing_crash_arm_prints_bounded_driver_steps_and_transactions(tmp_path, capsys) -> None:
+    import json
+    import shutil
+    from pathlib import Path
+
+    from scripts.storage_process import _run_storage_worker, _StorageArchive
+
+    source = Path(__file__).resolve().parents[1]
+    package = tmp_path / "package"
+    shutil.copytree(source / "src/hermes_realtime", package / "hermes_realtime")
+    archive = _StorageArchive(tmp_path, source, package, None, "0" * 64)
+    point = "before_rollback_db_latch"
+    _run_storage_worker(archive, point=point, mode=198, action="crash", clock="regressed")
+    output = capsys.readouterr().out
+    assert str(tmp_path) not in output and "pid" not in output
+    lines = output.splitlines()
+    case = {
+        "action": "crash", "case": point, "crash_mode": 198, "crash_clock": "regressed",
+    }
+    queue = [json.loads(line.removeprefix("[storage-queue]")) for line in lines
+             if line.startswith("[storage-queue]")]
+    append = {row["boundary"]: row for row in (
+        json.loads(line.removeprefix("[storage-append]")) for line in lines
+        if line.startswith("[storage-append]")
+    )}
+    assert len(lines) == len(queue) + len(append)
+    assert all(row.items() >= case.items() for row in [*queue, *append.values()])
+    assert [row["phase"] for row in queue] == ["spool_open", "spool_ready", "armed", "checkpoint"]
+    armed, checkpoint = queue[2], queue[3]
+    assert 0 < armed["elapsed_ms"] <= checkpoint["elapsed_ms"] < 60_000
+    # The latch BEGIN is the checkpoint: entered, but never started, after every commit.
+    assert append["commit_returned"]["complete_count"] >= 3
+    assert append["begin_entered"]["ordinal"] == checkpoint["admitted"]
+    assert append["begin_entered"]["ordinal"] > append["transaction_started"]["ordinal"]
+    assert checkpoint["written"] == checkpoint["admitted"] - 1
+
+
 @pytest.mark.skipif(os.name != "nt", reason="observes live Windows drain ownership")
 @pytest.mark.parametrize("mode", [197, 198])
 @pytest.mark.parametrize("retained", [None, "_connection", "_sentinel_handle", "_root"])
