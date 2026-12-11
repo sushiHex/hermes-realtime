@@ -475,6 +475,38 @@ class ConversationUpdateDirector:
             sorted((*decisions, *self._mentions), key=lambda decision: decision.sequence)
         )
 
+    async def _requeue_interrupt_as_mention(
+        self,
+        owner: object,
+        claim: _UpdateActionClaim,
+    ) -> None:
+        """Return a refused interrupt to the mention queue, for the idle floor or next prompt."""
+
+        decision = self._decision_for_action_claim(owner, claim)
+        if decision.kind != UpdateDecisionKind.INTERRUPT.value:
+            raise ValueError("only interrupt claims can be requeued as mentions")
+        # Never wait for a slot: the refused interrupt still holds the operation an idle
+        # drain needs to free one. Unlocked, acquire takes the slot without suspending.
+        if self._mention_slots.locked():
+            raise RuntimeError("pending mention capacity exhausted during interrupt requeue")
+        await self._mention_slots.acquire()
+        self._action_claims[id(claim)] = (
+            claim,
+            UpdateDecision(
+                sequence=decision.sequence,
+                completion=decision.completion,
+                kind=UpdateDecisionKind.MENTION_NEXT.value,
+                text=decision.text,
+                speech_text=decision.speech_text,
+            ),
+        )
+        try:
+            self._release_mention_action_claims(owner, (claim,))
+        except BaseException:
+            self._action_claims[id(claim)] = (claim, decision)
+            self._mention_slots.release()
+            raise
+
     def _issue_action_claim(self, decision: UpdateDecision) -> _UpdateActionClaim:
         if len(self._action_claims) >= self._max_active_action_claims:
             raise RuntimeError("active update action claim capacity exhausted")

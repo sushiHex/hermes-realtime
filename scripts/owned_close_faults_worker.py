@@ -9,8 +9,13 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from hermes_realtime.production_observation import CloseResultV1, CloseStageObservationV1
+from hermes_realtime.production_observation import (
+    CloseResultV1,
+    CloseStageObservationV1,
+    RolloverCloseObservationV1,
+)
 from scripts.equivalence_process import (
+    _LAUNCHER_COMPONENTS,
     _bind_owned_close_diagnostic,
     _owned_close_diagnostic,
     _require,
@@ -37,6 +42,8 @@ def _first_close_boundary(composition: Any, running: Any, *, after: int | None =
         if observations.status().trace_complete is not True:
             return "trace_incomplete"
         for record in records[after:]:
+            if type(record) is RolloverCloseObservationV1 and not record.settled_by_deadline:
+                return "rollover_settlement.timed_out"
             if (
                 type(record) is CloseStageObservationV1
                 and record.result is not CloseResultV1.SUCCEEDED
@@ -45,6 +52,28 @@ def _first_close_boundary(composition: Any, running: Any, *, after: int | None =
     except BaseException:
         return "unavailable"
     return "none_observed"
+
+
+def _remaining_launcher_components(running: Any) -> str:
+    """Snapshot the qualification launcher's runtime, verifier and provider close flags."""
+    try:
+        launcher = running._host
+        providers = launcher._provider_closed
+        # The full-host qualification always includes its four ordinary providers.
+        # Capture adds an evidence runtime at the end.
+        if type(providers) is not list or len(providers) not in (4, 5):
+            return "unavailable"
+        runtime_closed = launcher._runtime_closed
+        verifier_connected = launcher._verifier_connected
+        if any(type(flag) is not bool for flag in (runtime_closed, verifier_connected, *providers)):
+            return "unavailable"
+        closed = (runtime_closed, not verifier_connected, *providers)
+        return ",".join(
+            part for part, settled in zip(_LAUNCHER_COMPONENTS[:len(closed)], closed, strict=True)
+            if not settled
+        ) or "none"
+    except BaseException:
+        return "unavailable"
 
 
 class _CloseFault:
@@ -60,6 +89,7 @@ class _CloseFault:
         self.calls = 0
         self.failure_observer = failure_observer
         self.close_boundary: str | None = None
+        self.launcher_remaining: str | None = None
         self.expected_records: int | None = 0
 
     def _failed(self, phase: str, error: BaseException) -> None:
@@ -160,6 +190,8 @@ class _CloseFault:
             self.close_boundary = _first_close_boundary(
                 composition, running, after=self.expected_records,
             )
+            if self.close_boundary == "launcher.failed":
+                self.launcher_remaining = _remaining_launcher_components(running)
             self._failed(phase, error)
             raise
         finally:
@@ -188,6 +220,7 @@ async def _run_arm(name: str, workspace: Path, livekit_url: str, key: bytes) -> 
         if first_failure is None:
             first_failure = _owned_close_diagnostic(
                 name, phase, error, close_boundary=fault.close_boundary,
+                launcher_remaining=fault.launcher_remaining,
             )
 
     fault = _CloseFault(name, observe_failure)

@@ -1,5 +1,6 @@
 """Failure-only archived diagnostics contain fixed stages/classes, never content."""
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,7 @@ def test_diagnostic_arm_catalogue_matches_the_maintained_controlled_matrix():
 
     assert frozenset(ARMS_V1) == _OWNED_CLOSE_ARMS
     assert {
-        "none_observed", "trace_incomplete", "unavailable",
+        "none_observed", "trace_incomplete", "unavailable", "rollover_settlement.timed_out",
     } | {
         f"{stage.value}.{result.value}"
         for stage in CloseStageV1 for result in CloseResultV1
@@ -71,6 +72,14 @@ def test_legacy_failure_and_bound_stage_survive_the_parent_abort():
                     "exceptionClass": "RuntimeError", "closeBoundary": "writer_drain.failed"}},
     {"diagnostic": {"stage": "cancelled_consented.close_release_provider",
                     "exceptionClass": "RuntimeError", "closeBoundary": "private transcript"}},
+    *({"diagnostic": {"stage": "ordinary_consented.close_first",
+                      "exceptionClass": "RuntimeError", "closeBoundary": boundary,
+                      "launcherRemaining": remaining}}
+      for boundary, remaining in (
+          ("launcher.failed", "private transcript"), ("launcher.failed", "provider[5]"),
+          ("launcher.failed", "runtime,runtime"), ("launcher.failed", "verifier,runtime"),
+          ("launcher.failed", ["runtime"]), ("writer_drain.failed", "runtime"),
+      )),
     {"diagnostic": None}, {"diagnostic": []},
     {"sourceLine": True}, {"sourceLine": -1}, {"sourceLine": 100_001},
     {"failure": "private transcript"}, {"failure": ["credential"]},
@@ -94,6 +103,88 @@ def test_other_scenario_cannot_supply_owned_close_diagnostics():
     assert _archived_failure_message("revoke_race", value) == (
         "archived worker failed with malformed diagnostics"
     )
+
+
+@pytest.mark.parametrize("capture", (False, True))
+@pytest.mark.asyncio
+async def test_overflow_close_failure_retains_arm_boundary_and_original_error(
+    capture, tmp_path, monkeypatch,
+):
+    from livekit import rtc
+
+    from hermes_realtime.production_observation import (
+        CloseResultV1,
+        CloseStageObservationV1,
+        CloseStageV1,
+    )
+    from scripts.equivalence_process import _archived_failure_message
+    from scripts.equivalence_worker import _failure_observation
+    from scripts.over_budget_turn_worker import _arm
+    from tests.integration import test_qualification_full_host_ingress as ingress
+    from tests.support import qualification
+
+    error = RuntimeError("private failure detail")
+    events = []
+    close_records = [CloseStageObservationV1(
+        stage=CloseStageV1.EVIDENCE_RUNTIME, result=CloseResultV1.FAILED,
+    )]
+    host = SimpleNamespace(
+        _runtime_closed=True,
+        _verifier_connected=not capture,
+        _provider_closed=[True] * 4 + ([False] if capture else []),
+    )
+    running = SimpleNamespace(_host=host, url="http://127.0.0.1:1")
+
+    class Composition:
+        def compose_full_host(self, *args, **kwargs):
+            return object()
+
+        async def start_host(self, registration):
+            return running
+
+        async def close_host(self, launched):
+            assert launched is running
+            events.append("close")
+            close_records.append(CloseStageObservationV1(
+                stage=CloseStageV1.LAUNCHER, result=CloseResultV1.FAILED,
+            ))
+            raise error
+
+        def production_observations(self, launched):
+            assert launched is running
+            return SimpleNamespace(
+                records=lambda: tuple(close_records),
+                status=lambda: SimpleNamespace(trace_complete=True),
+            )
+
+    async def fail_connection(**kwargs):
+        raise ValueError("primary fixture failure")
+
+    async def disconnect(self):
+        events.append("disconnect")
+
+    monkeypatch.setattr(qualification, "InProcessQualificationComposition", Composition)
+    monkeypatch.setattr(ingress, "_connect_and_activate", fail_connection)
+    monkeypatch.setattr(rtc.Room, "disconnect", disconnect)
+    with pytest.raises(RuntimeError) as raised:
+        await _arm(tmp_path, "ws://127.0.0.1:1", capture, b"synthetic key")
+    assert raised.value is error
+    assert events == ["disconnect", "close"]
+    value = _failure_observation("over_budget_turn", error, 544)
+    arm = "overflow_consented" if capture else "overflow_disabled"
+    remaining = "provider[4]" if capture else "verifier"
+    assert _archived_failure_message("over_budget_turn", value) == (
+        "archived worker failed during over_budget_turn: runtime at source line 544"
+        f" [{arm}.close_first: RuntimeError] [close boundary: launcher.failed]"
+        f" [launcher remaining: {remaining}]"
+    )
+    assert "diagnostic" not in _failure_observation("owned_close_faults", error, 544)
+    assert _archived_failure_message("owned_close_faults", value) == (
+        "archived worker failed with malformed diagnostics"
+    )
+    assert _archived_failure_message("over_budget_turn", value | {"diagnostic": {
+        "stage": "ordinary_disabled.close_first", "exceptionClass": "RuntimeError",
+    }}) == "archived worker failed with malformed diagnostics"
 
 
 def test_worker_includes_diagnostic_only_for_its_owned_close_failure():
@@ -238,22 +329,65 @@ async def test_the_expected_injected_and_caught_fault_is_not_reported():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.skipif(sys.platform != "win32", reason="capture composition requires Windows")
+async def test_snapshot_matches_the_packaged_host_provider_layout(tmp_path, capture):
+    from hermes_realtime.host_launcher import build_local_host_launcher
+    from scripts.owned_close_faults_worker import _remaining_launcher_components
+    from tests.integration.test_qualification_full_host_ingress import (
+        _Inference,
+        _Presence,
+        _Synthesizer,
+        _Transcriber,
+        _Vad,
+    )
+    from tests.support.qualification import InProcessQualificationComposition
+
+    composition = InProcessQualificationComposition()
+    transcriber = _Transcriber()
+    registration = composition.compose_full_host(
+        lambda: build_local_host_launcher(
+            hermes_api_bearer=None,
+            livekit_url="ws://127.0.0.1:1",
+            evidence_capture=capture,
+            evidence_database=tmp_path / "capture-v1.sqlite3" if capture else None,
+        ),
+        inference_factory=_Inference,
+        speech_presence_factory=_Presence,
+        synthesizer_factory=_Synthesizer,
+        transcriber_factory=lambda: transcriber,
+        vad_factory=lambda: _Vad(transcriber),
+        identity_factory=lambda: "snapshot_verifier",
+    )
+    expected = "runtime,provider[0],provider[1],provider[2],provider[3]"
+    if capture:
+        expected += ",provider[4]"
+    assert _remaining_launcher_components(registration) == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("observations", "expected"),
+    ("observations", "expected", "remaining"),
     [
-        ("observed", "writer_drain.timed_out"),
-        ("absent", "none_observed"),
-        ("incomplete", "trace_incomplete"),
-        ("unavailable", "unavailable"),
+        ("observed", "writer_drain.timed_out", None),
+        ("rollover", "rollover_settlement.timed_out", None),
+        ("absent", "none_observed", None),
+        ("incomplete", "trace_incomplete", None),
+        ("unavailable", "unavailable", None),
+        ("launcher", "launcher.failed", "runtime"),
+        ("launcher", "launcher.failed", "verifier"),
+        ("launcher", "launcher.failed", "runtime,provider[0],provider[4]"),
+        ("launcher", "launcher.failed", "unavailable"),
     ],
 )
 async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
-    tmp_path, monkeypatch, observations, expected,
+    tmp_path, monkeypatch, observations, expected, remaining,
 ):
     from hermes_realtime.production_observation import (
         CloseResultV1,
         CloseStageObservationV1,
         CloseStageV1,
+        RolloverCloseObservationV1,
     )
     from scripts.equivalence_process import _archived_failure_message
     from scripts.equivalence_worker import _failure_observation
@@ -262,13 +396,28 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
 
     primary = RuntimeError("private original close failure")
     cleanup = RuntimeError("private cleanup failure")
-    running = SimpleNamespace(_host=SimpleNamespace(_closed=False))
+    host = SimpleNamespace(_closed=False)
+    running = SimpleNamespace(_host=host)
     records = [CloseStageObservationV1(CloseStageV1.LIVEKIT_WORKER, CloseResultV1.SUCCEEDED)]
     if observations == "observed":
         records += [
             CloseStageObservationV1(CloseStageV1.WRITER_DRAIN, CloseResultV1.TIMED_OUT),
             CloseStageObservationV1(CloseStageV1.EVIDENCE_RUNTIME, CloseResultV1.FAILED),
         ]
+    if observations == "rollover":
+        records += [
+            RolloverCloseObservationV1(settled_by_deadline=True),
+            RolloverCloseObservationV1(settled_by_deadline=False),
+            CloseStageObservationV1(CloseStageV1.LAUNCHER, CloseResultV1.FAILED),
+        ]
+    if observations == "launcher":
+        records.append(CloseStageObservationV1(CloseStageV1.LAUNCHER, CloseResultV1.FAILED))
+        if remaining != "unavailable":
+            host._runtime_closed = not remaining.startswith("runtime")
+            host._verifier_connected = remaining == "verifier"
+            host._provider_closed = [
+                f"provider[{index}]" not in remaining for index in range(5)
+            ]
     calls = []
 
     class Composition:
@@ -297,6 +446,9 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
         async def retry_owned_close(self, host):
             calls.append("retry")
             records.clear()
+            host._host._runtime_closed = True
+            host._host._verifier_connected = False
+            host._host._provider_closed = [True] * 5
             raise cleanup
 
     async def run_arm(**kwargs):
@@ -309,12 +461,18 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
     assert cleanup.__context__ is primary
     assert calls == ["close", "snapshot", "retry"]
     value = _failure_observation("owned_close_faults", cleanup, 120)
-    assert value["diagnostic"] == {
+    diagnostic = {
         "stage": "ordinary_consented.close_first", "exceptionClass": "RuntimeError",
         "closeBoundary": expected,
     }
+    if remaining is not None:
+        diagnostic["launcherRemaining"] = remaining
+    assert value["diagnostic"] == diagnostic
     message = _archived_failure_message("owned_close_faults", value)
-    assert message.endswith(f" [close boundary: {expected}]")
+    suffix = f" [close boundary: {expected}]"
+    if remaining is not None:
+        suffix += f" [launcher remaining: {remaining}]"
+    assert message.endswith(suffix)
     assert "private" not in message
 
 

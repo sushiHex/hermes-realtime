@@ -508,6 +508,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "typed-lineage": {
         "src/hermes_realtime/conversation/actions.py": 1,
     },
+    "update-interrupt-refusal": {
+        "src/hermes_realtime/conversation/actions.py": 1,
+    },
     "voice-archive": {
         "src/hermes_realtime/companion/archive.py": 1,
     },

@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -36,12 +37,20 @@ _OWNED_CLOSE_PHASES = frozenset({
 _OWNED_CLOSE_STAGES = frozenset(
     arm + "." + phase for arm in _OWNED_CLOSE_ARMS for phase in _OWNED_CLOSE_PHASES
 )
+_OVERFLOW_CLOSE_STAGES = frozenset({
+    "overflow_disabled.close_first", "overflow_consented.close_first",
+})
+_DIAGNOSTIC_STAGES = {
+    "owned_close_faults": _OWNED_CLOSE_STAGES,
+    "over_budget_turn": _OVERFLOW_CLOSE_STAGES,
+}
+_CLOSE_STAGES = _OWNED_CLOSE_STAGES | _OVERFLOW_CLOSE_STAGES
 _CLOSE_DRIVER_STAGES = frozenset(
     arm + "." + phase for arm in _OWNED_CLOSE_ARMS for phase in _OWNED_CLOSE_PHASES
     if phase.startswith("close_")
-)
+) | _OVERFLOW_CLOSE_STAGES
 _OWNED_CLOSE_BOUNDARIES = frozenset({
-    "none_observed", "trace_incomplete", "unavailable",
+    "none_observed", "trace_incomplete", "unavailable", "rollover_settlement.timed_out",
 }) | frozenset(
     stage + "." + result
     for stage in (
@@ -51,6 +60,15 @@ _OWNED_CLOSE_BOUNDARIES = frozenset({
         "speech_loop", "transport_close", "update_executor", "writer_drain", "writer_stop",
     )
     for result in ("cancelled", "failed", "timed_out")
+)
+_LAUNCHER_COMPONENTS = (
+    "runtime", "verifier",
+    "provider[0]", "provider[1]", "provider[2]", "provider[3]", "provider[4]",
+)
+_LAUNCHER_REMAINING = frozenset({"none", "unavailable"}) | frozenset(
+    ",".join(parts)
+    for count in range(1, len(_LAUNCHER_COMPONENTS) + 1)
+    for parts in combinations(_LAUNCHER_COMPONENTS, count)
 )
 _EXCEPTION_CLASSES: dict[type[BaseException], str] = {
     AssertionError: "AssertionError", TimeoutError: "TimeoutError", RuntimeError: "RuntimeError",
@@ -74,30 +92,41 @@ def _require(condition: bool, message: str) -> None:
 
 def _owned_close_diagnostic(
     arm: str, phase: str, error: BaseException, *, close_boundary: str | None = None,
+    launcher_remaining: str | None = None,
 ) -> dict[str, str] | None:
     """Only declared stage and exception categories; never inspect exception content."""
-    if (type(arm) is not str or arm not in _OWNED_CLOSE_ARMS
-            or type(phase) is not str or phase not in _OWNED_CLOSE_PHASES):
+    if type(arm) is not str or type(phase) is not str:
         return None
     stage = arm + "." + phase
+    if stage not in _CLOSE_STAGES:
+        return None
     value = {"stage": stage, "exceptionClass": _EXCEPTION_CLASSES.get(type(error), "other")}
     if (stage in _CLOSE_DRIVER_STAGES and type(close_boundary) is str
             and close_boundary in _OWNED_CLOSE_BOUNDARIES):
         value["closeBoundary"] = close_boundary
+        if (close_boundary == "launcher.failed" and type(launcher_remaining) is str
+                and launcher_remaining in _LAUNCHER_REMAINING):
+            value["launcherRemaining"] = launcher_remaining
     return value
 
 
 def _valid_owned_close_diagnostic(value: Any) -> bool:
     return (type(value) is dict
             and set(value) in ({"stage", "exceptionClass"},
-                               {"stage", "exceptionClass", "closeBoundary"})
-            and type(value["stage"]) is str and value["stage"] in _OWNED_CLOSE_STAGES
+                               {"stage", "exceptionClass", "closeBoundary"},
+                               {"stage", "exceptionClass", "closeBoundary", "launcherRemaining"})
+            and type(value["stage"]) is str and value["stage"] in _CLOSE_STAGES
             and type(value["exceptionClass"]) is str
             and value["exceptionClass"] in _EXCEPTION_CLASS_NAMES
             and ("closeBoundary" not in value or (
                 value["stage"] in _CLOSE_DRIVER_STAGES
                 and type(value["closeBoundary"]) is str
                 and value["closeBoundary"] in _OWNED_CLOSE_BOUNDARIES
+            ))
+            and ("launcherRemaining" not in value or (
+                value["closeBoundary"] == "launcher.failed"
+                and type(value["launcherRemaining"]) is str
+                and value["launcherRemaining"] in _LAUNCHER_REMAINING
             )))
 
 
@@ -109,7 +138,7 @@ def _bind_owned_close_diagnostic(error: BaseException, value: dict[str, str] | N
         assert value is not None
         object.__setattr__(error, "_owned_close_failure", (
             _DIAGNOSTIC_BINDING, value["stage"], value["exceptionClass"],
-            value.get("closeBoundary"),
+            value.get("closeBoundary"), value.get("launcherRemaining"),
         ))
     except BaseException:
         pass
@@ -120,11 +149,13 @@ def _bound_owned_close_diagnostic(error: BaseException) -> dict[str, str] | None
         value = object.__getattribute__(error, "_owned_close_failure")
     except BaseException:
         return None
-    if type(value) is not tuple or len(value) != 4 or value[0] is not _DIAGNOSTIC_BINDING:
+    if type(value) is not tuple or len(value) != 5 or value[0] is not _DIAGNOSTIC_BINDING:
         return None
     diagnostic = {"stage": value[1], "exceptionClass": value[2]}
     if value[3] is not None:
         diagnostic["closeBoundary"] = value[3]
+    if value[4] is not None:
+        diagnostic["launcherRemaining"] = value[4]
     return diagnostic if _valid_owned_close_diagnostic(diagnostic) else None
 
 
@@ -141,11 +172,14 @@ def _archived_failure_message(stage: str, failure: Any) -> str:
     suffix = ""
     if "diagnostic" in failure:
         diagnostic = failure["diagnostic"]
-        if stage != "owned_close_faults" or not _valid_owned_close_diagnostic(diagnostic):
+        if (not _valid_owned_close_diagnostic(diagnostic)
+                or diagnostic["stage"] not in _DIAGNOSTIC_STAGES.get(stage, ())):
             return malformed
         suffix = f" [{diagnostic['stage']}: {diagnostic['exceptionClass']}]"
         if "closeBoundary" in diagnostic:
             suffix += f" [close boundary: {diagnostic['closeBoundary']}]"
+        if "launcherRemaining" in diagnostic:
+            suffix += f" [launcher remaining: {diagnostic['launcherRemaining']}]"
     return (f"archived worker failed during {stage}: {failure['failure']} "
             f"at source line {failure['sourceLine']}" + suffix)
 
