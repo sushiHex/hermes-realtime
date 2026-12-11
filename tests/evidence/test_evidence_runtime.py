@@ -3565,6 +3565,96 @@ async def test_close_reports_a_latched_writer_fault_with_a_turn_lease_in_flight(
 
 
 @pytest.mark.asyncio
+async def test_close_names_a_dead_writer_instead_of_timing_out_its_drain(
+    tmp_path: Path,
+) -> None:
+    """A writer that dies completing the drain wakes close with its own failure."""
+
+    from time import monotonic
+
+    from hermes_realtime.client import BrowserEventProjection
+    from hermes_realtime.evidence import models as m
+    from hermes_realtime.evidence.admission import ReservationError
+    from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+
+    command = _create_epoch()
+
+    class Transport:
+        def create_epoch(self, received: m.CreateEpochV1) -> m.StoreDisposition:
+            assert received is command
+            return m.StoreDisposition.COMMITTED
+
+        def append_record(self, _item: m.QueuedEvidenceRecordV1) -> m.StoreDisposition:
+            return m.StoreDisposition.COMMITTED
+
+        def drain_and_close(self, _received: m.DrainAndStopV1) -> m.DrainDisposition:
+            return m.DrainDisposition.STOPPED
+
+        def __getattr__(self, name: str) -> object:
+            if name in {
+                "append_binding_close",
+                "rollover_session",
+                "expire_session",
+                "seal_epoch",
+                "commit_revoke_request",
+                "finalize_revoke",
+            }:
+                return lambda payload: (_ for _ in ()).throw(AssertionError(payload))
+            raise AttributeError(name)
+
+    runtime = HostEvidenceRuntimeV1(
+        database=tmp_path / "capture-v1.sqlite3",
+        owner_generation=61,
+        retention_hours=24,
+    )
+    projection = BrowserEventProjection()
+    authority = runtime.reserve_consent_authority(
+        command,
+        projection.reserve_capture_status(),
+        projection.validate_capture_status_reservation,
+    )
+    operation = None
+    try:
+        assert await runtime.activate_consent(
+            authority,
+            transport=Transport(),
+            binding_is_current=lambda received: received is command,
+            timeout_seconds=1.0,
+        ) is m.ConsentDisposition.CONSENT_ACTIVATED
+        lifecycle, view = runtime.resolve_evidence_pair()
+        assert lifecycle is not None and view is not None
+        operation = runtime.operation_scheduler.try_reserve(
+            m.ConversationOperationKind.PROACTIVE
+        )
+        assert operation is not None
+        reserved = view.try_reserve_proactive_turn(
+            lifecycle.mint_proactive_turn(operation), operation
+        )
+        # The healthy turn's lease stays live, so completing the drain is refused
+        # on the writer thread and the thread dies without signalling the ticket.
+        assert reserved.lease is not None
+        writer = runtime._writer
+        assert writer is not None
+
+        started = monotonic()
+        with pytest.raises(RuntimeError, match="evidence writer failed") as raised:
+            await runtime.close()
+        elapsed = monotonic() - started
+
+        failure = writer.failure
+        assert type(failure) is ReservationError
+        assert raised.value.__cause__ is failure
+        assert elapsed < 1.0
+        assert runtime._closed is False
+    finally:
+        if operation is not None:
+            runtime.operation_scheduler.release(operation)
+        writer_owner = runtime._writer
+        if writer_owner is not None:
+            await asyncio.to_thread(writer_owner.close, 2.0)
+
+
+@pytest.mark.asyncio
 async def test_close_faults_a_pending_revoke_stranded_by_a_latched_writer_fault(
     tmp_path: Path,
 ) -> None:
