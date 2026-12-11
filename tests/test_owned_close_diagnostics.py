@@ -467,11 +467,16 @@ async def test_ordinary_close_keeps_first_recorded_boundary_before_retry(
     }
     if remaining is not None:
         diagnostic["launcherRemaining"] = remaining
+    if observations == "rollover":
+        # This fake host has no evidence runtime to snapshot (#634).
+        diagnostic["rolloverFirst"] = diagnostic["rolloverRetry"] = "unavailable"
     assert value["diagnostic"] == diagnostic
     message = _archived_failure_message("owned_close_faults", value)
     suffix = f" [close boundary: {expected}]"
     if remaining is not None:
         suffix += f" [launcher remaining: {remaining}]"
+    if observations == "rollover":
+        suffix += " [rollover first: unavailable] [rollover retry: unavailable]"
     assert message.endswith(suffix)
     assert "private" not in message
 

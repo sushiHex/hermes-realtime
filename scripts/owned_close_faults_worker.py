@@ -16,9 +16,12 @@ from hermes_realtime.production_observation import (
 )
 from scripts.equivalence_process import (
     _LAUNCHER_COMPONENTS,
+    _ROLLOVER_MAX_AHEAD,
+    _ROLLOVER_RESULTS,
     _bind_owned_close_diagnostic,
     _owned_close_diagnostic,
     _require,
+    _valid_rollover_state,
 )
 from scripts.equivalence_worker import _observation
 from scripts.owned_close_faults import ARMS_V1
@@ -76,6 +79,76 @@ def _remaining_launcher_components(running: Any) -> str:
         return "unavailable"
 
 
+def _rollover_state(running: Any) -> str:
+    """Snapshot the evidence runtime's active rollover as fixed tokens only (#634).
+
+    Reads existing state without locks or hooks, so it can neither block on a
+    stalled writer nor change what close does.  Any surprise is ``unavailable``.
+    """
+    try:
+        from hermes_realtime.evidence.admission import ReservationError
+        from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+
+        providers = running._host._providers
+        if type(providers) not in (list, tuple) or not providers:
+            return "unavailable"
+        runtime = providers[-1]
+        if type(runtime) is not HostEvidenceRuntimeV1:
+            return "unavailable"
+        active = runtime._active_rollover
+        writer = runtime._writer
+        if writer is None:
+            writer_state, failure = "absent", None
+        else:
+            writer_state = "alive" if writer.is_running else "dead"
+            failure = writer.failure
+        deaths: dict[type[BaseException], str] = {
+            ReservationError: "ReservationError", RuntimeError: "RuntimeError",
+            AssertionError: "AssertionError", ValueError: "ValueError", TypeError: "TypeError",
+            KeyError: "KeyError", OSError: "OSError", TimeoutError: "TimeoutError",
+        }
+        death = "none" if failure is None else deaths.get(type(failure), "other")
+        if active is None:
+            queued = fired = result = ahead = "na"
+            kind = "cleared"
+        else:
+            preparation = active[0]
+            item, ticket = preparation.item, preparation.ticket
+            queued = "0" if item is None else "1"
+            fired = "1" if ticket.event.is_set() else "0"
+            disposition = ticket.result
+            result = "none" if disposition is None else (
+                disposition.value if disposition.value in _ROLLOVER_RESULTS else "other"
+            )
+            ahead = "na"
+            queue = runtime._queue
+            if item is not None and queue is not None:
+                ordered = tuple(queue._ordered)
+                position = next(
+                    (index for index, queued_item in enumerate(ordered) if queued_item is item),
+                    None,
+                )
+                ahead = "out" if position is None else str(min(position, _ROLLOVER_MAX_AHEAD))
+            if fired == "1":
+                kind = "late_signal"
+            elif item is None:
+                kind = "not_queued"
+            elif writer_state == "alive":
+                kind = "writer_in_item" if ahead == "out" else "writer_behind"
+            elif failure is None:
+                kind = "writer_stopped"
+            else:
+                kind = "completion_raised" if ahead == "out" else "writer_died"
+        value = (
+            f"class={kind},queued={queued},fired={fired},result={result},"
+            f"active={'0' if active is None else '1'},writer={writer_state},"
+            f"ahead={ahead},death={death}"
+        )
+        return value if _valid_rollover_state(value) else "unavailable"
+    except BaseException:
+        return "unavailable"
+
+
 class _CloseFault:
     """Fault only the deterministic provider callback, preserving its real caller."""
 
@@ -90,6 +163,8 @@ class _CloseFault:
         self.failure_observer = failure_observer
         self.close_boundary: str | None = None
         self.launcher_remaining: str | None = None
+        self.rollover_first: str | None = None
+        self.rollover_retry: str | None = None
         self.expected_records: int | None = 0
 
     def _failed(self, phase: str, error: BaseException) -> None:
@@ -192,6 +267,8 @@ class _CloseFault:
             )
             if self.close_boundary == "launcher.failed":
                 self.launcher_remaining = _remaining_launcher_components(running)
+            if self.close_boundary == "rollover_settlement.timed_out":
+                self.rollover_first = _rollover_state(running)
             self._failed(phase, error)
             raise
         finally:
@@ -201,6 +278,8 @@ class _CloseFault:
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
                 if not running._host._closed:
+                    if self.close_boundary == "rollover_settlement.timed_out":
+                        self.rollover_retry = _rollover_state(running)
                     await composition.retry_owned_close(running)
             except BaseException as error:
                 self._failed("close_cleanup", error)
@@ -214,14 +293,32 @@ async def _run_arm(name: str, workspace: Path, livekit_url: str, key: bytes) -> 
     )
 
     first_failure: dict[str, str] | None = None
+    first_observed: tuple[str, BaseException, str | None] | None = None
 
     def observe_failure(phase: str, error: BaseException) -> None:
-        nonlocal first_failure
+        nonlocal first_failure, first_observed
         if first_failure is None:
+            first_observed = (phase, error, fault.close_boundary)
             first_failure = _owned_close_diagnostic(
                 name, phase, error, close_boundary=fault.close_boundary,
                 launcher_remaining=fault.launcher_remaining,
+                rollover_first=fault.rollover_first,
             )
+
+    def with_rollover_retry() -> dict[str, str] | None:
+        # The retry snapshot is taken after the first failure was observed; add it
+        # only to that same first failure, and never let this replace the result.
+        try:
+            if first_observed is None or fault.rollover_retry is None:
+                return first_failure
+            phase, error, boundary = first_observed
+            return _owned_close_diagnostic(
+                name, phase, error, close_boundary=boundary,
+                launcher_remaining=fault.launcher_remaining,
+                rollover_first=fault.rollover_first, rollover_retry=fault.rollover_retry,
+            )
+        except BaseException:
+            return first_failure
 
     fault = _CloseFault(name, observe_failure)
     observed: list[dict[str, Any]] = []
@@ -252,7 +349,8 @@ async def _run_arm(name: str, workspace: Path, livekit_url: str, key: bytes) -> 
             failure_observer=observe_failure,
         )
     except BaseException as error:
-        _bind_owned_close_diagnostic(error, first_failure)
+        with suppress(BaseException):
+            _bind_owned_close_diagnostic(error, with_rollover_retry())
         raise
     _require(len(observed) == 1, "close observation is disconnected or duplicated")
     observed[0]["owner_events"] = fault.events
