@@ -140,8 +140,17 @@ def _observe_consent_control_timeout(
     )
 
 
-async def _wait_for_thread_signal(event: Event, *, timeout_seconds: float | None) -> bool:
+async def _wait_for_thread_signal(
+    event: Event,
+    *,
+    timeout_seconds: float | None,
+    writer: EvidenceWriterRuntimeOwnerV1 | None = None,
+) -> bool:
     """Observe a writer-thread signal without allocating bridge workers.
+
+    When ``writer`` is the thread that owes the signal, its latched failure ends
+    the wait at once: a dead writer can never signal, so the wait raises with that
+    failure as its cause instead of running out the deadline anonymously.
 
     ``Event.is_set`` is thread-safe and non-blocking.  Cooperative polling keeps
     timeout and cancellation ownership entirely on this event loop, without an
@@ -154,6 +163,8 @@ async def _wait_for_thread_signal(event: Event, *, timeout_seconds: float | None
 
     if type(event) is not Event:
         raise TypeError("event must be an exact threading Event")
+    if writer is not None and type(writer) is not EvidenceWriterRuntimeOwnerV1:
+        raise TypeError("writer must be an exact evidence writer runtime owner")
     if timeout_seconds is not None:
         if type(timeout_seconds) not in (int, float) or float(timeout_seconds) <= 0:
             raise ValueError("timeout_seconds must be a positive number or None")
@@ -165,6 +176,9 @@ async def _wait_for_thread_signal(event: Event, *, timeout_seconds: float | None
         signal_status = _ticket_signal_status(event, deadline=deadline)
         if signal_status is not None:
             return signal_status
+        failure = None if writer is None else writer.failure
+        if failure is not None:
+            raise RuntimeError("evidence writer failed before signalling") from failure
         if deadline is None:
             wait_seconds = poll_seconds
         else:
@@ -2121,6 +2135,7 @@ class HostEvidenceRuntimeV1:
             settled = await _wait_for_thread_signal(
                 active_rollover[0].ticket.event,
                 timeout_seconds=self._close_timeout_seconds,
+                writer=self._writer,
             )
             self._production_observation_recorder.record_rollover_close(
                 settled_by_deadline=settled,
@@ -2488,6 +2503,7 @@ class HostEvidenceRuntimeV1:
         terminal = await _wait_for_thread_signal(
             ticket.terminal_event,
             timeout_seconds=self._close_timeout_seconds,
+            writer=self._writer,
         )
         if not terminal:
             raise RuntimeError("evidence drain did not stop before close timeout")
