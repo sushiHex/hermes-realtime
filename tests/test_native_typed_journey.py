@@ -5780,6 +5780,36 @@ def test_recall_waits_for_the_completion_announcement_terminal_before_input(
     assert journey.tracker.current["outcome"] == "completed"
 
 
+def test_announcement_count_covers_unsolicited_turns_after_recall(tmp_path, monkeypatch):
+    first, second = (
+        {"turnId": "opaque_A", "turnGeneration": 2},
+        {"turnId": "opaque_C", "turnGeneration": 4},
+    )
+    announcement = [[
+        event(4, "first_foreground_token", **first),
+        event(5, "assistant_text_generated", **first),
+        event(6, "transcript_final", role="assistant", text="PRIVATE", **first),
+        event(7, "assistant_turn_completed", **first),
+    ]]
+    journey, steps, _, after = _recall_journey(tmp_path, monkeypatch, announcement)
+
+    async def scenario():
+        for step in steps:
+            await journey.step(step)
+        # A repeated unsolicited announcement after the recall reply.
+        journey.tracker.consume([
+            event(after + 6, "first_foreground_token", **second),
+            event(after + 7, "assistant_turn_completed", **second),
+        ])
+
+    asyncio.run(scenario())
+    journey.record_announcement_totals()
+    row = journey.announcements["steps"]["recall"]
+    assert row["turns"] == 1  # observed when the recall proceeded
+    assert row["turnsThroughEnd"] == 2  # every unsolicited post-terminal turn of the run
+    assert row["terminal"] == "completed" and row["deliveredSegments"] == 1
+
+
 def test_recall_fails_closed_when_no_announcement_reaches_a_terminal(tmp_path, monkeypatch):
     import scripts.native_typed_journey as client
 

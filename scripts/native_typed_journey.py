@@ -1344,6 +1344,17 @@ class Journey:
         self.speak_receipt: dict[str, Any] | None = None
         # Per recall step: the completion announcement's terminal kind and segment counts.
         self.announcements: dict[str, Any] = {"version": 1, "steps": {}}
+        self.announcement_tasks: dict[str, str] = {}
+
+    def record_announcement_totals(self) -> None:
+        """Count every unsolicited post-terminal turn of the run, for "exactly once".
+
+        Synchronous and called before cleanup, whose own command turns are not the run's.
+        """
+        for label, task in self.announcement_tasks.items():
+            self.announcements["steps"][label]["turnsThroughEnd"] = len(
+                self.tracker.announcement(task)
+            )
 
     async def await_announcement(self, label: str, task_label: str) -> None:
         """Wait, bounded, for the task's completion announcement to reach a terminal.
@@ -1357,6 +1368,7 @@ class Journey:
             "terminal": None, "deliveredSegments": 0, "totalSegments": 0, "turns": 0,
         }
         self.announcements["steps"][label] = row
+        self.announcement_tasks[label] = task
 
         def settled() -> bool:
             turns = self.tracker.announcement(task)
@@ -2442,6 +2454,8 @@ async def execute(options, steps, receipt) -> None:
         if journey is not None:
             # Diagnosis only, captured synchronously before cleanup acts: no await and no
             # native read may precede mandatory cleanup, and it never changes a verdict.
+            with contextlib.suppress(Exception):
+                journey.record_announcement_totals()
             with contextlib.suppress(Exception):
                 diagnostics = _journey_diagnostics(
                     journey.tracker, journey.bindings, journey.pre_cleanup_tasks(),
