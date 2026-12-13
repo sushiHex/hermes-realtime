@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
@@ -16,6 +17,7 @@ from hermes_realtime.production_observation import (
 )
 from scripts.equivalence_process import (
     _LAUNCHER_COMPONENTS,
+    _ROLLOVER_FRAMES,
     _ROLLOVER_MAX_AHEAD,
     _ROLLOVER_RESULTS,
     _bind_owned_close_diagnostic,
@@ -94,16 +96,39 @@ def _rollover_state(running: Any) -> str:
         return "unavailable"
 
 
+def _thread_frame(owner: Any, owner_type: type[Any]) -> str:
+    """The owner thread's innermost function as a fixed token; never a path or value.
+
+    Only an exact ``owner_type`` with a live thread is read; anything else is ``na``
+    and an unlisted function is ``other``.  Raises propagate to the caller's
+    ``unavailable`` fallback.
+    """
+    if type(owner) is not owner_type:
+        return "na"
+    ident = owner._thread.ident
+    frame = None if ident is None else sys._current_frames().get(ident)
+    if frame is None:
+        return "na"
+    name = frame.f_code.co_name
+    token = "lambda" if name == "<lambda>" else name
+    return token if token in _ROLLOVER_FRAMES else "other"
+
+
 def _runtime_rollover_state(runtime: Any) -> str:
     """The same fixed-token snapshot, taken from an evidence runtime directly."""
     try:
         from hermes_realtime.evidence.admission import ReservationError
-        from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+        from hermes_realtime.evidence.runtime import (
+            EvidenceWriterRuntimeOwnerV1,
+            HostEvidenceRuntimeV1,
+        )
+        from hermes_realtime.evidence.sqlite_spool import SQLiteEvidenceWriterDaemonV1
 
         if type(runtime) is not HostEvidenceRuntimeV1:
             return "unavailable"
         active = runtime._active_rollover
         writer = runtime._writer
+        transport = getattr(runtime, "_transport", None)
         if writer is None:
             writer_state, failure = "absent", None
         else:
@@ -149,7 +174,9 @@ def _runtime_rollover_state(runtime: Any) -> str:
         value = (
             f"class={kind},queued={queued},fired={fired},result={result},"
             f"active={'0' if active is None else '1'},writer={writer_state},"
-            f"ahead={ahead},death={death}"
+            f"ahead={ahead},death={death},"
+            f"writer_frame={_thread_frame(writer, EvidenceWriterRuntimeOwnerV1)},"
+            f"spool_frame={_thread_frame(transport, SQLiteEvidenceWriterDaemonV1)}"
         )
         return value if _valid_rollover_state(value) else "unavailable"
     except BaseException:
@@ -285,9 +312,13 @@ class _CloseFault:
                 if tasks:
                     await asyncio.gather(*tasks, return_exceptions=True)
                 if not running._host._closed:
-                    if self.close_boundary == "rollover_settlement.timed_out":
-                        self.rollover_retry = _rollover_state(running)
-                    await composition.retry_owned_close(running)
+                    try:
+                        await composition.retry_owned_close(running)
+                    finally:
+                        # After the retry returns or raises: a real close-stage
+                        # interval past the first snapshot, so progress shows (#634).
+                        if self.close_boundary == "rollover_settlement.timed_out":
+                            self.rollover_retry = _rollover_state(running)
             except BaseException as error:
                 self._failed("close_cleanup", error)
                 raise

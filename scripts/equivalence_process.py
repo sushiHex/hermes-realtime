@@ -83,6 +83,19 @@ _ROLLOVER_WRITER_DEATHS = frozenset({
     "KeyError", "OSError", "TimeoutError", "other",
 })
 _ROLLOVER_MAX_AHEAD = 64
+# Innermost Python function of the dispatcher and spool daemon threads (#634).
+# Idle threads sit in ``wait`` (queue/condition); a spool job runs through
+# ``_run`` -> ``_execute`` -> a spool operation -> its private steps. SQLite and
+# fsync are C calls, so the innermost Python frame is the spool step that made them.
+_ROLLOVER_FRAMES = frozenset({
+    "wait", "get", "get_blocking", "_run", "_execute", "_shutdown", "close",
+    "dispatch_item", "_call_transport", "_submit", "lambda", "_complete_capacity_rollover",
+    "append_record", "append_binding_close", "_append_admitted", "_append", "_write_chain",
+    "_plan_append", "_check_quotas", "_insert_event", "_advance_high_water", "_previous_hash",
+    "_record_hash", "_taint_session", "_record_conflict", "_write_new_file",
+    "create_epoch", "seal_epoch", "rollover_session", "expire_session", "drain_and_close",
+    "commit_revoke_request", "finalize_revoke", "_progress_erasure",
+})
 _ROLLOVER_FIELDS: tuple[tuple[str, frozenset[str]], ...] = (
     ("class", _ROLLOVER_CLASSES),
     ("queued", frozenset({"0", "1", "na"})),
@@ -92,6 +105,8 @@ _ROLLOVER_FIELDS: tuple[tuple[str, frozenset[str]], ...] = (
     ("writer", frozenset({"alive", "dead", "absent"})),
     ("ahead", frozenset({"na", "out", *(str(n) for n in range(_ROLLOVER_MAX_AHEAD + 1))})),
     ("death", _ROLLOVER_WRITER_DEATHS),
+    ("writer_frame", _ROLLOVER_FRAMES | {"other", "na"}),
+    ("spool_frame", _ROLLOVER_FRAMES | {"other", "na"}),
 )
 
 

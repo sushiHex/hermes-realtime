@@ -1524,7 +1524,8 @@ async def test_trace_overflow_wait_timeout_carries_rollover_snapshot() -> None:
         await _wait_for_trace_overflow(runtime, never_overflows, timeout_seconds=0.05)
     assert str(raised.value) == (
         "trace overflow wait timed out [rollover: class=cleared,queued=na,fired=na,"
-        "result=na,active=0,writer=absent,ahead=na,death=none]"
+        "result=na,active=0,writer=absent,ahead=na,death=none,"
+        "writer_frame=na,spool_frame=na]"
     )
 
 

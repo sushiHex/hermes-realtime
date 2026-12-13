@@ -60,7 +60,7 @@ def test_writer_blocked_on_items_ahead_is_candidate_one():
         runtime = _runtime(active=_active(item), writer=writer.owner, queue=writer.queue)
         assert _rollover_state(_running(runtime)) == (
             "class=writer_behind,queued=1,fired=0,result=none,active=1,writer=alive,"
-            "ahead=2,death=none"
+            "ahead=2,death=none,writer_frame=wait,spool_frame=na"
         )
     finally:
         gate.set()
@@ -85,7 +85,7 @@ def test_completion_raising_before_publication_is_candidate_two_with_its_type():
     assert not active[0].ticket.event.is_set()
     assert _rollover_state(_running(runtime)) == (
         "class=completion_raised,queued=1,fired=0,result=none,active=1,writer=dead,"
-        "ahead=out,death=RuntimeError"
+        "ahead=out,death=RuntimeError,writer_frame=na,spool_frame=na"
     )
 
 
@@ -102,10 +102,49 @@ def test_ticket_fired_after_the_deadline_is_a_margin_case():
         runtime = _runtime(active=active, writer=writer.owner, queue=writer.queue)
         assert _rollover_state(_running(runtime)) == (
             "class=late_signal,queued=1,fired=1,result=committed,active=1,writer=alive,"
-            "ahead=out,death=none"
+            "ahead=out,death=none,writer_frame=wait,spool_frame=na"
         )
     finally:
         writer.owner.close(10)
+
+
+def test_spool_daemon_innermost_frame_is_a_fixed_token():
+    from hermes_realtime.evidence.sqlite_spool import SQLiteEvidenceWriterDaemonV1
+    from scripts.owned_close_faults_worker import _rollover_state
+
+    spinning, stop = threading.Event(), [False]
+
+    def _insert_event():
+        # Named like the spool's real innermost step; spins without calling out so
+        # this exact frame stays innermost.
+        spinning.set()
+        while not stop[0]:
+            pass
+
+    def private_helper():
+        spinning.set()
+        while not stop[0]:
+            pass
+
+    item = object()
+    for target, token in ((_insert_event, "_insert_event"), (private_helper, "other")):
+        spinning.clear()
+        stop[0] = False
+        transport = object.__new__(SQLiteEvidenceWriterDaemonV1)
+        transport._thread = threading.Thread(target=target, daemon=True)
+        writer = _Writer(lambda queued: None, [])
+        transport._thread.start()
+        try:
+            assert spinning.wait(10)
+            runtime = _runtime(active=_active(item), writer=writer.owner, queue=writer.queue)
+            runtime._transport = transport
+            state = _rollover_state(_running(runtime))
+            assert state.endswith(f",writer_frame=wait,spool_frame={token}")
+            assert "private" not in state
+        finally:
+            stop[0] = True
+            transport._thread.join(10)
+            writer.owner.close(10)
 
 
 def test_unlisted_writer_death_and_huge_backlog_stay_bounded():
@@ -121,7 +160,9 @@ def test_unlisted_writer_death_and_huge_backlog_stay_bounded():
         writer=SimpleNamespace(is_running=False, failure=PrivateDeath("private")),
         queue=SimpleNamespace(_ordered=queue_items),
     )
-    assert _rollover_state(_running(runtime)).endswith("ahead=64,death=other")
+    assert _rollover_state(_running(runtime)).endswith(
+        "ahead=64,death=other,writer_frame=na,spool_frame=na"
+    )
     assert "private" not in _rollover_state(_running(runtime))
 
 
@@ -214,21 +255,25 @@ async def test_first_and_retry_rollover_state_reach_the_parent_message(tmp_path,
     calls: list[str] = []
     states: list[str] = []
 
-    composition, primary, cleanup = _rollover_composition(records, calls, runtime, lambda: None)
+    def progress_during_retry():
+        # The item leaves the queue and its ticket fires only while the retry close
+        # runs, so only a snapshot taken after the retry can show it (#634).
+        with writer.queue._condition:
+            writer.queue._ordered.clear()
+        active[0].ticket.result = StoreDisposition.COMMITTED
+        active[0].ticket.event.set()
+
+    composition, primary, cleanup = _rollover_composition(
+        records, calls, runtime, progress_during_retry,
+    )
 
     from scripts import owned_close_faults_worker as worker
 
     real_state = worker._rollover_state
 
     def recording_state(value):
+        calls.append("state")
         states.append(real_state(value))
-        if len(states) == 1:
-            # Between the snapshots the item leaves the queue and its ticket fires
-            # only after the first deadline.
-            with writer.queue._condition:
-                writer.queue._ordered.clear()
-            active[0].ticket.result = StoreDisposition.COMMITTED
-            active[0].ticket.event.set()
         return states[-1]
 
     monkeypatch.setattr(worker, "_rollover_state", recording_state)
@@ -245,14 +290,14 @@ async def test_first_and_retry_rollover_state_reach_the_parent_message(tmp_path,
         writer.owner.close(10)
     assert raised.value is cleanup
     assert cleanup.__context__ is primary
-    assert calls == ["close", "snapshot", "retry"]
+    assert calls == ["close", "snapshot", "state", "retry", "state"]
     first = (
         "class=writer_behind,queued=1,fired=0,result=none,active=1,writer=alive,"
-        "ahead=0,death=none"
+        "ahead=0,death=none,writer_frame=wait,spool_frame=na"
     )
     retry = (
         "class=late_signal,queued=1,fired=1,result=committed,active=1,writer=alive,"
-        "ahead=out,death=none"
+        "ahead=out,death=none,writer_frame=wait,spool_frame=na"
     )
     assert states == [first, retry]
     value = _failure_observation("owned_close_faults", cleanup, 120)
