@@ -5780,6 +5780,73 @@ def test_recall_waits_for_the_completion_announcement_terminal_before_input(
     assert journey.tracker.current["outcome"] == "completed"
 
 
+async def _real_announcement_events(first_sequence: int) -> list[dict]:
+    """Browser events the runtime really publishes for one proactive announcement.
+
+    StreamingSpeechLoop.announce runs _run_turn with transcript=None, the same path as
+    _announce_idle_update (streaming.py), which never emits first_foreground_token
+    (streaming.py, "segment_count == 1 and transcript is not None"). The loop's
+    observer is the real BrowserEventProjection.publish.
+    """
+    from hermes_realtime.client.projection import BrowserEventProjection
+    from hermes_realtime.conversation import (
+        ConversationContextStore,
+        ForegroundTurnCoordinator,
+        StreamingSpeechLoop,
+    )
+    from hermes_realtime.speech import DeliveredSpeechLedger
+    from tests.conversation.test_streaming import (
+        InferenceCallProbe,
+        RecordingPlayback,
+        SegmentSynthesizer,
+    )
+
+    projection = BrowserEventProjection()
+    loop = StreamingSpeechLoop(
+        context=ConversationContextStore(),
+        foreground=ForegroundTurnCoordinator(),
+        inference=InferenceCallProbe(),
+        synthesizer=SegmentSynthesizer(),
+        playback=RecordingPlayback(),
+        ledger=DeliveredSpeechLedger(),
+        observer=projection.publish,
+    )
+    try:
+        assert await loop.announce("update_announcement", "PRIVATE finished.") is True
+    finally:
+        await loop.close()
+    published = projection.events_after(0)
+    assert "first_foreground_token" not in {item.kind for item in published}
+    return [
+        event(first_sequence + index, item.kind, **dict(item.data))
+        for index, item in enumerate(published)
+    ]
+
+
+def test_recall_binds_a_real_proactive_announcement_without_a_first_token(
+    tmp_path, monkeypatch
+):
+    import scripts.native_typed_journey as client
+
+    # Short bound: a binding that misses the real announcement fails fast, not in 90 s.
+    monkeypatch.setattr(client, "_ANNOUNCEMENT_TIMEOUT", 1.0)
+    events = asyncio.run(_real_announcement_events(4))
+    assert events[-1]["kind"] == "assistant_turn_completed"
+    journey, steps, inputs, after = _recall_journey(tmp_path, monkeypatch, [events])
+
+    async def scenario():
+        for step in steps:
+            await journey.step(step)
+
+    asyncio.run(scenario())
+    assert inputs[1] == after
+    row = journey.announcements["steps"]["recall"]
+    assert row == {
+        "terminal": "completed", "deliveredSegments": 1, "totalSegments": 1, "turns": 1,
+    }
+    assert "PRIVATE" not in json.dumps(journey.announcements)
+
+
 def test_announcement_count_covers_unsolicited_turns_after_recall(tmp_path, monkeypatch):
     first, second = (
         {"turnId": "opaque_A", "turnGeneration": 2},

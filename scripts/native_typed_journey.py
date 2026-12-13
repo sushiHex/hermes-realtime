@@ -998,9 +998,12 @@ class EventTracker:
         # from none. `speak` is the live trace of the synthetic-microphone step, if any.
         self.open_turns: set[tuple[str, int]] = set()
         self.speak: SpeakTrace | None = None
-        # Per foreground turn, from its first token: [token event, generated segments,
-        # delivered segments, terminal kind or None]. Counts only; never text.
+        # Per assistant turn, from its first turn-scoped event: [that event, generated
+        # segments, delivered segments, terminal kind or None]. Counts only; never text.
+        # Not keyed on first_foreground_token: a proactive announcement (transcript=None
+        # in StreamingSpeechLoop._run_turn) never emits one.
         self.turn_facts: dict[tuple[str, int], list[Any]] = {}
+        self.turn_facts_overflow = False
         # Browser sequence of each task's first terminal task_state or task_result.
         self.task_terminal_events: dict[str, int] = {}
 
@@ -1008,7 +1011,7 @@ class EventTracker:
         """Foreground turns that began after ``task`` settled and no step input bound.
 
         The completion announcement is such a turn; the protocol names no turn origin, so
-        this is the driver's own conservative binding, in first-token order.
+        this is the driver's own conservative binding, in first-event order.
         """
         settled = self.task_terminal_events.get(task)
         bound = {record["pair"] for record in self.records}
@@ -1018,8 +1021,15 @@ class EventTracker:
     def _observe_turn(
         self, kind: str, data: dict[str, Any], seq: int, pair: tuple[str, int]
     ) -> None:
-        if kind == "first_foreground_token" and pair not in self.turn_facts:
-            require(len(self.turn_facts) < 128, "journey_identity_bound")
+        assistant = kind in _SPEAK_LIFECYCLE or (
+            kind == "transcript_final" and data.get("role") == "assistant"
+        )
+        if assistant and pair not in self.turn_facts:
+            if len(self.turn_facts) >= 128:
+                # Optional evidence never adds a failure to an observation that the
+                # existing bounds admit; an announcement wait refuses on this flag.
+                self.turn_facts_overflow = True
+                return
             self.turn_facts[pair] = [seq, 0, 0, None]
         facts = self.turn_facts.get(pair)
         if facts is None or facts[3] is not None:
@@ -1352,8 +1362,10 @@ class Journey:
         Synchronous and called before cleanup, whose own command turns are not the run's.
         """
         for label, task in self.announcement_tasks.items():
-            self.announcements["steps"][label]["turnsThroughEnd"] = len(
-                self.tracker.announcement(task)
+            # None when the bounded turn record overflowed: the count would be a floor.
+            self.announcements["steps"][label]["turnsThroughEnd"] = (
+                None if self.tracker.turn_facts_overflow
+                else len(self.tracker.announcement(task))
             )
 
     async def await_announcement(self, label: str, task_label: str) -> None:
@@ -1371,6 +1383,7 @@ class Journey:
         self.announcement_tasks[label] = task
 
         def settled() -> bool:
+            require(not self.tracker.turn_facts_overflow, "journey_announcement_bound")
             turns = self.tracker.announcement(task)
             if turns:
                 _, total, delivered, terminal = turns[0]
