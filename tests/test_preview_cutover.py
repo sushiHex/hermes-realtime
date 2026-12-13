@@ -4,6 +4,7 @@ import ast
 import hashlib
 import inspect
 import json
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -1116,14 +1117,19 @@ def _sha256(path: Path) -> str:
 
 
 def _abandoned_previous(
-    tmp_path: Path, plan_path: Path, *, journal: object = "empty", policy: object = None
+    tmp_path: Path,
+    plan_path: Path,
+    *,
+    journal: object = "empty",
+    policy: object = None,
+    extra_ports: dict[str, int] | None = None,
 ) -> Path:
     """A run directory as `serve` leaves it when its owner dies before writing a receipt."""
     previous = tmp_path / "previous"
     (previous / "state").mkdir(parents=True)
     previous_plan = json.loads(plan_path.read_text(encoding="utf-8"))
     previous_plan["output"] = str(previous)
-    previous_plan["ports"] = dict(_ABANDONED_PORTS)
+    previous_plan["ports"] = {**_ABANDONED_PORTS, **(extra_ports or {})}
     if policy is not None:
         previous_plan["readiness_policy"] = policy
     (previous / "plan.private.json").write_text(json.dumps(previous_plan), encoding="utf-8")
@@ -3163,3 +3169,162 @@ def test_make_speech_receipt_refuses_a_linked_moonshine_file(tmp_path):
 
     with pytest.raises(ValueError, match="speech_asset_link"):
         preview_cutover.make_speech_receipt(plan)
+
+
+# ---- #652: UDP media port and previous-run media listeners -------------------------------
+
+
+def _ephemeral_udp_socket() -> socket.socket:
+    held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    held.bind(("127.0.0.1", 0))
+    return held
+
+
+def _free_udp_port() -> int:
+    held = _ephemeral_udp_socket()
+    try:
+        return int(held.getsockname()[1])
+    finally:
+        held.close()
+
+
+def _media_plan(tmp_path: Path, tcp: int, udp: int) -> preview_cutover.PreviewPlanV1:
+    path, _ = _plan(tmp_path)
+    value = json.loads(path.read_text())
+    value["ports"].update({"livekit": 17880, "livekit_rtc_tcp": tcp, "livekit_rtc_udp": udp})
+    path.write_text(json.dumps(value))
+    return preview_cutover.load_plan(path)
+
+
+def test_udp_probe_reports_a_real_bound_socket_and_a_free_port():
+    held = _ephemeral_udp_socket()
+    try:
+        taken = int(held.getsockname()[1])
+        assert preview_cutover._udp_bound(taken) is True
+        assert preview_cutover._bound_udp_count([taken, taken]) == 1
+    finally:
+        held.close()
+    assert preview_cutover._udp_bound(taken) is False
+
+
+def test_plan_without_media_ports_checks_no_udp_port(tmp_path):
+    path, _ = _plan(tmp_path)
+    plan = preview_cutover.load_plan(path)
+
+    assert preview_cutover._checked_udp_ports(plan) == []
+
+
+def _normal_stop_previous(
+    tmp_path: Path, monkeypatch, receipt_patch: dict[str, object]
+) -> Path:
+    previous = tmp_path / "previous-normal"
+    (previous / "state").mkdir(parents=True)
+    receipt: dict[str, object] = {
+        "version": 1, "category": "stopped", "cleanup_settled": True, "cleanup_failed": False,
+        "owned_survivor_count": 0, "remaining_owned_listeners": 0,
+        "protected_listeners_unchanged": True, "ports": [59876, 59877, 7880, 28765],
+    }
+    receipt.update(receipt_patch)
+    (previous / "result-receipt.private.json").write_text(json.dumps(receipt), encoding="utf-8")
+    (previous / "pids.json").write_text(
+        json.dumps({"gateway": 101, "host": 102, "livekit": 103}), encoding="utf-8"
+    )
+    (previous / "supervisor.pid.private.txt").write_text("104\n", encoding="ascii")
+    (previous / "state" / "hermes-runs-v1.json").write_text(
+        json.dumps({"version": 1, "pending": [], "admitted": []}), encoding="utf-8"
+    )
+    monkeypatch.setattr(preview_cutover, "_started_at", lambda _pid: None)
+    return previous
+
+
+def test_normal_stop_accepts_released_previous_media_ports(tmp_path, monkeypatch):
+    tcp, udp = _free_udp_port(), _free_udp_port()
+    plan = _media_plan(tmp_path, 17891, 17892)
+    previous = _normal_stop_previous(
+        tmp_path, monkeypatch, {"livekit_media_ports": [tcp, udp]}
+    )
+    monkeypatch.setattr(preview_cutover, "_listener_rows", lambda _port: [])
+
+    assert preview_cutover.verify_normal_stop(previous, plan)["category"] == (
+        "normal_stop_verified"
+    )
+
+
+def test_normal_stop_refuses_previous_media_udp_still_held(tmp_path, monkeypatch):
+    plan = _media_plan(tmp_path, 17891, 17892)
+    held = _ephemeral_udp_socket()
+    try:
+        previous = _normal_stop_previous(
+            tmp_path,
+            monkeypatch,
+            {"livekit_media_ports": [_free_udp_port(), int(held.getsockname()[1])]},
+        )
+        monkeypatch.setattr(preview_cutover, "_listener_rows", lambda _port: [])
+
+        with pytest.raises(ValueError, match="previous_listener_alive"):
+            preview_cutover.verify_normal_stop(previous, plan)
+    finally:
+        held.close()
+
+
+def test_normal_stop_refuses_previous_media_tcp_still_listening(tmp_path, monkeypatch):
+    plan = _media_plan(tmp_path, 17891, 17892)
+    tcp = _free_udp_port()
+    previous = _normal_stop_previous(
+        tmp_path, monkeypatch, {"livekit_media_ports": [tcp, _free_udp_port()]}
+    )
+    monkeypatch.setattr(
+        preview_cutover, "_listener_rows", lambda port: [("synthetic", 1)] if port == tcp else []
+    )
+
+    with pytest.raises(ValueError, match="previous_listener_alive"):
+        preview_cutover.verify_normal_stop(previous, plan)
+
+
+def test_normal_stop_refuses_the_new_plans_udp_media_port_in_use(tmp_path, monkeypatch):
+    held = _ephemeral_udp_socket()
+    try:
+        plan = _media_plan(tmp_path, 17891, int(held.getsockname()[1]))
+        previous = _normal_stop_previous(tmp_path, monkeypatch, {})
+        monkeypatch.setattr(preview_cutover, "_listener_rows", lambda _port: [])
+
+        with pytest.raises(ValueError, match="previous_listener_alive"):
+            preview_cutover.verify_normal_stop(previous, plan)
+    finally:
+        held.close()
+
+
+@pytest.mark.parametrize(
+    "media", [[17891], [17891, 17891], [17891, "17892"], [80, 17892], [True, 17892], "x"]
+)
+def test_normal_stop_refuses_malformed_previous_media_ports(tmp_path, monkeypatch, media):
+    plan = _media_plan(tmp_path, 17891, 17892)
+    previous = _normal_stop_previous(tmp_path, monkeypatch, {"livekit_media_ports": media})
+    monkeypatch.setattr(preview_cutover, "_listener_rows", lambda _port: [])
+
+    with pytest.raises(ValueError, match="previous_media_ports_shape"):
+        preview_cutover.verify_normal_stop(previous, plan)
+
+
+@pytest.mark.parametrize("which", ["tcp", "udp"])
+def test_abandoned_run_refuses_previous_media_port_still_held(tmp_path, monkeypatch, which):
+    plan_path, _ = _plan(tmp_path)
+    plan = preview_cutover.load_plan(plan_path)
+    tcp = _free_udp_port()
+    held = _ephemeral_udp_socket()
+    try:
+        udp = int(held.getsockname()[1]) if which == "udp" else _free_udp_port()
+        previous = _abandoned_previous(
+            tmp_path, plan_path, extra_ports={"livekit_rtc_tcp": tcp, "livekit_rtc_udp": udp}
+        )
+        monkeypatch.setattr(preview_cutover, "_started_at", lambda _pid: None)
+        monkeypatch.setattr(
+            preview_cutover,
+            "_listener_rows",
+            lambda port: [("synthetic", 1)] if which == "tcp" and port == tcp else [],
+        )
+
+        with pytest.raises(ValueError, match="previous_listener_alive"):
+            preview_cutover.verify_previous_stop(previous, plan)
+    finally:
+        held.close()
