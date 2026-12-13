@@ -3196,6 +3196,12 @@ def _media_plan(tmp_path: Path, tcp: int, udp: int) -> preview_cutover.PreviewPl
     return preview_cutover.load_plan(path)
 
 
+_REAL_NETSTAT = pytest.mark.skipif(
+    sys.platform != "win32", reason="enumerates real Windows netstat UDP rows"
+)
+
+
+@_REAL_NETSTAT
 def test_wildcard_bound_udp_socket_is_observed_and_release_is_seen():
     held = _ephemeral_udp_socket()
     try:
@@ -3225,6 +3231,8 @@ def test_udp_rows_parse_every_local_address_on_the_port(monkeypatch):
         assert command[:3] == ["netstat", "-ano", "-p"]
         return subprocess.CompletedProcess(command, 0, stdout=_NETSTAT_UDP[command[3]])
 
+    # CREATE_NO_WINDOW exists only on Windows; the parser test must also run elsewhere.
+    monkeypatch.setattr(lookup_backend_task.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
     monkeypatch.setattr(lookup_backend_task.subprocess, "run", run)
 
     assert lookup_backend_task.udp_rows(7882) == [
@@ -3265,6 +3273,7 @@ def _normal_stop_previous(
     return previous
 
 
+@_REAL_NETSTAT
 def test_normal_stop_accepts_released_previous_media_ports(tmp_path, monkeypatch):
     tcp, udp = _free_udp_port(), _free_udp_port()
     plan = _media_plan(tmp_path, 17891, 17892)
@@ -3278,6 +3287,7 @@ def test_normal_stop_accepts_released_previous_media_ports(tmp_path, monkeypatch
     )
 
 
+@_REAL_NETSTAT
 def test_normal_stop_refuses_previous_media_udp_still_held(tmp_path, monkeypatch):
     plan = _media_plan(tmp_path, 17891, 17892)
     held = _ephemeral_udp_socket()
@@ -3295,6 +3305,7 @@ def test_normal_stop_refuses_previous_media_udp_still_held(tmp_path, monkeypatch
         held.close()
 
 
+@_REAL_NETSTAT
 def test_normal_stop_refuses_previous_media_tcp_still_listening(tmp_path, monkeypatch):
     plan = _media_plan(tmp_path, 17891, 17892)
     tcp = _free_udp_port()
@@ -3309,6 +3320,7 @@ def test_normal_stop_refuses_previous_media_tcp_still_listening(tmp_path, monkey
         preview_cutover.verify_normal_stop(previous, plan)
 
 
+@_REAL_NETSTAT
 def test_normal_stop_refuses_the_new_plans_udp_media_port_in_use(tmp_path, monkeypatch):
     held = _ephemeral_udp_socket()
     try:
@@ -3335,6 +3347,7 @@ def test_normal_stop_refuses_malformed_previous_media_ports(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("which", ["tcp", "udp"])
+@_REAL_NETSTAT
 def test_abandoned_run_refuses_previous_media_port_still_held(tmp_path, monkeypatch, which):
     plan_path, _ = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)
