@@ -3176,7 +3176,7 @@ def test_make_speech_receipt_refuses_a_linked_moonshine_file(tmp_path):
 
 def _ephemeral_udp_socket() -> socket.socket:
     held = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    held.bind(("127.0.0.1", 0))
+    held.bind(("0.0.0.0", 0))
     return held
 
 
@@ -3196,15 +3196,43 @@ def _media_plan(tmp_path: Path, tcp: int, udp: int) -> preview_cutover.PreviewPl
     return preview_cutover.load_plan(path)
 
 
-def test_udp_probe_reports_a_real_bound_socket_and_a_free_port():
+def test_wildcard_bound_udp_socket_is_observed_and_release_is_seen():
     held = _ephemeral_udp_socket()
     try:
         taken = int(held.getsockname()[1])
-        assert preview_cutover._udp_bound(taken) is True
-        assert preview_cutover._bound_udp_count([taken, taken]) == 1
+        assert preview_cutover._bound_udp_count([taken, taken]) >= 1
     finally:
         held.close()
-    assert preview_cutover._udp_bound(taken) is False
+    assert preview_cutover._bound_udp_count([taken]) == 0
+
+
+_NETSTAT_UDP = {
+    "udp": (
+        "\nActive Connections\n\n  Proto  Local Address          Foreign Address        State\n"
+        "  UDP    0.0.0.0:7882           *:*                                    4242\n"
+        "  UDP    192.168.1.5:7882       *:*                                    4242\n"
+        "  UDP    127.0.0.1:17882        *:*                                    77\n"
+        "  TCP    127.0.0.1:7882         0.0.0.0:0              LISTENING       9\n"
+    ),
+    "udpv6": "  UDP    [::]:7882              *:*                                    4242\n",
+}
+
+
+def test_udp_rows_parse_every_local_address_on_the_port(monkeypatch):
+    from scripts import lookup_backend_task
+
+    def run(command, **_kwargs):
+        assert command[:3] == ["netstat", "-ano", "-p"]
+        return subprocess.CompletedProcess(command, 0, stdout=_NETSTAT_UDP[command[3]])
+
+    monkeypatch.setattr(lookup_backend_task.subprocess, "run", run)
+
+    assert lookup_backend_task.udp_rows(7882) == [
+        ("0.0.0.0", 4242), ("192.168.1.5", 4242), ("[::]", 4242),
+    ]
+    assert lookup_backend_task.udp_rows(17882) == [("127.0.0.1", 77)]
+    assert lookup_backend_task.udp_rows(788) == []
+
 
 
 def test_plan_without_media_ports_checks_no_udp_port(tmp_path):

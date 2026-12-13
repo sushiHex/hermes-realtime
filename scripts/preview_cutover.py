@@ -168,28 +168,16 @@ def _checked_ports(plan: PreviewPlanV1) -> list[int]:
     return ports if media is None else ports + [media[0]]
 
 
-def _udp_bound(port: int) -> bool:
-    """UDP has no listener row: a loopback bind probe is the observation; probe failure raises."""
-    import errno
-    import socket
+def _udp_rows(port: int) -> list[tuple[str, int]]:
+    from scripts.lookup_backend_task import udp_rows
 
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.bind(("127.0.0.1", port))
-    except OSError as error:
-        # 10048 WSAEADDRINUSE and 10013 WSAEACCES (exclusive owner) on Windows.
-        if error.errno in {errno.EADDRINUSE, errno.EACCES} or getattr(error, "winerror", 0) in {
-            10048, 10013,
-        }:
-            return True
-        raise
-    finally:
-        probe.close()
-    return False
+    rows: list[tuple[str, int]] = udp_rows(port)
+    return rows
 
 
 def _bound_udp_count(ports: Any) -> int:
-    return sum(1 for port in sorted(set(ports)) if _udp_bound(port))
+    """Kernel-bound UDP endpoints (any local address) on the given ports."""
+    return sum(len(_udp_rows(port)) for port in sorted(set(ports)))
 
 
 def _checked_udp_ports(plan: PreviewPlanV1) -> list[int]:
