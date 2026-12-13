@@ -128,6 +128,8 @@ _CONFIRM_LIVE_RUN = {"queued", "running", "waiting_for_approval"}
 _SPEAK_RATE, _SPEAK_FRAME_SAMPLES = 48_000, 480  # 10 ms mono frames
 _SPEAK_LEAD_FRAMES, _SPEAK_TRAIL_FRAMES = 30, 100  # bounded silence: 0.3 s and 1.0 s
 _SPEAK_FRAME_SECONDS = 0.01  # real-time pace
+# Bound on a recall step's wait for the completion announcement to begin and end.
+_ANNOUNCEMENT_TIMEOUT = 90.0
 _SPEAK_RMS_THRESHOLD = 300  # a received frame below this RMS is silence
 _SPEAK_MIN_AUDIO_MS = 50  # non-silent agent PCM required inside the response window
 _SPEAK_SETTLE_SECONDS, _SPEAK_SETTLE_TIMEOUT = 1.0, 20.0
@@ -996,6 +998,48 @@ class EventTracker:
         # from none. `speak` is the live trace of the synthetic-microphone step, if any.
         self.open_turns: set[tuple[str, int]] = set()
         self.speak: SpeakTrace | None = None
+        # Per assistant turn, from its first turn-scoped event: [that event, generated
+        # segments, delivered segments, terminal kind or None]. Counts only; never text.
+        # Not keyed on first_foreground_token: a proactive announcement (transcript=None
+        # in StreamingSpeechLoop._run_turn) never emits one.
+        self.turn_facts: dict[tuple[str, int], list[Any]] = {}
+        self.turn_facts_overflow = False
+        # Browser sequence of each task's first terminal task_state or task_result.
+        self.task_terminal_events: dict[str, int] = {}
+
+    def announcement(self, task: str) -> list[list[Any]]:
+        """Foreground turns that began after ``task`` settled and no step input bound.
+
+        The completion announcement is such a turn; the protocol names no turn origin, so
+        this is the driver's own conservative binding, in first-event order.
+        """
+        settled = self.task_terminal_events.get(task)
+        bound = {record["pair"] for record in self.records}
+        return [facts for pair, facts in self.turn_facts.items()
+                if settled is not None and facts[0] > settled and pair not in bound]
+
+    def _observe_turn(
+        self, kind: str, data: dict[str, Any], seq: int, pair: tuple[str, int]
+    ) -> None:
+        assistant = kind in _SPEAK_LIFECYCLE or (
+            kind == "transcript_final" and data.get("role") == "assistant"
+        )
+        if assistant and pair not in self.turn_facts:
+            if len(self.turn_facts) >= 128:
+                # Optional evidence never adds a failure to an observation that the
+                # existing bounds admit; an announcement wait refuses on this flag.
+                self.turn_facts_overflow = True
+                return
+            self.turn_facts[pair] = [seq, 0, 0, None]
+        facts = self.turn_facts.get(pair)
+        if facts is None or facts[3] is not None:
+            return
+        if kind == "assistant_text_generated":
+            facts[1] += 1
+        elif kind == "transcript_final" and data.get("role") == "assistant":
+            facts[2] += 1
+        elif kind in {"assistant_turn_completed", "assistant_turn_interrupted"}:
+            facts[3] = kind.removeprefix("assistant_turn_")
 
     def begin(self, label: str, sequence: int, text: str) -> None:
         require(len(self.turns) < 12, "journey_turn_bound")
@@ -1091,6 +1135,8 @@ class EventTracker:
                 )
                 require(identity in self.tasks or len(self.tasks) < 12, "journey_task_bound")
                 self.tasks[identity] = status
+                if status in TERMINAL:
+                    self.task_terminal_events.setdefault(identity, seq)
                 if (kind == "task_state" and status in {"cancelling", "interrupted"}
                         and self.current is not None):
                     # Measured phase only; cleanup runs with no current step.
@@ -1108,6 +1154,8 @@ class EventTracker:
                 self.open_turns.add(pair)
             elif valid_pair and kind in {"assistant_turn_completed", "assistant_turn_interrupted"}:
                 self.open_turns.discard(pair)
+            if valid_pair:
+                self._observe_turn(kind, data, seq, pair)
             if self.speak is not None:
                 self.speak.observe(kind, data, seq, pair if valid_pair else None)
             if self.current is None:
@@ -1304,6 +1352,49 @@ class Journey:
         self.sequence = 0
         self.voice: SyntheticVoice | None = None
         self.speak_receipt: dict[str, Any] | None = None
+        # Per recall step: the completion announcement's terminal kind and segment counts.
+        self.announcements: dict[str, Any] = {"version": 1, "steps": {}}
+        self.announcement_tasks: dict[str, str] = {}
+
+    def record_announcement_totals(self) -> None:
+        """Count every unsolicited post-terminal turn of the run, for "exactly once".
+
+        Synchronous and called before cleanup, whose own command turns are not the run's.
+        """
+        for label, task in self.announcement_tasks.items():
+            # None when the bounded turn record overflowed: the count would be a floor.
+            self.announcements["steps"][label]["turnsThroughEnd"] = (
+                None if self.tracker.turn_facts_overflow
+                else len(self.tracker.announcement(task))
+            )
+
+    async def await_announcement(self, label: str, task_label: str) -> None:
+        """Wait, bounded, for the task's completion announcement to reach a terminal.
+
+        Without this the recall input interrupts the announcement and criterion (b) is
+        undecidable. Records the first announcement turn's terminal kind and its
+        delivered/total segment counts, and the number of such turns; never text.
+        """
+        task, _ = self.bindings[task_label]
+        row: dict[str, Any] = {
+            "terminal": None, "deliveredSegments": 0, "totalSegments": 0, "turns": 0,
+        }
+        self.announcements["steps"][label] = row
+        self.announcement_tasks[label] = task
+
+        def settled() -> bool:
+            require(not self.tracker.turn_facts_overflow, "journey_announcement_bound")
+            turns = self.tracker.announcement(task)
+            if turns:
+                _, total, delivered, terminal = turns[0]
+                row.update(terminal=terminal, deliveredSegments=delivered,
+                           totalSegments=total, turns=len(turns))
+            return bool(turns) and row["terminal"] is not None
+
+        try:
+            await self.wait(settled, _ANNOUNCEMENT_TIMEOUT)
+        except TimeoutError:
+            require(False, "journey_announcement_timeout")
 
     async def request(self, route: str, payload: dict | None = None) -> dict:
         code, value = await asyncio.to_thread(
@@ -2184,6 +2275,7 @@ class Journey:
             return
         if kind == "recall":
             await self.collect(step["task"])
+            await self.await_announcement(label, step["task"])
         if kind == "dispatch":
             require(
                 all(self.tracker.tasks.get(task) in TERMINAL for task, _ in self.bindings.values()),
@@ -2376,6 +2468,8 @@ async def execute(options, steps, receipt) -> None:
             # Diagnosis only, captured synchronously before cleanup acts: no await and no
             # native read may precede mandatory cleanup, and it never changes a verdict.
             with contextlib.suppress(Exception):
+                journey.record_announcement_totals()
+            with contextlib.suppress(Exception):
                 diagnostics = _journey_diagnostics(
                     journey.tracker, journey.bindings, journey.pre_cleanup_tasks(),
                 )
@@ -2408,6 +2502,8 @@ async def execute(options, steps, receipt) -> None:
                 receipt["taskFailures"] = journey.failures
             if journey.speak_receipt is not None:
                 receipt["speak"] = journey.speak_receipt
+            if journey.announcements["steps"]:
+                receipt["announcements"] = journey.announcements
             if diagnostics is not None:
                 receipt["diagnostics"] = diagnostics
         if receipt["outcome"] == "completed":

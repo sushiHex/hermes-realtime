@@ -5691,3 +5691,208 @@ def test_reply_diagnostics_distinguish_binding_ambiguity_without_identifiers(sha
     assert set(detail) == {"reason", "events", "pairs", "assistantFinals", "readbackFinals"}
     assert all(type(detail[k]) is int and 0 <= detail[k] <= 512 for k in detail if k != "reason")
     assert "PRIVATE" not in json.dumps(detail)
+
+
+def _recall_journey(tmp_path, monkeypatch, announcement_batches):
+    import scripts.native_typed_journey as client
+
+    run, task = "run_" + "a" * 32, "task_synthetic"
+    options = SimpleNamespace(
+        preview_dir=tmp_path, native_profile=tmp_path, api_origin="http://127.0.0.1:1"
+    )
+    journey = Journey(options, {"expiresInSeconds": 3600}, "secret")
+    monkeypatch.setattr(client, "read_journal", lambda _: ({run}, 0))
+    monkeypatch.setattr(
+        client,
+        "NativeRunWitness",
+        lambda *a, **kw: SimpleNamespace(
+            read=lambda: {"terminal": "completed", "toolCalls": [], "pairSuccess": False}
+        ),
+    )
+    dispatch = [
+        event(1, "typed_input_admitted", inputSequence=1, bindingGeneration=7),
+        event(2, "task_state", taskId=task, status="active"),
+        event(3, "task_result", taskId=task, status="completed"),
+    ]
+    after = 3 + sum(len(batch) for batch in announcement_batches)
+    reply = [
+        event(after + 1, "transcript_final", role="user", text="What did it find"),
+        event(after + 2, "typed_input_admitted", inputSequence=2, bindingGeneration=7),
+        event(after + 3, "first_foreground_token", turnId="opaque_R", turnGeneration=3),
+        event(after + 4, "assistant_text_generated", turnId="opaque_R", turnGeneration=3),
+        event(after + 5, "assistant_turn_completed", turnId="opaque_R", turnGeneration=3,
+              inputSequence=2, bindingGeneration=7),
+    ]
+    pending = [dispatch, *announcement_batches]
+    inputs: list[int] = []
+
+    async def request(route, payload=None):
+        if route == "input":
+            inputs.append(journey.tracker.cursor)
+            if payload["sequence"] == 2:
+                pending.append(reply)
+            return {}
+        if route == "events":
+            return {"version": 2, "events": pending.pop(0) if pending else []}
+        return {}
+
+    journey.request = request
+    steps = (
+        {"kind": "dispatch", "label": "lookup", "text": "Synthetic lookup"},
+        {"kind": "recall", "label": "recall", "task": "lookup", "text": "What did it find"},
+    )
+    return journey, steps, inputs, after
+
+
+@pytest.mark.parametrize("outcome", ["completed", "interrupted"])
+def test_recall_waits_for_the_completion_announcement_terminal_before_input(
+    tmp_path, monkeypatch, outcome
+):
+    pair = {"turnId": "opaque_A", "turnGeneration": 2}
+    announcement = [
+        [
+            event(4, "first_foreground_token", **pair),
+            event(5, "assistant_text_generated", **pair, text="PRIVATE one"),
+            event(6, "transcript_final", role="assistant", text="PRIVATE one", **pair),
+            event(7, "assistant_text_generated", **pair, text="PRIVATE two"),
+        ],
+        [],
+        [event(8, "assistant_turn_" + outcome, **pair)],
+    ]
+    journey, steps, inputs, after = _recall_journey(tmp_path, monkeypatch, announcement)
+
+    async def scenario():
+        for step in steps:
+            await journey.step(step)
+
+    asyncio.run(scenario())
+    # The recall input is sent only after the announcement's terminal was consumed.
+    assert inputs[1] == after
+    assert journey.announcements == {
+        "version": 1,
+        "steps": {
+            "recall": {
+                "terminal": outcome, "deliveredSegments": 1, "totalSegments": 2, "turns": 1,
+            }
+        },
+    }
+    assert "PRIVATE" not in json.dumps(journey.announcements)
+    assert journey.tracker.current["outcome"] == "completed"
+
+
+async def _real_announcement_events(first_sequence: int) -> list[dict]:
+    """Browser events the runtime really publishes for one proactive announcement.
+
+    StreamingSpeechLoop.announce runs _run_turn with transcript=None, the same path as
+    _announce_idle_update (streaming.py), which never emits first_foreground_token
+    (streaming.py, "segment_count == 1 and transcript is not None"). The loop's
+    observer is the real BrowserEventProjection.publish.
+    """
+    from hermes_realtime.client.projection import BrowserEventProjection
+    from hermes_realtime.conversation import (
+        ConversationContextStore,
+        ForegroundTurnCoordinator,
+        StreamingSpeechLoop,
+    )
+    from hermes_realtime.speech import DeliveredSpeechLedger
+    from tests.conversation.test_streaming import (
+        InferenceCallProbe,
+        RecordingPlayback,
+        SegmentSynthesizer,
+    )
+
+    projection = BrowserEventProjection()
+    loop = StreamingSpeechLoop(
+        context=ConversationContextStore(),
+        foreground=ForegroundTurnCoordinator(),
+        inference=InferenceCallProbe(),
+        synthesizer=SegmentSynthesizer(),
+        playback=RecordingPlayback(),
+        ledger=DeliveredSpeechLedger(),
+        observer=projection.publish,
+    )
+    try:
+        assert await loop.announce("update_announcement", "PRIVATE finished.") is True
+    finally:
+        await loop.close()
+    published = projection.events_after(0)
+    assert "first_foreground_token" not in {item.kind for item in published}
+    return [
+        event(first_sequence + index, item.kind, **dict(item.data))
+        for index, item in enumerate(published)
+    ]
+
+
+def test_recall_binds_a_real_proactive_announcement_without_a_first_token(
+    tmp_path, monkeypatch
+):
+    import scripts.native_typed_journey as client
+
+    # Short bound: a binding that misses the real announcement fails fast, not in 90 s.
+    monkeypatch.setattr(client, "_ANNOUNCEMENT_TIMEOUT", 1.0)
+    events = asyncio.run(_real_announcement_events(4))
+    assert events[-1]["kind"] == "assistant_turn_completed"
+    journey, steps, inputs, after = _recall_journey(tmp_path, monkeypatch, [events])
+
+    async def scenario():
+        for step in steps:
+            await journey.step(step)
+
+    asyncio.run(scenario())
+    assert inputs[1] == after
+    row = journey.announcements["steps"]["recall"]
+    assert row == {
+        "terminal": "completed", "deliveredSegments": 1, "totalSegments": 1, "turns": 1,
+    }
+    assert "PRIVATE" not in json.dumps(journey.announcements)
+
+
+def test_announcement_count_covers_unsolicited_turns_after_recall(tmp_path, monkeypatch):
+    first, second = (
+        {"turnId": "opaque_A", "turnGeneration": 2},
+        {"turnId": "opaque_C", "turnGeneration": 4},
+    )
+    announcement = [[
+        event(4, "first_foreground_token", **first),
+        event(5, "assistant_text_generated", **first),
+        event(6, "transcript_final", role="assistant", text="PRIVATE", **first),
+        event(7, "assistant_turn_completed", **first),
+    ]]
+    journey, steps, _, after = _recall_journey(tmp_path, monkeypatch, announcement)
+
+    async def scenario():
+        for step in steps:
+            await journey.step(step)
+        # A repeated unsolicited announcement after the recall reply.
+        journey.tracker.consume([
+            event(after + 6, "first_foreground_token", **second),
+            event(after + 7, "assistant_turn_completed", **second),
+        ])
+
+    asyncio.run(scenario())
+    journey.record_announcement_totals()
+    row = journey.announcements["steps"]["recall"]
+    assert row["turns"] == 1  # observed when the recall proceeded
+    assert row["turnsThroughEnd"] == 2  # every unsolicited post-terminal turn of the run
+    assert row["terminal"] == "completed" and row["deliveredSegments"] == 1
+
+
+def test_recall_fails_closed_when_no_announcement_reaches_a_terminal(tmp_path, monkeypatch):
+    import scripts.native_typed_journey as client
+
+    monkeypatch.setattr(client, "_ANNOUNCEMENT_TIMEOUT", 0.3)
+    pair = {"turnId": "opaque_A", "turnGeneration": 2}
+    journey, steps, inputs, _ = _recall_journey(
+        tmp_path, monkeypatch, [[event(4, "first_foreground_token", **pair)]]
+    )
+
+    async def scenario():
+        for step in steps:
+            await journey.step(step)
+
+    with pytest.raises(ValueError, match="journey_announcement_timeout"):
+        asyncio.run(scenario())
+    assert len(inputs) == 1  # the recall turn was never sent
+    assert journey.announcements["steps"]["recall"] == {
+        "terminal": None, "deliveredSegments": 0, "totalSegments": 0, "turns": 1,
+    }
