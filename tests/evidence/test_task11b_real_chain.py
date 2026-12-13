@@ -230,6 +230,22 @@ async def _wait_for_rollover(runtime, diagnostic=None) -> None:  # type: ignore[
         raise
 
 
+async def _wait_for_trace_overflow(  # type: ignore[no-untyped-def]
+    runtime, observations, *, timeout_seconds: float = 5.0,
+) -> None:
+    """Poll for trace overflow; a timeout carries the #649 rollover snapshot (#614)."""
+    try:
+        async with asyncio.timeout(timeout_seconds):
+            while observations.status().trace_complete:
+                await asyncio.sleep(0.01)
+    except TimeoutError as error:
+        from scripts.owned_close_faults_worker import _runtime_rollover_state
+
+        raise TimeoutError(
+            f"trace overflow wait timed out [rollover: {_runtime_rollover_state(runtime)}]"
+        ) from error
+
+
 async def _close_with_rollover_diagnostics(runtime, diagnostic) -> None:  # type: ignore[no-untyped-def]
     phase = "close_failed"
     try:
@@ -1492,6 +1508,27 @@ async def test_host_close_before_rollover_queue_publication_is_exact_closed_reje
 
 
 @pytest.mark.asyncio
+async def test_trace_overflow_wait_timeout_carries_rollover_snapshot() -> None:
+    from types import SimpleNamespace
+
+    from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+
+    runtime = object.__new__(HostEvidenceRuntimeV1)
+    runtime._active_rollover = None
+    runtime._writer = None
+    runtime._queue = None
+    never_overflows = SimpleNamespace(
+        status=lambda: SimpleNamespace(trace_complete=True),
+    )
+    with pytest.raises(TimeoutError) as raised:
+        await _wait_for_trace_overflow(runtime, never_overflows, timeout_seconds=0.05)
+    assert str(raised.value) == (
+        "trace overflow wait timed out [rollover: class=cleared,queued=na,fired=na,"
+        "result=na,active=0,writer=absent,ahead=na,death=none]"
+    )
+
+
+@pytest.mark.asyncio
 async def test_rollover_succeeds_when_bounded_production_trace_overflows(
     tmp_path: Path,
 ) -> None:
@@ -1514,9 +1551,7 @@ async def test_rollover_succeeds_when_bounded_production_trace_overflows(
     try:
         _settle_maximum_proactive(runtime)
         _settle_maximum_proactive(runtime)
-        async with asyncio.timeout(5.0):
-            while observations.status().trace_complete:
-                await asyncio.sleep(0.01)
+        await _wait_for_trace_overflow(runtime, observations)
         assert [record.stage for record in _rollover_records(runtime)] == [
             RolloverStageV1.CLAIMED,
             RolloverStageV1.QUEUED,
