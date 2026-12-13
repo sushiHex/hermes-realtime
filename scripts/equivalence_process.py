@@ -355,7 +355,9 @@ def _read_frame(fd: int, deadline: float) -> Any:
                 return core.load_strict_canonical_json(bytes(frame), source="equivalence frame")
         else:
             time.sleep(0.01)
-    raise TimeoutError("equivalence frame deadline expired")
+    raise TimeoutError(
+        f"equivalence frame deadline expired with {len(frame)} partial frame bytes"
+    )
 
 
 def _read_worker_exit_events(fd: int) -> list[str] | None:
