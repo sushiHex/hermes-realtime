@@ -536,9 +536,17 @@ def _run_storage_worker(
                         "workspace": str(archive.workspace),
                     },
                 )
+                received: list[str] = []
 
                 def receive() -> Any:
-                    frame = _read_frame(response_read, deadline)
+                    try:
+                        frame = _read_frame(response_read, deadline)
+                    except TimeoutError as error:
+                        raise TimeoutError(
+                            f"storage frame timeout: point={point} action={action} "
+                            f"awaiting={stage['parent_stage']} "
+                            f"frames_received={len(received)} [{','.join(received)}]: {error}"
+                        ) from error
                     _require(
                         type(frame) is dict
                         and set(frame)
@@ -568,6 +576,7 @@ def _run_storage_worker(
                             f"storage worker failed: {observation['failure']} "
                             f"at source line {observation['source_line']}"
                         )
+                    received.append(str(stage["parent_stage"]))
                     return observation
 
                 stage["parent_stage"] = "first_observation"
