@@ -9,6 +9,7 @@ turn has ended.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 
 import pytest
@@ -204,3 +205,69 @@ async def test_closing_a_binding_mid_utterance_releases_its_hold() -> None:
         assert stack.executor._speech._voice_activity_holds == 0
         assert _spoken(stack.playback.played) == 0
         assert "delivered" not in _settled(stack)
+
+
+def _held_lines(output: str) -> list[dict[str, object]]:
+    prefix = "[idle-floor-held] "
+    return [
+        json.loads(line[len(prefix):])
+        for line in output.splitlines()
+        if line.startswith(prefix)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_drain_held_by_the_voice_records_bounded_evidence(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    async with _stack(((), "What is the weather like?")) as stack:
+        task = await _start_task(stack)
+        await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
+        capsys.readouterr()
+        await stack.session.updates.put(
+            terminal_event(task_id=task.task_id, summary=_DONE)
+        )
+        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
+        await _settle()
+        lines = _held_lines(capsys.readouterr().out)
+        assert lines
+        assert lines[0] == {
+            "version": 1,
+            "kind": "mention",
+            "category": "user_voice_active",
+            "pending": 1,
+        }
+
+
+@pytest.mark.asyncio
+async def test_an_onset_during_idle_startup_cleanup_stops_the_announcement() -> None:
+    """The hold is revalidated after the startup awaits, not only before them."""
+
+    async with _stack() as stack:
+        task = await _start_task(stack)
+        speech = stack.executor._speech
+        settle = speech._settle_owned_cleanups
+        onsets: list[bool] = []
+
+        async def settle_with_onset() -> None:
+            # The user starts speaking while an idle announcement awaits startup cleanup.
+            if not onsets and speech._priority_admissions == 0:
+                onsets.append(True)
+                stack.executor.voice_activity_changed(True)
+            await settle()
+
+        speech._settle_owned_cleanups = settle_with_onset  # type: ignore[method-assign]
+        await stack.session.updates.put(
+            terminal_event(task_id=task.task_id, summary=_DONE)
+        )
+        await _until(lambda: bool(onsets), "onset during startup")
+        await _settle()
+        assert _spoken(stack.playback.played) == 0
+        assert stack.executor._director.pending_mentions()
+
+        speech._settle_owned_cleanups = settle  # type: ignore[method-assign]
+        stack.executor.voice_activity_changed(False)
+        await _until(lambda: _spoken(stack.playback.played) == 1, "completion spoken")
+        await _settle()
+        assert _spoken(stack.playback.played) == 1
+        assert _settled(stack) == ["delivered"]

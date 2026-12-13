@@ -910,7 +910,7 @@ class ConversationUpdateExecutor:
         ):
             return
         if self._speech.user_voice_active:
-            self._idle_drain_deferred = True
+            self._defer_idle_drain_for_voice()
             return
         active = self._mention_drain_operation
         if active is not None and not active.done():
@@ -943,8 +943,26 @@ class ConversationUpdateExecutor:
             delivered = await self._execute_idle_mention(claims[0])
             if not delivered:
                 if self._speech.user_voice_active:
-                    self._idle_drain_deferred = True
+                    self._defer_idle_drain_for_voice()
                 return
+
+    def _defer_idle_drain_for_voice(self) -> None:
+        try:
+            self._idle_drain_deferred = True
+        finally:
+            print(
+                "[idle-floor-held] "
+                + json.dumps(
+                    {
+                        "version": 1,
+                        "kind": "mention",
+                        "category": "user_voice_active",
+                        "pending": len(self._director.pending_mentions()),
+                    },
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
 
     def _admit_proactive_evidence(
         self,

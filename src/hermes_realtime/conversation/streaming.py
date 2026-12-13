@@ -1565,7 +1565,11 @@ class StreamingSpeechLoop:
                         )
                     )
                 raise asyncio.CancelledError
-            if (
+            # Revalidated after the startup awaits: an onset during them holds the idle
+            # floor, and the announcement is refused before it speaks (#631).
+            if idle_only and self._voice_activity_holds:
+                opening_rejected = True
+            elif (
                 evidence_lease is not None
                 and getattr(evidence_lease, "turn_kind", None)
                 in (TurnKind.PROACTIVE_UPDATE, TurnKind.REPLAY)

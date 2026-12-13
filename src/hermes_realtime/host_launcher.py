@@ -592,6 +592,40 @@ class _SerializedSpeechPlayback:
         await self._delegate.cancel(turn_id)
 
 
+class _RestartAnnouncement:
+    """The one restart notice: spoken once, when the floor is free, never dropped.
+
+    It is offered when voice input becomes ready. Refused while the floor is busy (the
+    user speaking, #631), it is kept and offered again when the user's voice ends.
+    """
+
+    def __init__(self, speech: StreamingSpeechLoop, tasks: _ReadinessCueTasks) -> None:
+        self._speech = speech
+        self._tasks = tasks
+        self._text: str | None = None
+
+    def adopt(self, text: str) -> None:
+        if type(text) is not str:
+            raise TypeError("restart announcement must be an exact string")
+        self._text = text
+
+    def schedule(self) -> None:
+        text = self._text
+        if text is None:
+            return
+        self._text = None
+        self._tasks.create(self._speak(text), name="restart-announcement")
+
+    def voice_activity_changed(self, active: bool) -> None:
+        if not active and not self._speech.user_voice_active:
+            self.schedule()
+
+    async def _speak(self, text: str) -> None:
+        announced = await self._speech.announce("restart_announcement", text)
+        if not announced and self._text is None:
+            self._text = text
+
+
 class _ReadinessCueTasks:
     def __init__(self) -> None:
         self._tasks: set[asyncio.Task[None]] = set()
@@ -2504,7 +2538,6 @@ def build_local_host_launcher(
         if voice_tail_writer is not None and voice_companion is not None
         else None
     )
-    restart_announcement: str | None = None
     foreground = ForegroundTurnCoordinator(
         drain_timeout=10.0,
         output_capacity=DEFAULT_MAX_RESPONSE_SEGMENTS,
@@ -2766,24 +2799,6 @@ def build_local_host_launcher(
             name=f"readiness-cue:{generation}:{media_incarnation}",
         )
 
-    def schedule_restart_announcement() -> None:
-        # Spoken once, as ordinary heard speech, the first time voice input is ready.
-        nonlocal restart_announcement
-        text = restart_announcement
-        if text is None:
-            return
-        restart_announcement = None
-
-        async def announce_restart() -> None:
-            nonlocal restart_announcement
-            # Refused while the floor is busy (the user speaking, #631): keep it for the
-            # next free floor instead of dropping it.
-            announced = await speech.announce("restart_announcement", text)
-            if not announced and restart_announcement is None:
-                restart_announcement = text
-
-        readiness_cue_tasks.create(announce_restart(), name="restart-announcement")
-
     speech = StreamingSpeechLoop(
         context=context,
         foreground=foreground,
@@ -2811,6 +2826,7 @@ def build_local_host_launcher(
         evidence_runtime.configure_retention_owner(
             cancel=speech.cancel_for_retention_expiry,
         )
+    restart_announcement = _RestartAnnouncement(speech, readiness_cue_tasks)
 
     user_speaking = False
 
@@ -2849,8 +2865,7 @@ def build_local_host_launcher(
             "voice_activity_started" if active else "voice_activity_ended",
             {},
         )
-        if not active and not speech.user_voice_active:
-            schedule_restart_announcement()
+        restart_announcement.voice_activity_changed(active)
 
     def binding_factory(
         participant_identity: str,
@@ -2874,7 +2889,7 @@ def build_local_host_launcher(
                         _publish_voice_input_ready, projection, generation, media_incarnation
                     ),
                 )
-                schedule_restart_announcement()
+                restart_announcement.schedule()
 
         if proposals is not None:
             proposals.bind(participant_identity, generation)
@@ -3227,7 +3242,6 @@ def build_local_host_launcher(
     )
 
     def adopt_restart_announcement() -> None:
-        nonlocal restart_announcement
         settlement = (
             task_session.restart_settlement
             if type(task_session) is HermesApiTaskSession
@@ -3237,7 +3251,7 @@ def build_local_host_launcher(
         if announcement is not None:
             # Stopped work is history, never active: the prompt must not imply it runs.
             context.mark_prior_work_ended()
-            restart_announcement = announcement
+            restart_announcement.adopt(announcement)
 
     async def preflight() -> None:
         nonlocal readiness_cue_template
