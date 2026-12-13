@@ -1074,9 +1074,16 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
     assert closing.disposition is m.AppendDisposition.SESSION_CLOSING
     runtime.operation_scheduler.release(operation)
 
-    async with asyncio.timeout(2.0):
-        while not rollover_entered.is_set():
-            await asyncio.sleep(0.001)
+    from scripts.owned_close_faults_worker import _runtime_rollover_state
+
+    try:
+        async with asyncio.timeout(2.0):
+            while not rollover_entered.is_set():
+                await asyncio.sleep(0.001)
+    except TimeoutError as error:
+        raise TimeoutError(
+            f"rollover entry wait timed out [rollover: {_runtime_rollover_state(runtime)}]"
+        ) from error
 
     original_wait = runtime_module._wait_for_thread_signal
     close_wait_entered = asyncio.Event()
@@ -1092,6 +1099,10 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
         release_rollover.set()
         time.sleep(2.1)
         await close_task
+    except TimeoutError as error:
+        raise TimeoutError(
+            f"close wait timed out [rollover: {_runtime_rollover_state(runtime)}]"
+        ) from error
     finally:
         release_rollover.set()
 
