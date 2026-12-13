@@ -546,6 +546,8 @@ class StreamingSpeechLoop:
         self._priority_admissions = 0
         # Bindings whose user utterance is in progress: the idle floor is busy (#631).
         self._voice_activity_holds = 0
+        # Monotonic: a refusal overlapping any onset was a refusal for the voice (#631).
+        self._voice_activity_onsets = 0
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self._cleanup_settlement_lock = asyncio.Lock()
         self._close_operation: asyncio.Task[None] | None = None
@@ -1768,11 +1770,18 @@ class StreamingSpeechLoop:
 
         return self._voice_activity_holds > 0
 
+    @property
+    def user_voice_onsets(self) -> int:
+        """How many user utterances have begun: a refusal overlapping one is the voice's."""
+
+        return self._voice_activity_onsets
+
     def _set_user_voice_activity(self, active: bool) -> None:
         if type(active) is not bool:
             raise TypeError("active must be an exact bool")
         if active:
             self._voice_activity_holds += 1
+            self._voice_activity_onsets += 1
             return
         if self._voice_activity_holds == 0:
             raise RuntimeError("voice activity ended without a matching start")

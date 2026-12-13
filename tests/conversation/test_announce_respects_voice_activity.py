@@ -240,6 +240,39 @@ async def test_a_drain_held_by_the_voice_records_bounded_evidence(
 
 
 @pytest.mark.asyncio
+async def test_a_voice_that_ends_while_a_refused_announcement_settles_releases_it() -> None:
+    """Refused for an onset, the drain restarts itself once the voice has already ended."""
+
+    async with _stack() as stack:
+        task = await _start_task(stack)
+        speech = stack.executor._speech
+        settle = speech._settle_owned_cleanups
+        calls: list[int] = []
+
+        async def settle_with_short_utterance() -> None:
+            calls.append(1)
+            if len(calls) == 1:
+                # Onset during startup: the revalidation will refuse this announcement.
+                stack.executor.voice_activity_changed(True)
+            elif len(calls) == 2:
+                # A no-turn utterance ends while the refused announcement settles, so its
+                # release finds the drain still running and cannot restart it.
+                stack.executor.voice_activity_changed(False)
+            await settle()
+
+        speech._settle_owned_cleanups = settle_with_short_utterance  # type: ignore[method-assign]
+        await stack.session.updates.put(
+            terminal_event(task_id=task.task_id, summary=_DONE)
+        )
+        await _until(lambda: len(calls) >= 2, "refused announcement settling")
+        await _until(lambda: _spoken(stack.playback.played) == 1, "completion spoken")
+        await _settle()
+        assert _spoken(stack.playback.played) == 1
+        assert _settled(stack) == ["delivered"]
+        assert speech._voice_activity_holds == 0
+
+
+@pytest.mark.asyncio
 async def test_an_onset_during_idle_startup_cleanup_stops_the_announcement() -> None:
     """The hold is revalidated after the startup awaits, not only before them."""
 

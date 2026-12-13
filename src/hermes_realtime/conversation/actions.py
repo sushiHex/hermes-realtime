@@ -940,9 +940,15 @@ class ConversationUpdateExecutor:
             claims = self._director._claim_pending_mentions(self, max_count=1)
             if not claims:
                 return
+            onsets = self._speech.user_voice_onsets
             delivered = await self._execute_idle_mention(claims[0])
             if not delivered:
-                if self._speech.user_voice_active:
+                # The reason travels with the refusal: an utterance that began while this
+                # announcement was being admitted may already have ended (#631).
+                if (
+                    self._speech.user_voice_active
+                    or self._speech.user_voice_onsets != onsets
+                ):
                     self._defer_idle_drain_for_voice()
                 return
 
@@ -1080,6 +1086,16 @@ class ConversationUpdateExecutor:
         self._operation_done(task)
         if self._mention_drain_operation is task:
             self._mention_drain_operation = None
+        # Refused for a voice that has since ended: its release found this drain still
+        # running, so the drain restarts itself once settled (#631).
+        if (
+            self._idle_drain_deferred
+            and not self._speech.user_voice_active
+            and not task.cancelled()
+            and task.exception() is None
+        ):
+            self._idle_drain_deferred = False
+            self._start_idle_mention_drain()
 
     def _start_interrupt_operation(
         self,
