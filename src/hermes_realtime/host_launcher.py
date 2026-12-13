@@ -622,8 +622,28 @@ class _RestartAnnouncement:
 
     async def _speak(self, text: str) -> None:
         announced = await self._speech.announce("restart_announcement", text)
-        if not announced and self._text is None:
-            self._text = text
+        if announced:
+            return
+        try:
+            if self._text is None:
+                self._text = text
+        finally:
+            print(
+                "[idle-floor-held] "
+                + json.dumps(
+                    {
+                        "version": 1,
+                        "kind": "restart",
+                        "category": (
+                            "user_voice_active"
+                            if self._speech.user_voice_active
+                            else "floor_busy"
+                        ),
+                    },
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
 
 
 class _ReadinessCueTasks:
