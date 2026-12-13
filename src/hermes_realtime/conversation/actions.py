@@ -253,6 +253,8 @@ class ConversationUpdateExecutor:
         self._mention_drain_operation: asyncio.Task[None] | None = None
         # A drain the user's voice held back; the end of that voice re-triggers it (#631).
         self._idle_drain_deferred = False
+        # A deferral handed to an admitted turn; paid when that turn ends (#631).
+        self._idle_drain_owed_by_turn = False
         self._close_operation: asyncio.Task[None] | None = None
         self._terminal_error: BaseException | None = None
         self._started = False
@@ -400,9 +402,12 @@ class ConversationUpdateExecutor:
         )
         if reservation is None:
             raise RuntimeError("conversation update operation capacity exhausted")
-        # The admitted turn now owns the floor and drains pending mentions when it
-        # ends; the end of the voice that produced it must not start one first (#631).
-        self._idle_drain_deferred = False
+        # The admitted turn now owns the floor; the end of the voice that produced it
+        # must not start a drain first. The deferral passes to the turn, which owes the
+        # drain when it ends in any outcome (#631).
+        if self._idle_drain_deferred:
+            self._idle_drain_deferred = False
+            self._idle_drain_owed_by_turn = True
         return reservation
 
     def release_response(
@@ -417,6 +422,7 @@ class ConversationUpdateExecutor:
             require_unconsumed=True,
         )
         self._operation_scheduler.release(reservation)
+        self._pay_owed_idle_drain()
 
     async def respond(
         self,
@@ -623,6 +629,14 @@ class ConversationUpdateExecutor:
             self._start_idle_mention_drain()
         else:
             self._idle_drain_deferred = False
+            self._idle_drain_owed_by_turn = False
+
+    def _pay_owed_idle_drain(self) -> None:
+        if not self._idle_drain_owed_by_turn:
+            return
+        self._idle_drain_owed_by_turn = False
+        if self._started and self._terminal_error is None:
+            self._start_idle_mention_drain()
 
     async def resume_foreground(self) -> bool:
         """Replay a retained unconfirmed suffix without starting inference."""
@@ -1214,6 +1228,8 @@ class ConversationUpdateExecutor:
         refused = not task.cancelled() and type(task.exception()) is ModelOutputRefused
         if (succeeded or refused) and releases_idle_floor:
             self._start_idle_mention_drain()
+        if releases_idle_floor:
+            self._pay_owed_idle_drain()
 
     async def _close_owned(self) -> None:
         self._closed = True

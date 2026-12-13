@@ -2775,7 +2775,12 @@ def build_local_host_launcher(
         restart_announcement = None
 
         async def announce_restart() -> None:
-            await speech.announce("restart_announcement", text)
+            nonlocal restart_announcement
+            # Refused while the floor is busy (the user speaking, #631): keep it for the
+            # next free floor instead of dropping it.
+            announced = await speech.announce("restart_announcement", text)
+            if not announced and restart_announcement is None:
+                restart_announcement = text
 
         readiness_cue_tasks.create(announce_restart(), name="restart-announcement")
 
@@ -2844,6 +2849,8 @@ def build_local_host_launcher(
             "voice_activity_started" if active else "voice_activity_ended",
             {},
         )
+        if not active and not speech.user_voice_active:
+            schedule_restart_announcement()
 
     def binding_factory(
         participant_identity: str,

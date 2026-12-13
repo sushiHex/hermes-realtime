@@ -2011,6 +2011,7 @@ class _FullHostHarness:
         self.preflight_terminal_task_count: int | None = None
         self.events: list[str] = []
         self.announced: list[tuple[str, str]] = []
+        self.announce_results: list[bool] = []
         self.recorded_inputs: list[object] = []
         self.preflight_rows: list[tuple[str, str, bool]] | None = None
         self.context: ConversationContextStore | None = None
@@ -2051,7 +2052,8 @@ class _FullHostHarness:
 
             async def announce(turn_id: str, text: str) -> bool:
                 harness.announced.append((turn_id, text))
-                return True
+                results = harness.announce_results
+                return results.pop(0) if results else True
 
             async def record_user_input(transcript: Transcript) -> None:
                 harness.recorded_inputs.append(transcript)
@@ -3203,6 +3205,44 @@ async def test_full_host_restart_settlement_is_inactive_history_announced_once_v
     assert harness.announced == [
         ("restart_announcement", host_launcher_module._restart_announcement(settlement))
     ]
+
+
+@pytest.mark.asyncio
+async def test_full_host_restart_announcement_refused_over_the_user_is_retried_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refused restart notice is kept and retried when the user's voice ends (#631)."""
+
+    from hermes_realtime.integration import HermesRestartSettlement
+
+    settlement = HermesRestartSettlement(stopped=2, unknown=1)
+    harness = _FullHostHarness(monkeypatch, settlement=settlement)
+    harness.announce_results = [False]
+    launcher = harness.build()
+
+    await launcher.start()
+    try:
+        await harness.browser["activate_media"]("browser_0123456789abcdef", 1, 1)
+        harness.conversation["binding_factory"](
+            "browser_0123456789abcdef", 1, harness.conversation["actions"]
+        )
+        harness.bindings[-1]["on_audio_ready"]()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        voice_activity = harness.bindings[-1]["on_voice_activity"]
+        voice_activity(True)
+        voice_activity(False)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        voice_activity(True)
+        voice_activity(False)
+        for _ in range(5):
+            await asyncio.sleep(0)
+    finally:
+        await launcher.close()
+
+    notice = ("restart_announcement", host_launcher_module._restart_announcement(settlement))
+    assert harness.announced == [notice, notice]
 
 
 @pytest.mark.asyncio

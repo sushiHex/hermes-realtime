@@ -340,6 +340,8 @@ def action_executor_probe() -> tuple[
     object.__setattr__(executor, "_started", True)
     object.__setattr__(executor, "_closed", False)
     object.__setattr__(executor, "_terminal_error", None)
+    object.__setattr__(executor, "_idle_drain_deferred", False)
+    object.__setattr__(executor, "_idle_drain_owed_by_turn", False)
     foreground_cancelled = asyncio.Event()
     responses: list[tuple[str, Transcript]] = []
 

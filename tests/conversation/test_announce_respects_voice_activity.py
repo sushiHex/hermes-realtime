@@ -9,6 +9,7 @@ turn has ended.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 
 import pytest
 
@@ -96,3 +97,110 @@ async def test_mention_released_by_an_abandoned_utterance_is_spoken_once_after_i
         assert _settled(stack) == ["delivered"]
         assert not stack.executor._director.pending_mentions()
         assert len(stack.inference.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_onset_held_for_echo_confirmation_still_holds_the_idle_floor() -> None:
+    """Right after playback the onset awaits echo confirmation; it is still the user's."""
+
+    async with _stack(((), "What is the weather like?"), recent_playback=True) as stack:
+        task = await _start_task(stack)
+        await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
+        assert stack.worker._echo_suppressed is True
+        await stack.session.updates.put(
+            terminal_event(task_id=task.task_id, summary=_DONE)
+        )
+        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
+        await _settle()
+        assert _spoken(stack.playback.played) == 0
+
+        await stack.worker.receive_audio("browser_user", 7, _FRAMES[1])
+        await asyncio.wait_for(stack.worker.wait_for_responses(), timeout=2)
+        await _until(lambda: bool(_settled(stack)), "mention delivered")
+        await _settle()
+        assert _settled(stack) == ["delivered"]
+        assert stack.executor._speech._voice_activity_holds == 0
+
+
+@pytest.mark.asyncio
+async def test_mention_deferred_to_a_turn_that_is_cancelled_is_still_spoken_once() -> None:
+    """A deferral handed to the admitted turn survives that turn ending in any outcome."""
+
+    async with _stack(((), "What is the weather like?")) as stack:
+        task = await _start_task(stack)
+        await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
+        await stack.session.updates.put(
+            terminal_event(task_id=task.task_id, summary=_DONE)
+        )
+        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
+        await _settle()
+
+        # The admitted turn is cancelled before it generates anything, so it neither
+        # carries the mention nor leaves a resumable reply behind.
+        generating = asyncio.Event()
+
+        async def held_stream(snapshot: object, *, turn_id: str) -> AsyncIterator[str]:
+            del snapshot, turn_id
+            generating.set()
+            await asyncio.Event().wait()
+            yield ""
+
+        stack.inference._stream = held_stream  # type: ignore[method-assign]
+        await stack.worker.receive_audio("browser_user", 7, _FRAMES[1])
+        await asyncio.wait_for(generating.wait(), timeout=2)
+        await stack.executor.cancel_foreground()
+        await asyncio.wait_for(stack.worker.wait_for_responses(), timeout=2)
+        await _until(lambda: _spoken(stack.playback.played) == 1, "completion spoken")
+        await _settle()
+        assert _spoken(stack.playback.played) == 1
+        assert _settled(stack) == ["delivered"]
+        assert not stack.executor._director.pending_mentions()
+
+
+@pytest.mark.asyncio
+async def test_rebinding_mid_utterance_releases_the_hold_and_delivers_once() -> None:
+    async with _stack(((), "What is the weather like?")) as stack:
+        task = await _start_task(stack)
+        await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
+        await stack.session.updates.put(
+            terminal_event(task_id=task.task_id, summary=_DONE)
+        )
+        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
+        await _settle()
+        assert _spoken(stack.playback.played) == 0
+
+        # The binding goes away; the shared executor stays for the next one.
+        await stack.worker.close_binding()
+        await _settle()
+        assert stack.executor._closed is False
+        assert stack.executor._speech._voice_activity_holds == 0
+        # Not dropped: still pending; the next binding's idle trigger speaks it once.
+        assert stack.executor._director.pending_mentions()
+        assert "delivered" not in _settled(stack)
+        await stack.executor.input_resolved_without_turn(speak_pending=True)
+        await _until(lambda: "delivered" in _settled(stack), "mention delivered")
+        await _settle()
+        assert _settled(stack) == ["delivered"]
+        assert not stack.executor._director.pending_mentions()
+
+
+@pytest.mark.asyncio
+async def test_closing_a_binding_mid_utterance_releases_its_hold() -> None:
+    async with _stack(((), "What is the weather like?")) as stack:
+        task = await _start_task(stack)
+        await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
+        await stack.session.updates.put(
+            terminal_event(task_id=task.task_id, summary=_DONE)
+        )
+        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
+        await _settle()
+        assert _spoken(stack.playback.played) == 0
+
+        await stack.worker.close()
+        await _settle()
+        # This worker owns its executor, so closing it closes the executor too: the
+        # hold is released and nothing is spoken into the closed binding.
+        assert stack.executor._closed is True
+        assert stack.executor._speech._voice_activity_holds == 0
+        assert _spoken(stack.playback.played) == 0
+        assert "delivered" not in _settled(stack)

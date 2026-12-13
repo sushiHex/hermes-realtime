@@ -307,6 +307,7 @@ class ConversationSessionWorker:
         self._audio_ready_countdown = 0
         self._on_voice_activity = on_voice_activity
         self._voice_activity_active = False
+        self._idle_floor_held = False
         self._max_response_operations = max_response_operations
         self._cleanup_timeout_seconds = float(cleanup_timeout_seconds)
         self._turn_sequence = 0
@@ -463,6 +464,7 @@ class ConversationSessionWorker:
                     self._playback_candidate_short_partial = None
                     if echo_dominated or confirmation_required:
                         self._echo_suppressed = True
+                        self._sync_idle_floor_hold()
                         self._echo_recheck_countdown = self._echo_recheck_frames
                         self._echo_non_echo_checks = 0 if echo_dominated else 1
                         self._set_echo_candidate(start_frames)
@@ -893,11 +895,20 @@ class ConversationSessionWorker:
         if self._voice_activity_active is active:
             return
         self._voice_activity_active = active
-        # Authoritative, not advisory: the idle floor is busy while the user speaks (#631).
-        self._actions.voice_activity_changed(active)
+        self._sync_idle_floor_hold()
         callback = self._on_voice_activity
         if callback is not None:
             self._notify_advisory(callback, active)
+
+    def _sync_idle_floor_hold(self) -> None:
+        # Authoritative, not advisory (#631): from raw onset, an echo candidate awaiting
+        # confirmation included, until the utterance ends or the candidate is rejected,
+        # the idle floor is the user's.
+        held = not self._closed and (self._voice_activity_active or self._echo_suppressed)
+        if self._idle_floor_held is held:
+            return
+        self._idle_floor_held = held
+        self._actions.voice_activity_changed(held)
 
     @staticmethod
     def _notify_advisory(callback: Callable[..., None], *args: object) -> None:
@@ -968,6 +979,7 @@ class ConversationSessionWorker:
 
     def _reset_echo_suppression(self) -> None:
         self._echo_suppressed = False
+        self._sync_idle_floor_hold()
         self._echo_recheck_countdown = self._echo_recheck_frames
         self._echo_non_echo_checks = 0
         self._clear_echo_candidate()
@@ -1204,6 +1216,7 @@ class ConversationSessionWorker:
         if not self._closed:
             self._closed = True
             self._set_voice_activity(False)
+            self._sync_idle_floor_hold()
             for operation in tuple(self._response_operations):
                 operation.cancel()
                 self._response_cleanup_tasks.add(operation)
