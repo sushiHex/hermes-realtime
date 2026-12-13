@@ -86,13 +86,20 @@ def _rollover_state(running: Any) -> str:
     stalled writer nor change what close does.  Any surprise is ``unavailable``.
     """
     try:
-        from hermes_realtime.evidence.admission import ReservationError
-        from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
-
         providers = running._host._providers
         if type(providers) not in (list, tuple) or not providers:
             return "unavailable"
-        runtime = providers[-1]
+        return _runtime_rollover_state(providers[-1])
+    except BaseException:
+        return "unavailable"
+
+
+def _runtime_rollover_state(runtime: Any) -> str:
+    """The same fixed-token snapshot, taken from an evidence runtime directly."""
+    try:
+        from hermes_realtime.evidence.admission import ReservationError
+        from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
+
         if type(runtime) is not HostEvidenceRuntimeV1:
             return "unavailable"
         active = runtime._active_rollover
