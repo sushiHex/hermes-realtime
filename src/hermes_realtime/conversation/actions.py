@@ -251,6 +251,10 @@ class ConversationUpdateExecutor:
             asyncio.Task[None],
         ] = {}
         self._mention_drain_operation: asyncio.Task[None] | None = None
+        # A drain the user's voice held back; the end of that voice re-triggers it (#631).
+        self._idle_drain_deferred = False
+        # A deferral handed to an admitted turn; paid when that turn ends (#631).
+        self._idle_drain_owed_by_turn = False
         self._close_operation: asyncio.Task[None] | None = None
         self._terminal_error: BaseException | None = None
         self._started = False
@@ -293,6 +297,22 @@ class ConversationUpdateExecutor:
         """Whether the authoritative speech loop owns a live foreground turn."""
 
         return self._speech.foreground_active
+
+    def voice_activity_changed(self, active: bool) -> None:
+        """Hold the idle floor while a user utterance is in progress (#631).
+
+        A pending mention never starts over the user's voice. A drain held back by it
+        runs once the last utterance ends, unless input since asked for silence.
+        """
+
+        if type(active) is not bool:
+            raise TypeError("active must be an exact bool")
+        self._speech._set_user_voice_activity(active)
+        if active or self._speech.user_voice_active or not self._idle_drain_deferred:
+            return
+        self._idle_drain_deferred = False
+        if self._started:
+            self._start_idle_mention_drain()
 
     @property
     def active_operation_count(self) -> int:
@@ -382,6 +402,12 @@ class ConversationUpdateExecutor:
         )
         if reservation is None:
             raise RuntimeError("conversation update operation capacity exhausted")
+        # The admitted turn now owns the floor; the end of the voice that produced it
+        # must not start a drain first. The deferral passes to the turn, which owes the
+        # drain when it ends in any outcome (#631).
+        if self._idle_drain_deferred:
+            self._idle_drain_deferred = False
+            self._idle_drain_owed_by_turn = True
         return reservation
 
     def release_response(
@@ -396,6 +422,7 @@ class ConversationUpdateExecutor:
             require_unconsumed=True,
         )
         self._operation_scheduler.release(reservation)
+        self._pay_owed_idle_drain()
 
     async def respond(
         self,
@@ -599,6 +626,16 @@ class ConversationUpdateExecutor:
         self._raise_terminal_error()
         await self._speech.close_resume_window()
         if speak_pending:
+            self._start_idle_mention_drain()
+        else:
+            self._idle_drain_deferred = False
+            self._idle_drain_owed_by_turn = False
+
+    def _pay_owed_idle_drain(self) -> None:
+        if not self._idle_drain_owed_by_turn:
+            return
+        self._idle_drain_owed_by_turn = False
+        if self._started and self._terminal_error is None:
             self._start_idle_mention_drain()
 
     async def resume_foreground(self) -> bool:
@@ -872,6 +909,9 @@ class ConversationUpdateExecutor:
             or not self._director.pending_mentions()
         ):
             return
+        if self._speech.user_voice_active:
+            self._defer_idle_drain_for_voice()
+            return
         active = self._mention_drain_operation
         if active is not None and not active.done():
             return
@@ -900,9 +940,32 @@ class ConversationUpdateExecutor:
             claims = self._director._claim_pending_mentions(self, max_count=1)
             if not claims:
                 return
+            onsets = self._speech.user_voice_onsets
             delivered = await self._execute_idle_mention(claims[0])
             if not delivered:
+                # The reason travels with the refusal: an utterance that began while this
+                # announcement was being admitted may already have ended (#631).
+                if self._speech.refusal_held_by_voice(onsets):
+                    self._defer_idle_drain_for_voice()
                 return
+
+    def _defer_idle_drain_for_voice(self) -> None:
+        try:
+            self._idle_drain_deferred = True
+        finally:
+            print(
+                "[idle-floor-held] "
+                + json.dumps(
+                    {
+                        "version": 1,
+                        "kind": "mention",
+                        "category": "user_voice_active",
+                        "pending": len(self._director.pending_mentions()),
+                    },
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
 
     def _admit_proactive_evidence(
         self,
@@ -1020,6 +1083,16 @@ class ConversationUpdateExecutor:
         self._operation_done(task)
         if self._mention_drain_operation is task:
             self._mention_drain_operation = None
+        # Refused for a voice that has since ended: its release found this drain still
+        # running, so the drain restarts itself once settled (#631).
+        if (
+            self._idle_drain_deferred
+            and not self._speech.user_voice_active
+            and not task.cancelled()
+            and task.exception() is None
+        ):
+            self._idle_drain_deferred = False
+            self._start_idle_mention_drain()
 
     def _start_interrupt_operation(
         self,
@@ -1186,6 +1259,8 @@ class ConversationUpdateExecutor:
         refused = not task.cancelled() and type(task.exception()) is ModelOutputRefused
         if (succeeded or refused) and releases_idle_floor:
             self._start_idle_mention_drain()
+        if releases_idle_floor:
+            self._pay_owed_idle_drain()
 
     async def _close_owned(self) -> None:
         self._closed = True

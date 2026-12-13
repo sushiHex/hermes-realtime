@@ -544,6 +544,10 @@ class StreamingSpeechLoop:
         self._resumable_cleanup_count = 0
         self._authority_revision = 0
         self._priority_admissions = 0
+        # Bindings whose user utterance is in progress: the idle floor is busy (#631).
+        self._voice_activity_holds = 0
+        # Monotonic: a refusal overlapping any onset was a refusal for the voice (#631).
+        self._voice_activity_onsets = 0
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self._cleanup_settlement_lock = asyncio.Lock()
         self._close_operation: asyncio.Task[None] | None = None
@@ -1518,6 +1522,7 @@ class StreamingSpeechLoop:
                 raise RuntimeError("streaming speech loop is closed")
             if idle_only and (
                 self._priority_admissions
+                or self._voice_activity_holds
                 or self._resumable_speech is not None
                 or self._resumable_cleanup_count
             ):
@@ -1562,7 +1567,11 @@ class StreamingSpeechLoop:
                         )
                     )
                 raise asyncio.CancelledError
-            if (
+            # Revalidated after the startup awaits: an onset during them holds the idle
+            # floor, and the announcement is refused before it speaks (#631).
+            if idle_only and self._voice_activity_holds:
+                opening_rejected = True
+            elif (
                 evidence_lease is not None
                 and getattr(evidence_lease, "turn_kind", None)
                 in (TurnKind.PROACTIVE_UPDATE, TurnKind.REPLAY)
@@ -1754,6 +1763,40 @@ class StreamingSpeechLoop:
                     self._active_replay_identity = None
                     self._active_evidence_lease = None
         return True
+
+    @property
+    def user_voice_active(self) -> bool:
+        """Whether any binding's user utterance is in progress (the idle floor is busy)."""
+
+        return self._voice_activity_holds > 0
+
+    @property
+    def user_voice_onsets(self) -> int:
+        """How many user utterances have begun: a refusal overlapping one is the voice's."""
+
+        return self._voice_activity_onsets
+
+    def refusal_held_by_voice(self, onsets_before: int) -> bool:
+        """Whether an idle refusal was the user's voice: one now, or one begun since.
+
+        ``onsets_before`` is ``user_voice_onsets`` read before the attempt. The voice
+        may already have ended, so the caller retries at once when no hold remains.
+        """
+
+        if type(onsets_before) is not int:
+            raise TypeError("onsets_before must be an exact int")
+        return self.user_voice_active or self._voice_activity_onsets != onsets_before
+
+    def _set_user_voice_activity(self, active: bool) -> None:
+        if type(active) is not bool:
+            raise TypeError("active must be an exact bool")
+        if active:
+            self._voice_activity_holds += 1
+            self._voice_activity_onsets += 1
+            return
+        if self._voice_activity_holds == 0:
+            raise RuntimeError("voice activity ended without a matching start")
+        self._voice_activity_holds -= 1
 
     @property
     def foreground_active(self) -> bool:

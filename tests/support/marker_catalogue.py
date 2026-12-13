@@ -244,6 +244,10 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "host-status": {
         "src/hermes_realtime/conversation/task_status.py": 1,
     },
+    "idle-floor-held": {
+        "src/hermes_realtime/conversation/actions.py": 1,
+        "src/hermes_realtime/host_launcher.py": 1,
+    },
     "input-control-refusal": {
         "web/src/main.ts": 1,
     },
