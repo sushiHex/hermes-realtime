@@ -544,6 +544,8 @@ class StreamingSpeechLoop:
         self._resumable_cleanup_count = 0
         self._authority_revision = 0
         self._priority_admissions = 0
+        # Bindings whose user utterance is in progress: the idle floor is busy (#631).
+        self._voice_activity_holds = 0
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self._cleanup_settlement_lock = asyncio.Lock()
         self._close_operation: asyncio.Task[None] | None = None
@@ -1518,6 +1520,7 @@ class StreamingSpeechLoop:
                 raise RuntimeError("streaming speech loop is closed")
             if idle_only and (
                 self._priority_admissions
+                or self._voice_activity_holds
                 or self._resumable_speech is not None
                 or self._resumable_cleanup_count
             ):
@@ -1754,6 +1757,22 @@ class StreamingSpeechLoop:
                     self._active_replay_identity = None
                     self._active_evidence_lease = None
         return True
+
+    @property
+    def user_voice_active(self) -> bool:
+        """Whether any binding's user utterance is in progress (the idle floor is busy)."""
+
+        return self._voice_activity_holds > 0
+
+    def _set_user_voice_activity(self, active: bool) -> None:
+        if type(active) is not bool:
+            raise TypeError("active must be an exact bool")
+        if active:
+            self._voice_activity_holds += 1
+            return
+        if self._voice_activity_holds == 0:
+            raise RuntimeError("voice activity ended without a matching start")
+        self._voice_activity_holds -= 1
 
     @property
     def foreground_active(self) -> bool:

@@ -251,6 +251,8 @@ class ConversationUpdateExecutor:
             asyncio.Task[None],
         ] = {}
         self._mention_drain_operation: asyncio.Task[None] | None = None
+        # A drain the user's voice held back; the end of that voice re-triggers it (#631).
+        self._idle_drain_deferred = False
         self._close_operation: asyncio.Task[None] | None = None
         self._terminal_error: BaseException | None = None
         self._started = False
@@ -293,6 +295,22 @@ class ConversationUpdateExecutor:
         """Whether the authoritative speech loop owns a live foreground turn."""
 
         return self._speech.foreground_active
+
+    def voice_activity_changed(self, active: bool) -> None:
+        """Hold the idle floor while a user utterance is in progress (#631).
+
+        A pending mention never starts over the user's voice. A drain held back by it
+        runs once the last utterance ends, unless input since asked for silence.
+        """
+
+        if type(active) is not bool:
+            raise TypeError("active must be an exact bool")
+        self._speech._set_user_voice_activity(active)
+        if active or self._speech.user_voice_active or not self._idle_drain_deferred:
+            return
+        self._idle_drain_deferred = False
+        if self._started:
+            self._start_idle_mention_drain()
 
     @property
     def active_operation_count(self) -> int:
@@ -382,6 +400,9 @@ class ConversationUpdateExecutor:
         )
         if reservation is None:
             raise RuntimeError("conversation update operation capacity exhausted")
+        # The admitted turn now owns the floor and drains pending mentions when it
+        # ends; the end of the voice that produced it must not start one first (#631).
+        self._idle_drain_deferred = False
         return reservation
 
     def release_response(
@@ -600,6 +621,8 @@ class ConversationUpdateExecutor:
         await self._speech.close_resume_window()
         if speak_pending:
             self._start_idle_mention_drain()
+        else:
+            self._idle_drain_deferred = False
 
     async def resume_foreground(self) -> bool:
         """Replay a retained unconfirmed suffix without starting inference."""
@@ -872,6 +895,9 @@ class ConversationUpdateExecutor:
             or not self._director.pending_mentions()
         ):
             return
+        if self._speech.user_voice_active:
+            self._idle_drain_deferred = True
+            return
         active = self._mention_drain_operation
         if active is not None and not active.done():
             return
@@ -902,6 +928,8 @@ class ConversationUpdateExecutor:
                 return
             delivered = await self._execute_idle_mention(claims[0])
             if not delivered:
+                if self._speech.user_voice_active:
+                    self._idle_drain_deferred = True
                 return
 
     def _admit_proactive_evidence(

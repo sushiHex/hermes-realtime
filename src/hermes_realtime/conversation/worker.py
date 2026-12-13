@@ -893,6 +893,8 @@ class ConversationSessionWorker:
         if self._voice_activity_active is active:
             return
         self._voice_activity_active = active
+        # Authoritative, not advisory: the idle floor is busy while the user speaks (#631).
+        self._actions.voice_activity_changed(active)
         callback = self._on_voice_activity
         if callback is not None:
             self._notify_advisory(callback, active)

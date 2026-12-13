@@ -401,6 +401,13 @@ def action_executor_probe() -> tuple[
     ) -> None:
         del self, speak_pending
 
+    def voice_activity_changed(self: ConversationUpdateExecutor, active: bool) -> None:
+        del self, active
+
+    executor.voice_activity_changed = MethodType(  # type: ignore[method-assign]
+        voice_activity_changed,
+        executor,
+    )
     executor.start = MethodType(start, executor)  # type: ignore[method-assign]
     executor.input_resolved_without_turn = MethodType(  # type: ignore[method-assign]
         input_resolved_without_turn,
