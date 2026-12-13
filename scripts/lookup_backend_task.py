@@ -265,6 +265,29 @@ def listener_rows(port: Any) -> Any:
     return sorted(rows)
 
 
+def udp_rows(port: Any) -> Any:
+    rows = []
+    for protocol in ("udp", "udpv6"):
+        output = subprocess.run(
+            ["netstat", "-ano", "-p", protocol],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=2,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        ).stdout
+        for line in output.splitlines():
+            fields = line.split()
+            if (
+                len(fields) == 4
+                and fields[0] == "UDP"
+                and fields[1].rpartition(":")[2] == str(port)
+            ):
+                rows.append((fields[1].rpartition(":")[0], int(fields[3])))
+    return sorted(rows)
+
+
 def request_json(url: Any, token: Any, timeout: Any = 5) -> Any:
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args: Any, **kwargs: Any) -> Any:

@@ -168,6 +168,37 @@ def _checked_ports(plan: PreviewPlanV1) -> list[int]:
     return ports if media is None else ports + [media[0]]
 
 
+def _udp_rows(port: int) -> list[tuple[str, int]]:
+    from scripts.lookup_backend_task import udp_rows
+
+    rows: list[tuple[str, int]] = udp_rows(port)
+    return rows
+
+
+def _bound_udp_count(ports: Any) -> int:
+    """Kernel-bound UDP endpoints (any local address) on the given ports."""
+    return sum(len(_udp_rows(port)) for port in sorted(set(ports)))
+
+
+def _checked_udp_ports(plan: PreviewPlanV1) -> list[int]:
+    media = _livekit_media_ports(plan)
+    return [] if media is None else [media[1]]
+
+
+def _previous_media_ports(value: Any) -> list[int]:
+    """The previous run's optional [rtc_tcp, rtc_udp] pair; absent means a four-port run."""
+    if value is None:
+        return []
+    require(
+        type(value) is list
+        and len(value) == 2
+        and all(type(port) is int and 1024 <= port <= 65535 for port in value)
+        and value[0] != value[1],
+        "previous_media_ports_shape",
+    )
+    return list(value)
+
+
 def load_plan(path: Path) -> PreviewPlanV1:
     value = _json(_read(path))
     require(
@@ -1811,7 +1842,13 @@ def verify_normal_stop(previous: Path, plan: PreviewPlanV1) -> dict[str, Any]:
         previous_ports = [result.get(key) for key in (
             "api_port", "companion_port", "livekit_port", "browser_port",
         )]
-    _require_previous_quiescent(previous, plan, previous_ports, journal_may_be_absent=False)
+    _require_previous_quiescent(
+        previous,
+        plan,
+        previous_ports,
+        journal_may_be_absent=False,
+        previous_media=result.get("livekit_media_ports"),
+    )
     return {
         "category": "normal_stop_verified",
         "receipt_sha256": digest(result_path),
@@ -1910,6 +1947,9 @@ def verify_previous_stop(previous: Path, plan: PreviewPlanV1) -> dict[str, Any]:
         plan,
         [ports.get(name) for name in ("api", "companion", "livekit", "host")],
         journal_may_be_absent=True,
+        previous_media=(
+            [ports[name] for name in _MEDIA_PORT_KEYS] if _MEDIA_PORT_KEYS[0] in ports else None
+        ),
     )
     # An owner that settled while these checks ran must not be read as abandoned.
     require(_absent(receipt_path), "previous_receipt_appeared")
@@ -1930,7 +1970,12 @@ def verify_previous_stop(previous: Path, plan: PreviewPlanV1) -> dict[str, Any]:
 
 
 def _require_previous_quiescent(
-    previous: Path, plan: PreviewPlanV1, previous_ports: Any, *, journal_may_be_absent: bool
+    previous: Path,
+    plan: PreviewPlanV1,
+    previous_ports: Any,
+    *,
+    journal_may_be_absent: bool,
+    previous_media: Any = None,
 ) -> bool:
     """Both stop categories: every owned process dead, no port listening, no unsettled work."""
     require(
@@ -1959,10 +2004,14 @@ def _require_previous_quiescent(
         all(_started_at(pid) is None for pid in (*pids.values(), int(supervisor_raw))),
         "previous_process_alive",
     )
+    media = _previous_media_ports(previous_media)
     all_ports = sorted(
-        set(previous_ports) | set(_checked_ports(plan))
+        set(previous_ports) | set(_checked_ports(plan)) | set(media[:1])
     )
     require(not any(_endpoint_snapshot(plan, all_ports).values()), "previous_listener_alive")
+    require(
+        _bound_udp_count(_checked_udp_ports(plan) + media[1:]) == 0, "previous_listener_alive"
+    )
     _require_host_locks_free(
         previous / "state", _HOST_LOCKS, "previous_lock_file", "previous_lock_held"
     )
@@ -2671,6 +2720,7 @@ def serve(active_path: Path) -> int:
     require(
         not any(_endpoint_snapshot(plan, _checked_ports(plan)).values()), "selected_port_occupied"
     )
+    require(_bound_udp_count(_checked_udp_ports(plan)) == 0, "selected_port_occupied")
     try:
         protected_before = _endpoint_snapshot(plan, plan.ports["protected"])
     except BaseException:
@@ -2929,10 +2979,14 @@ def serve(active_path: Path) -> int:
         survivor_count = sum(survivors.values())
         remaining: int | None
         try:
-            remaining = _endpoint_count(plan, _endpoint_snapshot(plan, _checked_ports(plan)))
+            remaining = _endpoint_count(
+                plan, _endpoint_snapshot(plan, _checked_ports(plan))
+            ) + _bound_udp_count(_checked_udp_ports(plan))
         except BaseException:
             cleanup_failed = True
-            remaining = None if _dev_readiness(plan) else max(1, len(_checked_ports(plan)))
+            remaining = None if _dev_readiness(plan) else max(
+                1, len(_checked_ports(plan)) + len(_checked_udp_ports(plan))
+            )
         try:
             protected_after = _endpoint_snapshot(plan, plan.ports["protected"])
             protected_unchanged = (
@@ -2971,6 +3025,11 @@ def serve(active_path: Path) -> int:
             "protected_endpoints_unchanged": protected_unchanged if _dev_readiness(plan) else None,
             "run_journal_empty": journal_empty,
             "ports": ports,
+            **(
+                {"livekit_media_ports": list(media_ports)}
+                if (media_ports := _livekit_media_ports(plan)) is not None
+                else {}
+            ),
             "child_output_metadata": child_facts,
             "host_graceful_stop_timed_out": host_stop_timed_out,
             "host_exit_code": host_exit_code,
