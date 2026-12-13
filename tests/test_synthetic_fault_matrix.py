@@ -488,6 +488,46 @@ def test_storage_refusal_preserves_error_and_closed_category(
     assert "private" not in lines[0]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="requires retained Windows process identities")
+def test_storage_frame_timeout_names_case_action_and_received_frames(
+    tmp_path, capsys, monkeypatch,
+):
+    from scripts import storage_process
+
+    original = TimeoutError("equivalence frame deadline expired with 5 partial frame bytes")
+
+    def expired(*args):
+        raise original
+
+    monkeypatch.setattr(storage_process, "_read_frame", expired)
+    with pytest.raises(TimeoutError) as raised:
+        storage_process._run_storage_worker(
+            _diagnostic_archive(tmp_path), point="deny_filter", mode=0, action="synthetic",
+        )
+    message = str(raised.value)
+    assert raised.value.__cause__ is original
+    assert "point=deny_filter" in message and "action=synthetic" in message
+    assert "awaiting=first_observation" in message and "frames_received=0 []" in message
+    assert "5 partial frame bytes" in message
+    capsys.readouterr()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires the Windows nonblocking pipe reader")
+def test_frame_timeout_reports_partial_frame_byte_count():
+    import time
+
+    from scripts.equivalence_process import _read_frame
+
+    read, write = os.pipe()
+    try:
+        os.write(write, b'{"ab')
+        with pytest.raises(TimeoutError, match="with 4 partial frame bytes"):
+            _read_frame(read, time.monotonic() + 0.1)
+    finally:
+        os.close(write)
+        os.close(read)
+
+
 def test_storage_worker_emits_only_closed_stage_codes(monkeypatch):
     from scripts import synthetic_fault_worker
 
