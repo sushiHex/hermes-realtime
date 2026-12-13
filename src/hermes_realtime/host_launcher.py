@@ -621,12 +621,18 @@ class _RestartAnnouncement:
             self.schedule()
 
     async def _speak(self, text: str) -> None:
+        onsets = self._speech.user_voice_onsets
         announced = await self._speech.announce("restart_announcement", text)
         if announced:
             return
+        # The same rule as the idle mention drain: held by a voice now or begun since.
+        held_by_voice = self._speech.refusal_held_by_voice(onsets)
         try:
             if self._text is None:
                 self._text = text
+            # A voice that already ended cannot release it again: retry at once.
+            if held_by_voice and not self._speech.user_voice_active:
+                self.schedule()
         finally:
             print(
                 "[idle-floor-held] "
@@ -634,11 +640,7 @@ class _RestartAnnouncement:
                     {
                         "version": 1,
                         "kind": "restart",
-                        "category": (
-                            "user_voice_active"
-                            if self._speech.user_voice_active
-                            else "floor_busy"
-                        ),
+                        "category": "user_voice_active" if held_by_voice else "floor_busy",
                     },
                     separators=(",", ":"),
                 ),

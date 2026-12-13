@@ -1776,6 +1776,17 @@ class StreamingSpeechLoop:
 
         return self._voice_activity_onsets
 
+    def refusal_held_by_voice(self, onsets_before: int) -> bool:
+        """Whether an idle refusal was the user's voice: one now, or one begun since.
+
+        ``onsets_before`` is ``user_voice_onsets`` read before the attempt. The voice
+        may already have ended, so the caller retries at once when no hold remains.
+        """
+
+        if type(onsets_before) is not int:
+            raise TypeError("onsets_before must be an exact int")
+        return self.user_voice_active or self._voice_activity_onsets != onsets_before
+
     def _set_user_voice_activity(self, active: bool) -> None:
         if type(active) is not bool:
             raise TypeError("active must be an exact bool")

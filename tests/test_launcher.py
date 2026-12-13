@@ -3247,6 +3247,50 @@ async def test_full_host_restart_announcement_refused_over_the_user_is_retried_a
     assert harness.announced == [notice, notice]
 
 
+@pytest.mark.asyncio
+async def test_full_host_restart_notice_refused_by_a_voice_that_already_ended_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An onset and its end both land inside the refused attempt: retry at once (#631)."""
+
+    from hermes_realtime.integration import HermesRestartSettlement
+
+    settlement = HermesRestartSettlement(stopped=2, unknown=1)
+    harness = _FullHostHarness(monkeypatch, settlement=settlement)
+    launcher = harness.build()
+    attempts: list[str] = []
+
+    await launcher.start()
+    try:
+        speech = harness.speech
+        assert speech is not None
+
+        async def announce(turn_id: str, text: str) -> bool:
+            del turn_id
+            attempts.append(text)
+            if len(attempts) == 1:
+                # Onset during startup refuses it; the voice ends during refusal cleanup.
+                speech._set_user_voice_activity(True)
+                await asyncio.sleep(0)
+                speech._set_user_voice_activity(False)
+                return False
+            return True
+
+        speech.announce = announce  # type: ignore[method-assign]
+        await harness.browser["activate_media"]("browser_0123456789abcdef", 1, 1)
+        harness.conversation["binding_factory"](
+            "browser_0123456789abcdef", 1, harness.conversation["actions"]
+        )
+        harness.bindings[-1]["on_audio_ready"]()
+        for _ in range(10):
+            await asyncio.sleep(0)
+    finally:
+        await launcher.close()
+
+    notice = host_launcher_module._restart_announcement(settlement)
+    assert attempts == [notice, notice]
+
+
 @pytest.mark.parametrize(
     ("voice_held", "category"),
     [(True, "user_voice_active"), (False, "floor_busy")],

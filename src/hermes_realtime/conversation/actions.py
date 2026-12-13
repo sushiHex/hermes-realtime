@@ -945,10 +945,7 @@ class ConversationUpdateExecutor:
             if not delivered:
                 # The reason travels with the refusal: an utterance that began while this
                 # announcement was being admitted may already have ended (#631).
-                if (
-                    self._speech.user_voice_active
-                    or self._speech.user_voice_onsets != onsets
-                ):
+                if self._speech.refusal_held_by_voice(onsets):
                     self._defer_idle_drain_for_voice()
                 return
 
