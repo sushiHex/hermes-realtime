@@ -310,7 +310,7 @@ def test_preflight_resolves_live_native_route_before_ready(tmp_path, monkeypatch
     s = runtime_fixture(tmp_path, monkeypatch)
     s.plan.ports.update(companion=12346, livekit=12347, host=12348)
     for name in ("verify_realtime_runtime", "verify_profile", "verify_cpu_speech",
-                 "verify_host_profile_mode", "verify_speech_assets",
+                 "verify_host_profile_mode", "_verify_companion_binding", "verify_speech_assets",
                  "_verify_managed_kokoro_assets"):
         monkeypatch.setattr(preview_cutover, name, lambda *args: None)
     assert preview_cutover.preflight(s.plan, s.home)["category"] == "preflight_ready"
