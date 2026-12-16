@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import socket
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 Category = Literal[
     "gateway_health_owner", "host_ready_receipt", "host_ready_owner",
@@ -21,7 +21,7 @@ def _role_members(root_pid: int) -> set[int]:
     from scripts.rehearse_desktop_mvp import descendants, process_table
 
     try:
-        return cast(set[int], descendants(process_table(), {root_pid}))
+        return descendants(process_table(), {root_pid})
     except OSError:
         raise PreviewReadinessRefusal("process_observation_unavailable") from None
 

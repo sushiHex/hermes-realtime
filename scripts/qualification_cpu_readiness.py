@@ -72,7 +72,7 @@ def _load_resources(path: Path, digest: str, runtime_manifest: Path) -> dict[str
     raw = launch._read(path, 65536)
     if type(digest) is not str or launch._sha(raw) != digest:
         raise ValueError("cpu_readiness_resource_digest")
-    resources = cast(dict[str, Any], launch._validate_sealed_resources(launch._json(raw)))
+    resources = launch._validate_sealed_resources(launch._json(raw))
     runtime_raw = launch._read(runtime_manifest, 65536)
     if launch._sha(runtime_raw) != _RUNTIME_MANIFEST_SHA256:
         raise ValueError("cpu_readiness_runtime_digest")
@@ -112,7 +112,7 @@ def _unused_port() -> int:
 
 def _runtime_environment(snapshot: Path, models: Path, work: Path, port: int) -> dict[str, str]:
     # Native Windows discovery, never ambient SystemRoot/PATH/proxy/model flags.
-    environment = cast(dict[str, str], _system_environment())
+    environment = _system_environment()
     _, system = _trusted_windows_directories()
     home, temporary = work / "home", work / "temp"
     home.mkdir()

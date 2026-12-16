@@ -110,7 +110,7 @@ async def execute(m: Any, directory: Any) -> Any:
         stream["fallbackEntries"] = min(2, stream["fallbackEntries"] + 1)
         return await original_settle(authority)
 
-    session._settle_authority = MethodType(settle, session)  # type: ignore[method-assign]
+    session._settle_authority = MethodType(settle, session)
     original_request = session._request_json
 
     async def request(self: Any, method: Any, path: Any, **kwargs: Any) -> Any:
@@ -125,7 +125,7 @@ async def execute(m: Any, directory: Any) -> Any:
             observed["accepted"] += 1
         return response
 
-    session._request_json = MethodType(request, session)  # type: ignore[method-assign]
+    session._request_json = MethodType(request, session)
     context = ConversationContextStore(max_item_chars=1024)
     ids = itertools.count(1)
     controller = ConversationTaskController(

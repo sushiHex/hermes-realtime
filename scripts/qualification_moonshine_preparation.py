@@ -12,7 +12,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 from weakref import WeakKeyDictionary
 
 from packaging.utils import parse_wheel_filename
@@ -217,7 +216,7 @@ def _prepared_report(
 
 
 def _verify_resource(seals: RetainedFileSealsV1, resource: PreparedMoonshineResourceV1) -> bytes:
-    payload = cast(bytes, sealed_file_bytes(seals, resource.cache_path, 512 * 1024**2))
+    payload = sealed_file_bytes(seals, resource.cache_path, 512 * 1024**2)
     crc32c = base64.b64encode(_crc32c(payload).to_bytes(4, "big")).decode("ascii")
     _require(
         (len(payload), crc32c, hashlib.sha256(payload).hexdigest())
