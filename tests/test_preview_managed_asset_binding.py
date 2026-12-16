@@ -142,7 +142,8 @@ def test_cpu_asset_preflight_does_not_import_factory_or_manifest(monkeypatch, tm
 def test_preflight_invokes_managed_binding_before_ready(managed, monkeypatch):
     s = managed
     for name in ("verify_realtime_runtime", "verify_profile", "verify_cpu_speech",
-                 "verify_host_profile_mode", "verify_speech_assets"):
+                 "verify_host_profile_mode", "_verify_companion_binding",
+                 "verify_speech_assets"):
         monkeypatch.setattr(module, name, lambda *a: None)
     s.profile["model"] = str(s.assets[0][0])
     s.save()

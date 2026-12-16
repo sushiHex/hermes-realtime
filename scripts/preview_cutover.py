@@ -1189,11 +1189,34 @@ def verify_host_profile_mode(plan: PreviewPlanV1, home: Path | None = None) -> N
             sys.path.remove(str(runtime_target))
 
 
+def _verify_companion_binding(plan: PreviewPlanV1, home: Path | None = None) -> None:
+    """The gateway serves the companion on the port its profile's .env names, and serve
+    waits for a listener on the plan's port, so a plan naming another port can never start.
+
+    Prepare's staged home has no .env yet: the handoff copies the source profile's, so that
+    is the one the run will serve.
+    """
+    env_file = (home or plan.profile_source) / ".env"
+    if not env_file.is_file():
+        env_file = plan.profile_source / ".env"
+    require(env_file.is_file(), "profile_auth_missing")
+    _, host = _runtime_modules(plan)
+    try:
+        companion = host._load_voice_companion(env_file, {})
+    except ValueError:
+        raise PreviewRefusal("companion_port_binding") from None
+    require(
+        companion is not None and companion.port == plan.ports["companion"],
+        "companion_port_binding",
+    )
+
+
 def preflight(plan: PreviewPlanV1, home: Path | None = None) -> dict[str, Any]:
     verify_realtime_runtime(plan)
     verify_profile(plan, home or plan.profile_source)
     verify_cpu_speech(plan)
     verify_host_profile_mode(plan, home or plan.profile_source)
+    _verify_companion_binding(plan, home or plan.profile_source)
     verify_speech_assets(plan, home or plan.profile_source)
     _verify_managed_kokoro_assets(plan, home or plan.profile_source)
     _verify_native_credential_runtime(plan, home or plan.profile_source)

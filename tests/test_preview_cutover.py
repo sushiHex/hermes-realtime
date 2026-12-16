@@ -260,13 +260,56 @@ def test_preflight_passes_the_staged_home_to_every_profile_check(tmp_path, monke
     called = []
     monkeypatch.setattr(preview_cutover, "verify_realtime_runtime", lambda p: None)
     monkeypatch.setattr(preview_cutover, "verify_cpu_speech", lambda p: None)
-    for name in ("verify_profile", "verify_host_profile_mode", "verify_speech_assets",
-                 "_verify_native_credential_runtime"):
+    for name in ("verify_profile", "verify_host_profile_mode", "_verify_companion_binding",
+                 "verify_speech_assets", "_verify_native_credential_runtime"):
         monkeypatch.setattr(preview_cutover, name, lambda p, h, name=name: called.append((name, h)))
     preview_cutover.preflight(plan, home)
     assert called == [(name, home) for name in (
-        "verify_profile", "verify_host_profile_mode", "verify_speech_assets",
-        "_verify_native_credential_runtime")]
+        "verify_profile", "verify_host_profile_mode", "_verify_companion_binding",
+        "verify_speech_assets", "_verify_native_credential_runtime")]
+
+
+@pytest.mark.parametrize(
+    ("served", "staged", "category"),
+    [
+        (59877, False, None),
+        (59877, True, None),
+        (51009, False, "companion_port_binding"),
+        (51009, True, "companion_port_binding"),
+        (None, False, "companion_port_binding"),
+        ("partial", False, "companion_port_binding"),
+        ("absent", True, "profile_auth_missing"),
+    ],
+)
+def test_preflight_refuses_a_companion_port_the_profile_does_not_serve(
+    tmp_path, monkeypatch, served, staged, category
+):
+    """The gateway serves the companion on the port its profile's .env names, and serve
+    waits for a listener on the plan's port; a mismatch refuses before launch (#662)."""
+    from hermes_realtime import host_launcher
+
+    plan_path, profile = _plan(tmp_path)
+    plan = preview_cutover.load_plan(plan_path)
+    if served != "absent":
+        lines = ["API_SERVER_KEY=" + "k" * 32]
+        if served == "partial":
+            lines.append("HERMES_REALTIME_COMPANION_PORT=59877")
+        elif served is not None:
+            lines += [f"HERMES_REALTIME_COMPANION_PORT={served}",
+                      "HERMES_REALTIME_COMPANION_TOKEN=" + "t" * 32]
+        (profile / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    home = profile
+    if staged:
+        # Prepare's staged home: its private files wait for the handoff, which copies the
+        # source profile's .env, so the source's is the one the run will serve.
+        home = tmp_path / "staged-home"
+        home.mkdir()
+    monkeypatch.setattr(preview_cutover, "_runtime_modules", lambda _: (None, host_launcher))
+    if category is None:
+        preview_cutover._verify_companion_binding(plan, home)
+    else:
+        with pytest.raises(ValueError, match=category):
+            preview_cutover._verify_companion_binding(plan, home)
 
 
 def test_base_environment_preserves_programfiles_without_passing_credentials(monkeypatch):
