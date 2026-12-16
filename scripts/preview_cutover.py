@@ -2739,6 +2739,7 @@ def serve(active_path: Path) -> int:
         "listener_ownership": "unavailable" if _dev_readiness(plan) else "not_established",
     }
     startup_error: str | None = None
+    startup_kind: str | None = None
     host_restarts: list[str] = []
     gateway_manifest = None
     try:
@@ -2929,13 +2930,13 @@ def serve(active_path: Path) -> int:
         )
         startup_error = None
     except BaseException as error:
-        startup_error = (
-            None
-            if isinstance(error, KeyboardInterrupt) and result.get("ready") is True
-            else "operator_stop"
-            if isinstance(error, KeyboardInterrupt)
-            else _failure_status(error)["failure_category"]
-        )
+        if isinstance(error, KeyboardInterrupt):
+            startup_error = None if result.get("ready") is True else "operator_stop"
+        else:
+            failure = _failure_status(error)
+            startup_error = failure["failure_category"]
+            # The allowlisted class name only; never the exception's message.
+            startup_kind = failure["failure_kind"]
         if isinstance(error, KeyboardInterrupt) and result.get("ready") is True:
             with contextlib.suppress(FileExistsError):
                 (output / "stop.request").open("x").close()
@@ -3040,6 +3041,8 @@ def serve(active_path: Path) -> int:
                 else "host_graceful_stop_timeout" if host_stop_timed_out
                 else None
             ),
+            # Null unless an exception ended the run; an allowlisted class name, never a message.
+            "failure_kind": None if stopped else startup_kind,
         }
         _write_new(output / "result-receipt.private.json", receipt)
         for name in (

@@ -371,6 +371,56 @@ def test_startup_failure_outranks_host_graceful_stop_timeout(dev_service_case):
     assert stopped["failure_category"] == "host_http_not_ready"
 
 
+def test_unclassified_supervisor_failure_records_its_kind_and_no_message(
+    dev_service_case, monkeypatch
+):
+    case = dev_service_case
+
+    def supervise(**_kwargs):
+        raise OSError("SYNTHETIC_PRIVATE_VALUE")
+
+    monkeypatch.setattr(preview_cutover, "_supervise_owned_children", supervise)
+    assert preview_cutover.serve(case.plan.output / "active.private.json") == 1
+
+    stopped = _read_receipt(case.plan.output, "result-receipt.private.json")
+    assert stopped["category"] == "refused"
+    assert stopped["failure_category"] == "preflight_failed"
+    assert stopped["failure_kind"] == "OSError"
+    assert "SYNTHETIC_PRIVATE_VALUE" not in json.dumps(stopped)
+
+
+def test_unknown_exception_class_is_recorded_as_other(dev_service_case, monkeypatch):
+    case = dev_service_case
+
+    class Private(Exception):
+        pass
+
+    def supervise(**_kwargs):
+        raise Private("x")
+
+    monkeypatch.setattr(preview_cutover, "_supervise_owned_children", supervise)
+    assert preview_cutover.serve(case.plan.output / "active.private.json") == 1
+    stopped = _read_receipt(case.plan.output, "result-receipt.private.json")
+    assert stopped["failure_kind"] == "other"
+
+
+def test_clean_stop_records_a_null_failure_kind(dev_service_case):
+    case = dev_service_case
+    assert preview_cutover.serve(case.plan.output / "active.private.json") == 0
+    stopped = _read_receipt(case.plan.output, "result-receipt.private.json")
+    assert "failure_kind" in stopped and stopped["failure_kind"] is None
+
+
+def test_host_graceful_stop_timeout_records_no_failure_kind(dev_service_case):
+    case = dev_service_case
+    case.state["host_stop"]["hang"] = True
+    _leave_pending_run(case.plan)
+    assert preview_cutover.serve(case.plan.output / "active.private.json") == 1
+    stopped = _read_receipt(case.plan.output, "result-receipt.private.json")
+    assert stopped["failure_category"] == "host_graceful_stop_timeout"
+    assert stopped["failure_kind"] is None
+
+
 @pytest.mark.parametrize("code", [True, -(2**31) - 1, 2**32])
 def test_host_exit_code_rejects_noninteger_or_out_of_range(dev_service_case, code):
     case = dev_service_case
