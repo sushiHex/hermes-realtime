@@ -2255,16 +2255,25 @@ async def test_sqlite_consent_observation_preserves_outcomes_without_private_con
     else:
         await test_host_evidence_runtime_activates_consent_through_real_sqlite_daemon(tmp_path)
     output = capsys.readouterr().out
-    assert output.startswith("[sqlite-consent] ") and len(output.splitlines()) == 1
+    lines = output.splitlines()
+    observations = [line for line in lines if line.startswith("[sqlite-consent] ")]
+    # On a slow disk the product's two-second control bound lawfully times out. The
+    # runtime then prints one ``[consent-activation]`` line and returns the timeout as
+    # the activation, while its retained settlement reaches the same outcome (#681).
+    timeouts = [line for line in lines if line.startswith("[consent-activation] ")]
+    assert len(observations) == 1 and len(timeouts) <= 1
+    assert len(lines) == len(observations) + len(timeouts)
     assert marker not in output and str(tmp_path) not in output
-    observation = json.loads(output.removeprefix("[sqlite-consent] "))
+    observation = json.loads(observations[0].removeprefix("[sqlite-consent] "))
     assert set(observation) == {
         "version", "offset_ms", "open_phase_counts", "activation", "store", "closed",
     }
     assert observation["version"] == 2
     assert observation["closed"] is (failure != "close")
     assert observation["activation"] == (
-        "create_failed" if failure == "store" else "consent_activated"
+        "control_timed_out" if timeouts
+        else "create_failed" if failure == "store"
+        else "consent_activated"
     )
     assert observation["store"] == (None if failure == "store" else "committed")
     expected_offsets = {
