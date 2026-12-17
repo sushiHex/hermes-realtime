@@ -1150,6 +1150,121 @@ async def test_a_writer_owed_wait_stops_at_the_owner_ceiling_however_it_progress
         assert await asyncio.to_thread(writer.close, 5.0)  # type: ignore[attr-defined]
 
 
+class _ManualClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def _held_loop_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[tuple[float | None, float, str]],
+) -> bool:
+    """One writer-owed wait (2.0 s window from 100.0) while the event loop is held.
+
+    Each step is one item the writer finishes: the clock time it signals the ticket
+    at, if any, the time it finishes at, and its lane. The waiter polls once at
+    100.0, is held off the loop until the writer asks for an item after the last,
+    which it does only once it has credited every item, then polls at 102.2.
+    """
+
+    from threading import Event
+    from types import SimpleNamespace
+
+    from hermes_realtime.evidence import admission as a
+    from hermes_realtime.evidence import runtime as r
+
+    clock = _ManualClock()
+    monkeypatch.setattr(r, "monotonic", clock)
+    monkeypatch.setattr(a, "monotonic", clock)
+    signal, go, finished = Event(), Event(), Event()
+    pending = list(steps)
+
+    def get_blocking() -> object:
+        if not pending:
+            finished.set()
+            return None
+        assert go.wait(timeout=5.0)
+        return SimpleNamespace(lane=a.WriterQueueLane(pending[0][2]))
+
+    def dispatch(_item: object) -> None:
+        signal_at, finish_at, _lane = pending.pop(0)
+        if signal_at is not None:
+            clock.now = signal_at
+            a._set_ticket_signal(signal)
+        clock.now = finish_at
+
+    queue = a.BoundedEvidenceWriterQueueV1()
+    monkeypatch.setattr(queue, "get_blocking", get_blocking)
+    writer = r.EvidenceWriterRuntimeOwnerV1(source=queue, dispatch=dispatch)
+    try:
+        waiting = asyncio.create_task(
+            r._wait_for_thread_signal(signal, timeout_seconds=2.0, writer=writer)
+        )
+        await asyncio.sleep(0)
+        go.set()
+        assert finished.wait(timeout=5.0)  # Held: the waiter cannot poll meanwhile.
+        clock.now = 102.2
+        return await waiting
+    finally:
+        assert await asyncio.to_thread(writer.close, 5.0)
+
+
+@pytest.mark.asyncio
+async def test_a_completion_after_a_missed_deadline_cannot_excuse_the_stall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No progress by 102.0; the ticket signals at 102.1 and its item ends at 102.11."""
+
+    assert await _held_loop_outcome(monkeypatch, [(102.1, 102.11, "ordered")]) is False
+
+
+@pytest.mark.asyncio
+async def test_a_timely_chain_of_completions_survives_a_late_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An item at 101.9 moves the deadline to 103.9, so the 102.1 signal counts."""
+
+    steps = [(None, 101.9, "ordered"), (102.1, 102.1, "ordered")]
+    assert await _held_loop_outcome(monkeypatch, steps) is True
+
+
+@pytest.mark.asyncio
+async def test_only_ordered_items_count_as_progress_toward_owed_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revoke item finished at 101.9 is not progress toward the owed ticket."""
+
+    steps = [(None, 101.9, "revoke"), (102.1, 102.1, "ordered")]
+    assert await _held_loop_outcome(monkeypatch, steps) is False
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_writer_owed_wait_leaves_no_stall_registration() -> None:
+    from threading import Event
+
+    from hermes_realtime.evidence import admission as a
+    from hermes_realtime.evidence import runtime as r
+
+    writer = r.EvidenceWriterRuntimeOwnerV1(
+        source=a.BoundedEvidenceWriterQueueV1(), dispatch=lambda _item: None
+    )
+    try:
+        waiting = asyncio.create_task(
+            r._wait_for_thread_signal(Event(), timeout_seconds=30.0, writer=writer)
+        )
+        await asyncio.sleep(0)
+        assert len(writer._stall_waits) == 1
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert writer._stall_waits == set()
+    finally:
+        assert await asyncio.to_thread(writer.close, 5.0)
+
+
 @pytest.mark.asyncio
 async def test_host_evidence_close_rejects_orphan_writer_without_unowned_stop(
     tmp_path: Path,
