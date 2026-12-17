@@ -1350,7 +1350,6 @@ def check_livekit(
 # set: an entry whose script no longer exists fails, and a new script is checked by default.
 SCRIPT_MYPY_EXCLUDED: dict[str, str] = {
     "scripts/benchmark_kokoro.py": "imports an optional local-extra package that is not installed",
-    "scripts/evaluate_natural_work_scenario.py": "unannotated helpers; probe_confirmed_natural_work.py depends on this exclusion",
     "scripts/lookup_backend_gateway.py": "mixed arg-type, operator and attr-defined errors",
     "scripts/lookup_model_capture.py": "optional-dependency import and a redefinition error",
     "scripts/measure_word_boundary.py": "numpy Any returns and missing variable annotations",

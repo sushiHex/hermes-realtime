@@ -12,9 +12,10 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
@@ -264,7 +265,7 @@ def verify_access(path: Path, expected: str, scenario_sha: str, scenario_id: str
 def make_context(
     case: legacy.IntentCase, revision: int, prior: tuple[str, ...],
     active: bool | None = None,
-):
+) -> tuple[ConversationContextStore, ConversationInferenceRequest]:
     canonical = legacy._snapshot(case, revision)
     if active is None:
         active = case.case_id == "host_status" or None
@@ -309,23 +310,26 @@ def make_context(
 
 
 class Recorder:
-    def __init__(self):
-        self.objectives, self.requests, self.latencies, self.events = [], [], [], []
+    def __init__(self) -> None:
+        self.objectives: list[str] = []
+        self.requests: list[str] = []
+        self.latencies: list[float] = []
+        self.events: list[str] = []
         self.started = 0.0
 
-    async def dispatch(self, *, objective, utterance_id):
+    async def dispatch(self, *, objective: str, utterance_id: str) -> TaskDispatchOutcome:
         self.objectives.append(objective)
         return TaskDispatchOutcome(task_id="task_shadow", accepted=False, reason="shadow rejection")
 
-    async def request_cancel(self, *args, **kwargs):
+    async def request_cancel(self, *args: Any, **kwargs: Any) -> None:
         raise RuntimeError("unexpected_cancellation")
 
 
 class ReadinessDouble:
-    async def start(self):
+    async def start(self) -> None:
         return None
 
-    async def synthesize(self, text, turn_id):
+    async def synthesize(self, text: str, turn_id: str) -> AsyncIterator[SpeechChunk]:
         yield SpeechChunk(
             text=text,
             turn_id=turn_id,
@@ -334,7 +338,7 @@ class ReadinessDouble:
         )
 
 
-def write_private_row(sink, row: dict[str, Any]) -> None:
+def write_private_row(sink: BinaryIO, row: dict[str, Any]) -> None:
     raw = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
     if sink.tell() + len(raw) > 8 * 1024 * 1024:
         raise ValueError("private_receipt_bound")
@@ -349,7 +353,7 @@ async def run_cases(
     model: str,
     base_url: str,
     observations: list[dict[str, Any]] | None = None,
-    private_sink=None,
+    private_sink: BinaryIO | None = None,
 ) -> list[dict[str, Any]]:
     verify_imports()
     sequence: list[tuple[legacy.IntentCase, tuple[str, ...], str]]
@@ -381,8 +385,12 @@ async def run_cases(
         )
 
         async def observed_start(
-            *, objective, invocation_id, original=surface.start_work, observer=recorder
-        ):
+            *,
+            objective: str,
+            invocation_id: str,
+            original: Any = surface.start_work,
+            observer: Recorder = recorder,
+        ) -> Any:
             observer.requests.append(objective)
             observer.latencies.append((time.monotonic() - observer.started) * 1000)
             result = await original(objective=objective, invocation_id=invocation_id)
@@ -433,8 +441,12 @@ async def run_cases(
             recorder.started = time.monotonic()
 
             async def collect(
-                inference=inference, request=request, revision=revision, row=row, recorder=recorder
-            ):
+                inference: Any = inference,
+                request: ConversationInferenceRequest = request,
+                revision: int = revision,
+                row: dict[str, Any] = row,
+                recorder: Recorder = recorder,
+            ) -> None:
                 async for segment in inference.stream(request, turn_id=f"turn_scenario_{revision}"):
                     if row["host_status_request_ms"] is not None or row["proposals"]:
                         raise RuntimeError("host_selection_not_terminal")
@@ -591,7 +603,7 @@ def proposal_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def source_binding() -> dict[str, Any]:
-    def git(*args):
+    def git(*args: str) -> str:
         flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         return subprocess.check_output(
             ["git", "-C", str(ROOT), *args],
