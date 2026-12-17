@@ -4,6 +4,7 @@ import ast
 import hashlib
 import inspect
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -310,6 +311,25 @@ def test_preflight_refuses_a_companion_port_the_profile_does_not_serve(
     else:
         with pytest.raises(ValueError, match=category):
             preview_cutover._verify_companion_binding(plan, home)
+
+
+def test_a_home_with_its_own_env_is_the_one_served(tmp_path, monkeypatch):
+    """The source profile's .env stands in only while the home has none of its own."""
+    from hermes_realtime import host_launcher
+
+    plan_path, profile = _plan(tmp_path)
+    plan = preview_cutover.load_plan(plan_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    for root, port in ((profile, 51009), (home, 59877)):
+        (root / ".env").write_text(
+            f"API_SERVER_KEY={'k' * 32}\nHERMES_REALTIME_COMPANION_PORT={port}\n"
+            f"HERMES_REALTIME_COMPANION_TOKEN={'t' * 32}\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(preview_cutover, "_runtime_modules", lambda _: (None, host_launcher))
+
+    preview_cutover._verify_companion_binding(plan, home)
 
 
 def test_base_environment_preserves_programfiles_without_passing_credentials(monkeypatch):
@@ -3227,7 +3247,7 @@ def _media_plan(tmp_path: Path, tcp: int, udp: int) -> preview_cutover.PreviewPl
 
 
 _REAL_NETSTAT = pytest.mark.skipif(
-    sys.platform != "win32", reason="enumerates real Windows netstat UDP rows"
+    sys.platform != "win32", reason="enumerates real Windows netstat rows"
 )
 
 
@@ -3240,6 +3260,19 @@ def test_wildcard_bound_udp_socket_is_observed_and_release_is_seen():
     finally:
         held.close()
     assert preview_cutover._bound_udp_count([taken]) == 0
+
+
+@_REAL_NETSTAT
+def test_loopback_tcp_listener_is_observed_and_release_is_seen():
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        taken = int(held.getsockname()[1])
+        assert ("127.0.0.1", os.getpid()) in preview_cutover._listener_rows(taken)
+    finally:
+        held.close()
+    assert ("127.0.0.1", os.getpid()) not in preview_cutover._listener_rows(taken)
 
 
 _NETSTAT_UDP = {
