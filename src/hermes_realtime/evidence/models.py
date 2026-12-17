@@ -17,6 +17,8 @@ from enum import StrEnum
 from functools import cache
 from typing import Any, NoReturn, SupportsIndex, TypeVar, cast
 
+from hermes_realtime import json_limits
+
 CONSENT_VERSION = "realtime-evidence-consent-v1"
 
 _MAX_UNSIGNED_63 = 2**63 - 1
@@ -599,7 +601,7 @@ def parse_strict_json_object(
 
     text = _decode_json_document(document, max_bytes)
     try:
-        parsed: object = json.loads(
+        parsed: object = json_limits.loads(
             text,
             object_pairs_hook=_reject_duplicate_pairs,
             parse_float=_reject_json_number,

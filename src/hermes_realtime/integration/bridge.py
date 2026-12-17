@@ -20,6 +20,7 @@ from typing import Any, Protocol, Self, cast
 
 from pydantic import BaseModel, ValidationError
 
+from hermes_realtime import json_limits
 from hermes_realtime.protocol import (
     BRIDGE_CAPABILITIES,
     BRIDGE_PROTOCOL_VERSION,
@@ -161,7 +162,7 @@ async def _read_handshake_line(reader: asyncio.StreamReader) -> Any:
     """
 
     try:
-        return json.loads(await reader.readline())
+        return json_limits.loads(await reader.readline())
     except (ValueError, RecursionError) as error:
         raise BridgeAuthenticationError("bridge authentication failed") from error
 
@@ -240,7 +241,7 @@ class _Route:
 def _event_type(raw: bytes) -> str | None:
     """The ``type`` of a JSON object line, or None; the full parse happens after routing."""
     try:
-        document = json.loads(raw)
+        document = json_limits.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
         return None
     kind = document.get("type") if type(document) is dict else None
@@ -804,7 +805,7 @@ class LocalHermesBridgeServer:
                     refusal = "shape"
                     raise BridgeAuthenticationError("invalid bridge handshake") from exc
                 try:
-                    hello = json.loads(raw)
+                    hello = json_limits.loads(raw)
                     if type(hello) is not dict or set(hello) != _HELLO_FIELDS:
                         # A hello that still carries a token is refused here, unanswered by it.
                         raise TypeError("the hello must carry exactly the 0.3 fields")
@@ -857,7 +858,7 @@ class LocalHermesBridgeServer:
                     refusal = "abandoned"
                     raise BridgeAuthenticationError("bridge authentication was abandoned")
                 try:
-                    answer = json.loads(raw)
+                    answer = json_limits.loads(raw)
                 except (ValueError, RecursionError):
                     answer = None
                 if (

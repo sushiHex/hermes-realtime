@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Protocol, cast
 
+from hermes_realtime import json_limits
 from hermes_realtime.evidence.models import TerminalReason
 
 _TOKEN = object()
@@ -152,7 +153,7 @@ def _load_checkpoint_document(value: bytes) -> dict[str, object]:
                 result[key] = item
             return result
 
-        document = json.loads(text, object_pairs_hook=reject_duplicate)
+        document = json_limits.loads(text, object_pairs_hook=reject_duplicate)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
         raise _QualificationCheckpointRefusal(
             "malformed", "qualification checkpoint acknowledgment is malformed"

@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from hermes_realtime import json_limits
+
 _PATH = Path(__file__).resolve().parents[1] / "scripts" / "rehearse_desktop_mvp.py"
 sys.path.insert(0, str(_PATH.parent))
 rehearsal = importlib.import_module("rehearse_desktop_mvp")
@@ -658,7 +660,7 @@ def _cleanup_probe_diagnostics(stdout):
         if prefix not in {"[desktop-mvp-cleanup]", "[desktop-mvp-cleanup-settlement]"}:
             continue
         try:
-            records.append({"marker": prefix, "counts": counts(json.loads(payload))})
+            records.append({"marker": prefix, "counts": counts(json_limits.loads(payload))})
         except (ValueError, RecursionError):
             continue
     return records[-4:]

@@ -14,6 +14,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 import aiohttp
 
+from hermes_realtime import json_limits
 from hermes_realtime.conversation.context import ConversationContextSnapshot
 from hermes_realtime.conversation.natural_cancel import CancelChoice, HostCancelRequest
 from hermes_realtime.conversation.output_style import communication_policy, require_output_style
@@ -769,8 +770,8 @@ class OllamaStreamingInference:
         cancel_choices: tuple[CancelChoice, ...] = (),
     ) -> tuple[str | None, str] | HostSpeechRequest | HostCancelRequest:
         try:
-            value = json.loads(content, object_pairs_hook=cls._unique_decision_object,
-                               parse_constant=cls._reject_decision_constant)
+            value = json_limits.loads(content, object_pairs_hook=cls._unique_decision_object,
+                                      parse_constant=cls._reject_decision_constant)
         except _DuplicateDecisionKeys:
             cls._refuse_work("duplicate_keys")
         except (ValueError, RecursionError):
@@ -1093,7 +1094,7 @@ class OllamaStreamingInference:
         header, separator, data = content.partition("\n\nReference data:\n")
         if not separator:
             return {"output_style": "unavailable", "reference_kinds": []}
-        sections = json.loads(data)
+        sections = json_limits.loads(data)
         style = require_output_style(
             header.splitlines()[0].removeprefix("Output style: ").removesuffix(".")
         )
@@ -1163,7 +1164,7 @@ class OllamaStreamingInference:
         # both rather than parsing a partial payload.
         if len(raw_line) > _MAX_RESPONSE_LINE_BYTES:
             raise ValueError("Ollama response line exceeds supported size")
-        parsed = json.loads(raw_line)
+        parsed = json_limits.loads(raw_line)
         if type(parsed) is not dict:
             raise TypeError("Ollama response line must contain an exact object")
         return cast(dict[str, object], parsed)

@@ -23,6 +23,8 @@ from uuid import uuid4
 
 from aiohttp import web
 
+from hermes_realtime import json_limits
+
 from .evidence_presentation import (
     _codex_refusal_response,
     _raw_responses_result,
@@ -243,7 +245,7 @@ def _extract_text_result(
     ):
         raise ValueError("native-result-bound")
     try:
-        payload = json.loads(result)
+        payload = json_limits.loads(result)
     except (json.JSONDecodeError, UnicodeError) as exc:
         raise ValueError("native-result-json") from exc
     if type(payload) is not dict:
@@ -448,7 +450,7 @@ class NativeWebEvidence:
                 if replayed:
                     raw = self.reports.get(run_id)
                     try:
-                        report = json.loads(raw) if type(raw) is str else None
+                        report = json_limits.loads(raw) if type(raw) is str else None
                     except (ValueError, UnicodeError):
                         report = None
                     if (
@@ -477,7 +479,7 @@ class NativeWebEvidence:
             if replayed:
                 raw = self.reports.get(run_id)
                 try:
-                    report = json.loads(raw) if type(raw) is str else None
+                    report = json_limits.loads(raw) if type(raw) is str else None
                 except (ValueError, UnicodeError):
                     report = None
                 if (
@@ -750,7 +752,7 @@ class NativeWebEvidence:
                     row["objective"], shown_catalog, shown_passages)
                 if len(source_input.encode("utf-8")) > _MAX_INPUT_BYTES:
                     raise ValueError("web-evidence-input-bound")
-                source_payload = json.loads(source_input)
+                source_payload = json_limits.loads(source_input)
                 missing = len(source_payload["missing_source_ids"])
                 evidence_items = source_payload["evidence"]
                 passage_count = sum(
@@ -1032,7 +1034,7 @@ class NativeWebEvidence:
                         self._pending -= 1
             if selected and binding is not None and response.status == 202:
                 try:
-                    accepted = json.loads(getattr(response, "body", b""))
+                    accepted = json_limits.loads(getattr(response, "body", b""))
                     run_id = accepted.get("run_id")
                     if type(run_id) is not str or _RUN_ID.fullmatch(run_id) is None:
                         return response
@@ -1062,7 +1064,7 @@ class NativeWebEvidence:
             ):
                 run_id = request.path.rsplit("/", 1)[-1]
                 try:
-                    status = json.loads(getattr(response, "body", b""))
+                    status = json_limits.loads(getattr(response, "body", b""))
                     if status.get("status") in {"completed", "failed", "cancelled", "interrupted"}:
                         report = self._finish_report(
                             run_id, status.get("status"), status.get("output"))

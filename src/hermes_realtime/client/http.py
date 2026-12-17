@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
+from hermes_realtime import json_limits
 from hermes_realtime.conversation.output_style import require_output_style
 from hermes_realtime.evidence.models import (
     parse_evidence_consent_request,
@@ -55,7 +56,7 @@ def _strict_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def _strict_json_body(body: bytes, label: str) -> Any:
     try:
-        return json.loads(body.decode("utf-8"), object_pairs_hook=_strict_json_object)
+        return json_limits.loads(body.decode("utf-8"), object_pairs_hook=_strict_json_object)
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise ValueError(f"{label} body must be strict UTF-8 JSON") from None
 
@@ -858,7 +859,7 @@ class BrowserBootstrapApplication:
                 return None
             if headers.get("content-type") != "application/json" or len(body) > 1024:
                 raise ValueError("local bootstrap requires bounded selection JSON")
-            decoded = json.loads(body.decode("utf-8"), object_pairs_hook=_strict_json_object)
+            decoded = json_limits.loads(body.decode("utf-8"), object_pairs_hook=_strict_json_object)
             if (
                 type(decoded) is not dict or set(decoded) != {"version", "localModelSelection"}
                 or type(decoded["version"]) is not int or decoded["version"] != 1
@@ -886,7 +887,7 @@ class BrowserBootstrapApplication:
                 raise PermissionError("local model selection is unavailable")
             if headers.get("content-type") != "application/json" or not 1 <= len(body) <= 1024:
                 raise ValueError("local preparation requires bounded JSON")
-            decoded = json.loads(body.decode("utf-8"), object_pairs_hook=_strict_json_object)
+            decoded = json_limits.loads(body.decode("utf-8"), object_pairs_hook=_strict_json_object)
             if (
                 type(decoded) is not dict
                 or set(decoded)

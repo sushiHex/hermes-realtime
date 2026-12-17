@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Literal, Protocol, cast
 from urllib.parse import urlsplit
 
+from hermes_realtime import json_limits
 from hermes_realtime._qualification import (
     _current_qualification_full_host_dependencies,
     _new_qualification_checkpoint_channel,
@@ -1822,7 +1823,7 @@ def _load_hermes_context(context_file: Path | None) -> HermesRepresentativeConte
         return result
 
     try:
-        decoded = json.loads(text, object_pairs_hook=reject_duplicates)
+        decoded = json_limits.loads(text, object_pairs_hook=reject_duplicates)
     except (json.JSONDecodeError, ValueError) as error:
         raise RuntimeError("Hermes context file must contain unique-field JSON") from error
     if type(decoded) is not dict:

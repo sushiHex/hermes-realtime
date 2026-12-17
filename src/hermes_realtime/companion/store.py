@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from hermes_realtime import json_limits
 from hermes_realtime.companion.integrity import (
     MAX_ARCHIVE_ROWS,
     MAX_IDENTITY,
@@ -268,7 +269,7 @@ class CompanionStore:
                 or len(document) > 2 * MAX_BOUND_CONVERSATIONS * 131 + 32
             ):
                 raise ValueError("manifest document invalid")
-            raw_manifest = None if document is None else json.loads(document)
+            raw_manifest = None if document is None else json_limits.loads(document)
             # The first release wrote the targets alone, as a list; copies came later.
             raw_copies: object = []
             if type(raw_manifest) is dict:
@@ -430,7 +431,7 @@ class CompanionStore:
                 result[key] = value
             return result
         try:
-            ledger = json.loads(raw, object_pairs_hook=distinct)
+            ledger = json_limits.loads(raw, object_pairs_hook=distinct)
         except (ValueError, TypeError) as error:
             raise RuntimeError("review ledger is invalid") from error
         if type(ledger) is not dict or len(ledger) > MAX_REVIEW_LEDGER_ENTRIES:

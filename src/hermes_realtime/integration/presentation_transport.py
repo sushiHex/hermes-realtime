@@ -7,7 +7,6 @@ import contextlib
 import copy
 import hashlib
 import importlib
-import json
 import math
 import os
 import re
@@ -18,6 +17,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Protocol, cast
 from urllib.parse import urlsplit
+
+from hermes_realtime import json_limits
 
 from .evidence_presentation import (
     CODEX_REJECTED_EVENT_KINDS,
@@ -190,7 +191,7 @@ class Presentation:
                             raise ValueError("presentation-credential")
                         value[name] = item
                     return value
-                payload = json.loads(raw, object_pairs_hook=unique)
+                payload = json_limits.loads(raw, object_pairs_hook=unique)
                 if type(payload) is not dict or set(payload) != {"access_token", "expires_in"}:
                     raise ValueError("presentation-credential")
                 key, ttl = payload["access_token"], payload["expires_in"]
@@ -294,9 +295,9 @@ class Presentation:
         async def observe(request: Any) -> None:
             # Actual SDK serialization; fixed fields/hashes only, never prompt or auth.
             raw = request.content
-            serialized = json.loads(raw)
+            serialized = json_limits.loads(raw)
             actual_input = serialized["messages"][-1]["content"]
-            payload = json.loads(actual_input)
+            payload = json_limits.loads(actual_input)
             evidence["wire"] = {
                 "body_sha256": hashlib.sha256(raw).hexdigest(),
                 "model_matches": serialized.get("model") == self.config["model"],
@@ -379,7 +380,7 @@ class Presentation:
 
         async def observe(request: Any) -> None:
             raw = request.content
-            serialized = json.loads(raw)
+            serialized = json_limits.loads(raw)
             input_items = serialized.get("input")
             if (type(input_items) is not list or len(input_items) != 1
                     or type(input_items[0]) is not dict
@@ -387,7 +388,7 @@ class Presentation:
                     or type(input_items[0].get("content")) is not str):
                 raise ValueError("presentation-wire-input")
             actual_input = input_items[0]["content"]
-            payload = json.loads(actual_input)
+            payload = json_limits.loads(actual_input)
             instructions = serialized.get("instructions")
             text = serialized.get("text")
             evidence["wire"] = {

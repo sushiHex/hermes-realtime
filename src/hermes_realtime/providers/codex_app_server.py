@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn, Protocol, cast
 
-from hermes_realtime import __version__
+from hermes_realtime import __version__, json_limits
 from hermes_realtime.conversation.context import ConversationContextSnapshot
 from hermes_realtime.conversation.natural_cancel import CancelChoice, HostCancelRequest
 from hermes_realtime.conversation.output_style import (
@@ -330,7 +330,7 @@ def _session_auth(auth_file: Path) -> tuple[str, float | None]:
     try:
         text = auth_file.read_text(encoding="utf-8")
         try:
-            auth = json.loads(text)
+            auth = json_limits.loads(text)
         except ValueError:
             raise RuntimeError("Codex subscription auth is malformed") from None
         if type(auth) is not dict:
@@ -368,7 +368,7 @@ def _jwt_expiry(token: str) -> float:
     try:
         if len(parts) != 3:
             raise ValueError
-        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+        claims = json_limits.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
         expiry = claims["exp"]
     except (ValueError, TypeError, KeyError):
         raise RuntimeError("Codex subscription auth is malformed") from None
@@ -517,7 +517,7 @@ class SubprocessCodexJsonLineTransport:
         if len(line) > _MAX_PROTOCOL_LINE_BYTES:
             raise RuntimeError("Codex protocol response exceeds the bounded line size")
         try:
-            message = json.loads(line)
+            message = json_limits.loads(line)
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise RuntimeError("Codex app-server emitted malformed JSONL") from exc
         if type(message) is not dict:

@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from hermes_realtime import json_limits
 from hermes_realtime.companion.integrity import (
     HEADER_COLUMNS,
     MESSAGE_COLUMNS,
@@ -384,7 +385,7 @@ def _child_config(child: dict[str, Any]) -> dict[str, Any] | None:
         return None
     raw = child["model_config"]
     try:
-        config = {} if raw is None else json.loads(raw)
+        config = {} if raw is None else json_limits.loads(raw)
     except (TypeError, ValueError):
         raise ArchiveRefusal("lineage") from None
     if type(config) is not dict:
