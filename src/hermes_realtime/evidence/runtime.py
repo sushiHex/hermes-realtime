@@ -192,6 +192,12 @@ async def _wait_for_thread_signal(
             if stall is not None:
                 deadline = stall.read(expire=False)
             signal_status = _ticket_signal_status(event, deadline=deadline)
+            if signal_status is False and stall is not None:
+                # The writer may have moved the deadline after that read and before
+                # the signal. A deadline read once the signal exists holds every
+                # completion before it, so this second classification is exact.
+                deadline = stall.read(expire=False)
+                signal_status = _ticket_signal_status(event, deadline=deadline)
             if signal_status is not None:
                 return signal_status
             failure = None if writer is None else writer.failure

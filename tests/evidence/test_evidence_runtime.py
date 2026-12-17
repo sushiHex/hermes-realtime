@@ -1161,6 +1161,8 @@ class _ManualClock:
 async def _held_loop_outcome(
     monkeypatch: pytest.MonkeyPatch,
     steps: list[tuple[float | None, float, str]],
+    *,
+    mid_poll: bool = False,
 ) -> bool:
     """One writer-owed wait (2.0 s window from 100.0) while the event loop is held.
 
@@ -1168,6 +1170,9 @@ async def _held_loop_outcome(
     at, if any, the time it finishes at, and its lane. The waiter polls once at
     100.0, is held off the loop until the writer asks for an item after the last,
     which it does only once it has credited every item, then polls at 102.2.
+
+    With ``mid_poll`` the writer instead runs inside the waiter's first poll, between
+    its read of the deadline and its classification of the ticket.
     """
 
     from threading import Event
@@ -1196,6 +1201,21 @@ async def _held_loop_outcome(
             a._set_ticket_signal(signal)
         clock.now = finish_at
 
+    def run_writer() -> None:
+        go.set()
+        assert finished.wait(timeout=5.0)  # Held: the waiter cannot poll meanwhile.
+        clock.now = 102.2
+
+    if mid_poll:
+        classify = r._ticket_signal_status
+
+        def classify_after_the_writer(event: Event, *, deadline: float | None) -> bool | None:
+            if not go.is_set():
+                run_writer()
+            return classify(event, deadline=deadline)
+
+        monkeypatch.setattr(r, "_ticket_signal_status", classify_after_the_writer)
+
     queue = a.BoundedEvidenceWriterQueueV1()
     monkeypatch.setattr(queue, "get_blocking", get_blocking)
     writer = r.EvidenceWriterRuntimeOwnerV1(source=queue, dispatch=dispatch)
@@ -1204,9 +1224,7 @@ async def _held_loop_outcome(
             r._wait_for_thread_signal(signal, timeout_seconds=2.0, writer=writer)
         )
         await asyncio.sleep(0)
-        go.set()
-        assert finished.wait(timeout=5.0)  # Held: the waiter cannot poll meanwhile.
-        clock.now = 102.2
+        run_writer()
         return await waiting
     finally:
         assert await asyncio.to_thread(writer.close, 5.0)
@@ -1229,6 +1247,24 @@ async def test_a_timely_chain_of_completions_survives_a_late_poll(
 
     steps = [(None, 101.9, "ordered"), (102.1, 102.1, "ordered")]
     assert await _held_loop_outcome(monkeypatch, steps) is True
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_moved_between_its_read_and_the_signal_is_the_one_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The waiter read 102.0; an item at 101.9 then moved it to 103.9 before the signal."""
+
+    steps = [(None, 101.9, "ordered"), (102.1, 102.1, "ordered")]
+    assert await _held_loop_outcome(monkeypatch, steps, mid_poll=True) is True
+
+
+@pytest.mark.asyncio
+async def test_a_stall_is_still_refused_when_its_late_signal_lands_mid_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = [(102.1, 102.11, "ordered")]
+    assert await _held_loop_outcome(monkeypatch, steps, mid_poll=True) is False
 
 
 @pytest.mark.asyncio
