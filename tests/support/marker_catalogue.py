@@ -68,6 +68,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "echo-tail-scan": {
         "src/hermes_realtime/providers/echo.py": 1,
     },
+    "idle-floor-listener-refusal": {
+        "src/hermes_realtime/conversation/streaming.py": 1,
+    },
     "codex-access-credential": {
         "src/hermes_realtime/integration/codex_access_credentials.py": 1,
     },

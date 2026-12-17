@@ -1814,7 +1814,12 @@ class StreamingSpeechLoop:
         if not callable(listener):
             raise TypeError("idle floor listener must be callable")
         if len(self._idle_floor_listeners) >= _MAX_IDLE_FLOOR_LISTENERS:
-            raise RuntimeError("idle floor listener capacity exhausted")
+            try:
+                raise RuntimeError("idle floor listener capacity exhausted")
+            finally:
+                print("[idle-floor-listener-refusal] " + json.dumps(
+                    {"category": "capacity", "listeners": len(self._idle_floor_listeners)},
+                    separators=(",", ":")), flush=True)
         self._idle_floor_listeners.append(listener)
 
     @property
