@@ -1,7 +1,7 @@
 """JSON nesting has one stated bound, checked by code and not by the recursion limit (#543).
 
 ``json.loads`` refuses deep nesting only by raising ``RecursionError`` near the interpreter's
-recursion limit, which any imported library may raise. ``hermes_realtime.json_limits.loads``
+recursion limit, which any imported library may raise. ``hermes_realtime.limits.loads``
 checks ``MAX_JSON_DEPTH`` before decoding. Every decoder in ``src/hermes_realtime`` goes through
 it; the scan below refuses any other spelling of the standard decoder.
 """
@@ -9,15 +9,19 @@ it; the scan below refuses any other spelling of the standard decoder.
 from __future__ import annotations
 
 import ast
-import importlib
 import json
 import time
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
-from types import ModuleType
 
 import pytest
+
+from hermes_realtime import json_limits as limits
+
+# Every decode runs under a raised recursion limit, where the standard decoder would accept
+# the deep documents, so only the stated bound can refuse them.
+pytestmark = pytest.mark.usefixtures("raised_recursion_limit")
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "src/hermes_realtime"
@@ -35,11 +39,6 @@ _STANDALONE = {
 _JSON_MODULES = frozenset({"json", "json.decoder"})
 _MODULE_DECODERS = frozenset({"load", "loads", "JSONDecoder"})
 _ANY_RECEIVER_DECODERS = frozenset({"JSONDecoder", "raw_decode"})
-
-
-def _limits() -> ModuleType:
-    # Imported per test so the source scan runs, and lists its sites, before the module exists.
-    return importlib.import_module("hermes_realtime.json_limits")
 
 
 def _decoder_uses(text: str, name: str) -> list[str]:
@@ -157,22 +156,20 @@ def _depth(value: object) -> int:
 
 @_SHAPES
 def test_depth_exactly_at_the_bound_is_accepted(
-    raised_recursion_limit: int, build: Callable[[int], str], opener_width: int,
+    build: Callable[[int], str], opener_width: int,
 ) -> None:
-    limits = _limits()
     assert _depth(limits.loads(build(limits.MAX_JSON_DEPTH))) == limits.MAX_JSON_DEPTH
 
 
 @_SHAPES
 @pytest.mark.parametrize("excess", [1, 2000])
 def test_depth_past_the_bound_is_refused_as_malformed_json_at_any_recursion_limit(
-    raised_recursion_limit: int, build: Callable[[int], str], opener_width: int, excess: int,
+    build: Callable[[int], str], opener_width: int, excess: int,
 ) -> None:
     """Mutation: skip the depth scan; under the raised limit the standard decoder accepts these.
 
     The value 128 is pinned by the deep cases in the Ollama, cleanup and browser tests.
     """
-    limits = _limits()
     document = build(limits.MAX_JSON_DEPTH + excess)
     refusal = "^JSON nesting exceeds the depth bound"
     with pytest.raises(json.JSONDecodeError, match=refusal) as caught:
@@ -181,8 +178,7 @@ def test_depth_past_the_bound_is_refused_as_malformed_json_at_any_recursion_limi
     assert caught.value.pos == limits.MAX_JSON_DEPTH * opener_width
 
 
-def test_mixed_arrays_and_objects_share_one_depth(raised_recursion_limit: int) -> None:
-    limits = _limits()
+def test_mixed_arrays_and_objects_share_one_depth() -> None:
     half = limits.MAX_JSON_DEPTH // 2
     at_bound = '[{"k":' * half + "0" + "}]" * half
     assert limits.loads(at_bound)
@@ -190,14 +186,12 @@ def test_mixed_arrays_and_objects_share_one_depth(raised_recursion_limit: int) -
         limits.loads("[" + at_bound + "]")
 
 
-def test_closed_siblings_do_not_accumulate_depth(raised_recursion_limit: int) -> None:
-    limits = _limits()
+def test_closed_siblings_do_not_accumulate_depth() -> None:
     sibling = _arrays(limits.MAX_JSON_DEPTH - 1)
     assert len(limits.loads("[" + ",".join([sibling] * 100) + "]")) == 100
 
 
-def test_brackets_inside_strings_do_not_count(raised_recursion_limit: int) -> None:
-    limits = _limits()
+def test_brackets_inside_strings_do_not_count() -> None:
     deep = limits.MAX_JSON_DEPTH * 10
     assert limits.loads('["' + "[{" * deep + '"]') == ["[{" * deep]
     # Escaped quotes do not end a string.
@@ -212,9 +206,8 @@ def test_brackets_inside_strings_do_not_count(raised_recursion_limit: int) -> No
 
 @pytest.mark.parametrize("kind", [bytes, bytearray])
 def test_bytes_are_decoded_as_json_loads_decodes_them_and_bounded(
-    raised_recursion_limit: int, kind: Callable[[bytes], bytes | bytearray],
+    kind: Callable[[bytes], bytes | bytearray],
 ) -> None:
-    limits = _limits()
     assert limits.loads(kind('{"text":"café"}'.encode())) == {"text": "café"}
     assert limits.loads(kind('["é"]'.encode("utf-16"))) == ["é"]
     assert limits.loads(kind("﻿[1]".encode())) == json.loads("﻿[1]".encode()) == [1]
@@ -224,8 +217,7 @@ def test_bytes_are_decoded_as_json_loads_decodes_them_and_bounded(
         limits.loads(kind(b'["\xff"]'))
 
 
-def test_str_handling_matches_the_standard_decoder(raised_recursion_limit: int) -> None:
-    limits = _limits()
+def test_str_handling_matches_the_standard_decoder() -> None:
     with pytest.raises(json.JSONDecodeError, match="BOM"):
         limits.loads("﻿[1]")
     with pytest.raises(json.JSONDecodeError):
@@ -236,15 +228,13 @@ def test_str_handling_matches_the_standard_decoder(raised_recursion_limit: int) 
 
 @pytest.mark.parametrize("value", [None, 1, memoryview(b"[]"), ["[]"]])
 def test_non_document_types_are_refused_like_the_standard_decoder(
-    raised_recursion_limit: int, value: object,
+    value: object,
 ) -> None:
-    limits = _limits()
     with pytest.raises(TypeError, match="must be str, bytes or bytearray"):
         limits.loads(value)
 
 
-def test_decoder_options_pass_through(raised_recursion_limit: int) -> None:
-    limits = _limits()
+def test_decoder_options_pass_through() -> None:
     assert limits.loads('{"a":1,"a":2}', object_pairs_hook=list) == [("a", 1), ("a", 2)]
     assert limits.loads("[1.5]", parse_float=Decimal) == [Decimal("1.5")]
     assert limits.loads('{"k":"v"}', object_hook=sorted) == ["k"]
@@ -256,8 +246,7 @@ def test_decoder_options_pass_through(raised_recursion_limit: int) -> None:
         limits.loads("[NaN]", parse_constant=refuse)
 
 
-def test_megabyte_flat_documents_decode(raised_recursion_limit: int) -> None:
-    limits = _limits()
+def test_megabyte_flat_documents_decode() -> None:
     numbers = json.dumps(list(range(150_000)))
     strings = json.dumps(["[{\\\"}]" + str(index) for index in range(70_000)])
     assert min(len(numbers), len(strings)) > 1_000_000
@@ -268,14 +257,13 @@ def test_megabyte_flat_documents_decode(raised_recursion_limit: int) -> None:
     assert time.perf_counter() - started < 10
 
 
-def test_an_unterminated_string_is_scanned_once(raised_recursion_limit: int) -> None:
+def test_an_unterminated_string_is_scanned_once() -> None:
     """Mutation: make the closing quote required; every later quote then rescans to the end.
 
     The document stays small on purpose: the quadratic scan runs inside one regex call that
     holds the GIL, so pytest-timeout cannot stop it. Measured on Windows: 60 KB scans in about
     2 ms with the optional quote and about 12 s without it.
     """
-    limits = _limits()
     unterminated = '["' + '\\"x' * 20_000 + "[" * 100
     started = time.perf_counter()
     with pytest.raises(json.JSONDecodeError, match="Unterminated string"):

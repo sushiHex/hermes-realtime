@@ -3329,33 +3329,12 @@ async def test_deeply_nested_browser_json_is_refused_as_malformed(
     """
     from hermes_realtime.client import server as server_module
 
-    connection = LiveKitConnection("wss://livekit.test", "test-key", "s" * 32)
-    submitted: list[str] = []
-
-    async def submit(identity: str, generation: int, sequence: int, text: str) -> None:
-        del identity, generation, sequence
-        submitted.append(text)
-
-    async def provision(identity: str) -> int:
-        del identity
-        return 1
-
-    director = BrowserSessionDirector(
-        issuer=BrowserTokenIssuer(
-            connection=connection,
-            room_name="hermes-local",
-            identity_factory=lambda: "browser_0123456789abcdef",
-        ),
-        provision=provision,
-        submit=submit,
-        stop=_noop_stop,
-        approval=_noop_approval,
-        projection=BrowserEventProjection(),
-    )
+    director, typed, _ = _counting_director(BrowserEventProjection())
     credential = await director.start()
+    connection = LiveKitConnection("wss://livekit.test", "key", "s" * 32)
     app = BrowserBootstrapApplication(
         sessions=director,
-        verifier=BrowserTokenVerifier(connection=connection, room_name="hermes-local"),
+        verifier=BrowserTokenVerifier(connection=connection, room_name="room"),
         capability=OneTimeBootstrapCapability(token_factory=lambda: "c" * 43),
         allowed_origin="https://phone.test:8443",
         worker_identity="worker_hermes_browser",
@@ -3374,7 +3353,7 @@ async def test_deeply_nested_browser_json_is_refused_as_malformed(
         )
     assert type(caught.value) is ValueError
     assert server_module.error_status(caught.value) == 400
-    assert submitted == []
+    assert typed == []
 
 
 @pytest.mark.asyncio
