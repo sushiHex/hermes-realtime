@@ -467,7 +467,9 @@ def scripted_exchange(monkeypatch):
     """Real pipes and real exchange liveness, on a fake clock that each poll advances.
 
     A script of ``(when, end, raw)`` writes ``raw`` to the worker's phase or response pipe
-    once the clock reaches ``when``; nothing waits in real time.
+    once the clock reaches ``when``; nothing waits in real time. ``jump`` maps the time a
+    poll would wake to the time it does (a late poll); ``unread`` wraps the real count;
+    ``clock.advance`` is the parent's own work between waits.
     """
     from types import SimpleNamespace
 
@@ -475,7 +477,7 @@ def scripted_exchange(monkeypatch):
 
     descriptors = []
 
-    def start(script):
+    def start(script, *, jump=None, unread=None):
         phase_read, phase_write = os.pipe()
         response_read, response_write = os.pipe()
         descriptors.extend((phase_read, phase_write, response_read, response_write))
@@ -483,20 +485,29 @@ def scripted_exchange(monkeypatch):
         pending = sorted(script)
         clock = SimpleNamespace(now=0.0)
 
-        def sleep(seconds):
-            clock.now += seconds
+        def advance(to):
+            clock.now = to
             while pending and pending[0][0] <= clock.now:
                 _, end, raw = pending.pop(0)
                 os.write(ends[end], raw)
             if clock.now > 600:
                 raise AssertionError("no bound ended the wait")
 
+        def sleep(seconds):
+            later = clock.now + seconds
+            advance(jump(later) if jump is not None else later)
+
+        def count():
+            return storage_process._unread_progress_bytes(phase_read)
+
+        clock.advance = advance
         monkeypatch.setattr(
             equivalence_process, "time",
             SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep),
         )
         liveness = storage_process._ExchangeLiveness(
-            lambda: storage_process._unread_progress_bytes(phase_read), lambda: clock.now,
+            count if unread is None else lambda: unread(clock.now, count),
+            lambda: clock.now,
         )
         return liveness, clock, response_read
 
@@ -542,13 +553,86 @@ def test_hard_cap_ends_a_worker_that_progresses_forever(scripted_exchange):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="requires the Windows nonblocking pipe reader")
-def test_received_frame_restarts_the_stall_window_without_phase_progress(scripted_exchange):
+def test_growth_first_seen_after_the_deadline_cannot_renew_the_wait(scripted_exchange):
+    # No poll between 29.5 s and 31 s: the byte written at 29.8 s is first seen at 31 s,
+    # after the 30 s deadline, so it cannot renew the wait.
     liveness, clock, response = scripted_exchange(
-        [(25.0, "response", _frame(0)), (50.0, "response", _frame(1))]
+        [(29.8, "phase", b"S"), (40.0, "response", _frame(0))],
+        jump=lambda later: 31.0 if 29.5 <= later < 31.0 else later,
+    )
+    with pytest.raises(TimeoutError, match="equivalence frame deadline expired"):
+        liveness.read_frame(response)
+    assert clock.now == 31.0
+    assert liveness.bound() == "stall"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires the Windows nonblocking pipe reader")
+def test_first_valid_count_after_a_failed_baseline_is_not_progress(scripted_exchange):
+    # The peek fails until 20 s; the 50 bytes it then reports set the baseline only.
+    liveness, clock, response = scripted_exchange(
+        [(1.0, "phase", b"S" * 50), (45.0, "response", _frame(0))],
+        unread=lambda now, count: None if now < 20.0 else count(),
+    )
+    with pytest.raises(TimeoutError, match="equivalence frame deadline expired"):
+        liveness.read_frame(response)
+    assert 30.0 <= clock.now <= 30.1
+    assert liveness.bound() == "stall"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires the Windows nonblocking pipe reader")
+def test_each_wait_starts_its_own_stall_window(scripted_exchange):
+    liveness, clock, response = scripted_exchange(
+        [(10.0, "response", _frame(0)), (75.0, "response", _frame(1))]
     )
     assert liveness.read_frame(response) == {"sequence": 0}
+    clock.advance(50.0)  # the parent's own work between waits outlasts one window
     assert liveness.read_frame(response) == {"sequence": 1}
-    assert clock.now >= 50.0
+    assert clock.now >= 75.0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires the Windows nonblocking pipe reader")
+def test_cap_crossing_inside_a_later_wait_ends_it_mid_frame(scripted_exchange):
+    progress = [(5.0 * step, "phase", b"S") for step in range(1, 119)]
+    liveness, clock, response = scripted_exchange(
+        [*progress, (100.0, "response", _frame(0)), (110.0, "response", b'{"seq')]
+    )
+    assert liveness.read_frame(response) == {"sequence": 0}
+    with pytest.raises(TimeoutError, match="with 5 partial frame bytes"):
+        liveness.read_frame(response)
+    assert 120.0 <= clock.now <= 120.1
+    assert liveness.bound() == "cap"
+
+
+def test_bytes_unread_when_a_wait_begins_are_not_progress_in_it(monkeypatch):
+    from scripts import storage_process
+
+    now = [0.0]
+    unread = [3]
+    liveness = storage_process._ExchangeLiveness(lambda: unread[0], lambda: now[0])
+
+    def poll_once(fd, deadline):
+        now[0] += 10.0
+        return deadline()
+
+    monkeypatch.setattr(storage_process, "_read_frame", poll_once)
+    now[0] = 50.0
+    unread[0] = 9  # written before this wait began, e.g. a record that lags its frame
+    assert liveness.read_frame(0) == 80.0
+
+
+def test_an_expired_wait_stays_expired():
+    from scripts import storage_process
+
+    now = [0.0]
+    unread = [0]
+    liveness = storage_process._ExchangeLiveness(lambda: unread[0], lambda: now[0])
+    now[0] = 30.0
+    assert liveness.deadline() == 30.0
+    # The latch makes expiry final whatever the sampling order: a sample that reads
+    # earlier with growth still cannot reopen the wait.
+    now[0] = 29.0
+    unread[0] = 1
+    assert liveness.deadline() == 30.0
 
 
 def test_exchange_liveness_credits_only_new_valid_progress():

@@ -48,11 +48,11 @@ _WORKER_STAGES = dict(zip(
     ), strict=True,
 ))
 # Liveness, not throughput (#612, #640): a frame wait fails once the worker has shown no
-# progress for this stall window, measured from its last observed progress (see
-# _ExchangeLiveness). Ten passing hosted runs finished the slowest case in 1.8-3.5 s. Slow
-# runner windows ran every step 10-20x slower while still committing; one needed about 36 s
-# and failed a fixed 30 s budget, yet no silent gap before that deadline exceeded the 8.4 s
-# its setup took. A stuck worker still fails 30 s after its last progress.
+# progress for this stall window, measured from the wait's start or the last progress seen
+# during it (see _ExchangeLiveness). Ten passing hosted runs finished the slowest case in
+# 1.8-3.5 s. Slow runner windows ran every step 10-20x slower while still committing; one
+# needed about 36 s and failed a fixed 30 s budget, yet no silent gap before that deadline
+# exceeded the 8.4 s its setup took. A stuck worker still fails 30 s after its last progress.
 _EXCHANGE_DEADLINE_SECONDS = 30
 # However long progress continues, one exchange's frame waits end here: four stall windows,
 # over three times that slowest run's need and 34x the slowest passing run, yet a fifth of
@@ -105,25 +105,47 @@ def _unread_progress_bytes(fd: int | None) -> int | None:
 class _ExchangeLiveness:
     """Deadline provider for one worker exchange: liveness, not throughput (#612, #640).
 
-    A frame wait ends one stall window after the last observed worker progress and never
-    later than the cap after the exchange began. Progress is growth in the unread phase-pipe
-    byte count (stage bytes and queue/append records, which the worker writes live) or a
-    received frame; without a phase pipe only frames count. Progress only extends a wait.
+    Each frame wait ends one stall window after it began or after the last worker progress
+    observed during it, and never later than the cap after the exchange began. Progress is
+    growth in the unread phase-pipe byte count (stage bytes and queue/append records, which
+    the worker writes live) over the wait's baseline: bytes unread when the wait began, or
+    the first valid count if that peek failed, are never progress. A deadline observed as
+    passed stays passed, so growth seen late cannot renew it. Without a phase pipe each
+    wait has its window alone. Progress only extends a wait.
     """
+
+    _last: float
+    _seen: int | None
+    _expired: bool
 
     def __init__(self, unread: Callable[[], int | None], now: Callable[[], float]) -> None:
         self._unread = unread
         self._now = now
-        self._last = now()
-        self._cap = self._last + _EXCHANGE_CAP_SECONDS
-        # Bytes already unread when the exchange begins are not progress within it.
-        count = unread()
-        self._seen = count if type(count) is int else 0
+        self._cap = now() + _EXCHANGE_CAP_SECONDS
+        self._begin()
+
+    def _begin(self) -> None:
+        self._last = self._now()
+        count = self._unread()
+        self._seen = count if type(count) is int else None
+        self._expired = False
 
     def deadline(self) -> float:
+        current = min(self._last + _EXCHANGE_DEADLINE_SECONDS, self._cap)
+        if self._expired:
+            return current
         count = self._unread()
-        if type(count) is int and count > self._seen:
-            self._seen, self._last = count, self._now()
+        # Sampled after the peek, and tested before any credit: growth seen at or after
+        # the deadline cannot renew it.
+        observed = self._now()
+        if observed >= current:
+            self._expired = True
+            return current
+        if type(count) is int:
+            if self._seen is None:
+                self._seen = count
+            elif count > self._seen:
+                self._seen, self._last = count, observed
         return min(self._last + _EXCHANGE_DEADLINE_SECONDS, self._cap)
 
     def bound(self) -> str:
@@ -131,10 +153,10 @@ class _ExchangeLiveness:
         return "cap" if self._now() >= self._cap else "stall"
 
     def read_frame(self, fd: int) -> Any:
-        frame = _read_frame(fd, self.deadline)
-        # A complete frame is progress: the next wait starts a fresh stall window.
-        self._last = self._now()
-        return frame
+        # Each wait starts its own window, so the parent's work between frames is not
+        # charged to the worker, and bytes written before the wait are its baseline.
+        self._begin()
+        return _read_frame(fd, self.deadline)
 
 
 def _finalization_refusal_summary(failure: BaseException) -> dict[str, Any] | None:
