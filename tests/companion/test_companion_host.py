@@ -501,7 +501,10 @@ def test_binding_is_bounded_and_fails_closed_at_the_limit(tmp_path: Path) -> Non
     store = CompanionStore(tmp_path / "companion.db")
     try:
         creation = Progress(genesis(EXPECTED_HEADER), None)
-        store._connection.executemany(  # Fill to the limit without one call per row.
+        # Fill to the limit in one transaction: the store autocommits, so without BEGIN
+        # every row is its own fsynced commit (#671).
+        store._connection.execute("BEGIN")
+        store._connection.executemany(
             "INSERT INTO voice_archive (conversation_id, session_id, pending_count, "
             "pending_chain) VALUES (?, ?, 0, ?)",
             [
@@ -509,6 +512,7 @@ def test_binding_is_bounded_and_fails_closed_at_the_limit(tmp_path: Path) -> Non
                 for index in range(MAX_BOUND_CONVERSATIONS - 1)
             ],
         )
+        store._connection.execute("COMMIT")
         store.bind("last", "voice_last", creation)
         with pytest.raises(ArchiveRefusal, match="conversations"):
             store.bind("over", "voice_over", creation)
