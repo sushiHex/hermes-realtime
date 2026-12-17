@@ -780,11 +780,7 @@ def test_plan_without_media_ports_spawns_identical_livekit_command(tmp_path):
 
 
 def test_plan_media_ports_reach_the_livekit_spawn_command(tmp_path):
-    path, _ = _plan(tmp_path)
-    value = json.loads(path.read_text())
-    value["ports"].update({"livekit": 17880, "livekit_rtc_tcp": 17891, "livekit_rtc_udp": 17892})
-    path.write_text(json.dumps(value))
-    plan = preview_cutover.load_plan(path)
+    plan = _media_plan(tmp_path, 17891, 17892)
     executable = tmp_path / "livekit-server"
 
     assert preview_cutover._livekit_media_ports(plan) == (17891, 17892)
@@ -816,10 +812,7 @@ def test_plan_media_ports_reach_the_livekit_spawn_command(tmp_path):
     ],
 )
 def test_plan_media_ports_refuse_invalid_or_colliding_values(tmp_path, media, category):
-    path, _ = _plan(tmp_path)
-    value = json.loads(path.read_text())
-    value["ports"].update({"livekit": 17880} | media)
-    path.write_text(json.dumps(value))
+    path = _write_plan_ports(tmp_path, {"livekit": 17880} | media)
 
     with pytest.raises(ValueError, match=category):
         preview_cutover.load_plan(path)
@@ -1097,29 +1090,14 @@ def test_prepared_replacement_follows_clean_normal_stop_without_path_constants(
 def test_finalize_refuses_unsettled_or_still_owned_previous_run(tmp_path, monkeypatch, failure):
     plan_path, _ = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)
-    previous = tmp_path / "previous"
-    (previous / "state").mkdir(parents=True)
-    receipt = {
-        "version": 1,
-        "category": "stopped",
-        "cleanup_settled": True,
-        "cleanup_failed": False,
-        "owned_survivor_count": 0,
-        "remaining_owned_listeners": 0,
-        "protected_listeners_unchanged": True,
-        "ports": [59876, 59877, 7880, 28765],
-    }
-    if failure == "cleanup":
-        receipt["cleanup_failed"] = True
-    (previous / "result-receipt.private.json").write_text(json.dumps(receipt), encoding="utf-8")
-    (previous / "pids.json").write_text(
-        json.dumps({"gateway": 101, "host": 102, "livekit": 103}), encoding="utf-8"
+    previous = _normal_stop_previous(
+        tmp_path, monkeypatch, {"cleanup_failed": True} if failure == "cleanup" else {}
     )
-    (previous / "supervisor.pid.private.txt").write_text("104\n", encoding="ascii")
-    journal = {"version": 1, "pending": [], "admitted": []}
     if failure == "journal":
-        journal["pending"] = [{"run_id": "synthetic"}]
-    (previous / "state" / "hermes-runs-v1.json").write_text(json.dumps(journal), encoding="utf-8")
+        journal = {"version": 1, "pending": [{"run_id": "synthetic"}], "admitted": []}
+        (previous / "state" / "hermes-runs-v1.json").write_text(
+            json.dumps(journal), encoding="utf-8"
+        )
     monkeypatch.setattr(
         preview_cutover,
         "_started_at",
@@ -3231,12 +3209,21 @@ def _free_udp_port() -> int:
         held.close()
 
 
-def _media_plan(tmp_path: Path, tcp: int, udp: int) -> preview_cutover.PreviewPlanV1:
+def _write_plan_ports(tmp_path: Path, ports: dict[str, object]) -> Path:
+    """Write a fresh plan whose ports are overridden by `ports`; return its path unloaded."""
     path, _ = _plan(tmp_path)
     value = json.loads(path.read_text())
-    value["ports"].update({"livekit": 17880, "livekit_rtc_tcp": tcp, "livekit_rtc_udp": udp})
+    value["ports"].update(ports)
     path.write_text(json.dumps(value))
-    return preview_cutover.load_plan(path)
+    return path
+
+
+def _media_plan(tmp_path: Path, tcp: int, udp: int) -> preview_cutover.PreviewPlanV1:
+    return preview_cutover.load_plan(
+        _write_plan_ports(
+            tmp_path, {"livekit": 17880, "livekit_rtc_tcp": tcp, "livekit_rtc_udp": udp}
+        )
+    )
 
 
 _REAL_NETSTAT = pytest.mark.skipif(
