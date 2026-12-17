@@ -593,8 +593,9 @@ _INVALID_DECISIONS = [
     ids=[f"{index}-{item[1]}" for index, item in enumerate(_INVALID_DECISIONS)],
 )
 async def test_invalid_decisions_refuse_before_effect_and_emit_content_free_evidence(
-    content, category, capsys,
+    content, category, capsys, recursion_limit,
 ) -> None:
+    # The deep case is refused by the stated JSON depth bound, not the recursion limit (#543).
     inference, handler, _, response = adapter([
         {"message": {"content": content}, "done": True, "done_reason": "stop"},
     ])

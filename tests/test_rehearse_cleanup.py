@@ -689,8 +689,11 @@ def test_native_cleanup_failure_retains_only_bounded_counts(tmp_path, monkeypatc
     ]},)
 
 
-def test_cleanup_probe_diagnostics_bounds_records_and_counts():
-    """Mutations: remove record/tail bounds or admit invalid numeric counts."""
+def test_cleanup_probe_diagnostics_bounds_records_and_counts(recursion_limit):
+    """Mutations: remove record/tail bounds or admit invalid numeric counts.
+
+    The deep record is dropped by the stated JSON depth bound at any recursion limit (#543).
+    """
     line = '[desktop-mvp-cleanup] {"unknown":%s}'
     assert _cleanup_probe_diagnostics('\n'.join(line % i for i in range(8))) == [
         {"marker": "[desktop-mvp-cleanup]", "counts": {"unknown": i}} for i in range(4, 8)
