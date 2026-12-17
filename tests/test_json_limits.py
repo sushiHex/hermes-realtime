@@ -168,7 +168,10 @@ def test_depth_exactly_at_the_bound_is_accepted(
 def test_depth_past_the_bound_is_refused_as_malformed_json_at_any_recursion_limit(
     raised_recursion_limit: int, build: Callable[[int], str], opener_width: int, excess: int,
 ) -> None:
-    """Mutation: raise MAX_JSON_DEPTH far past 2000; the standard decoder then accepts these."""
+    """Mutation: skip the depth scan; under the raised limit the standard decoder accepts these.
+
+    The value 64 is pinned by the deep cases in the Ollama, cleanup and browser tests.
+    """
     limits = _limits()
     document = build(limits.MAX_JSON_DEPTH + excess)
     refusal = "^JSON nesting exceeds the depth bound"
@@ -253,17 +256,28 @@ def test_decoder_options_pass_through(raised_recursion_limit: int) -> None:
         limits.loads("[NaN]", parse_constant=refuse)
 
 
-def test_large_documents_scan_in_linear_time(raised_recursion_limit: int) -> None:
-    """Mutation: make the closing quote required; the unterminated string then goes quadratic."""
+def test_megabyte_flat_documents_decode(raised_recursion_limit: int) -> None:
     limits = _limits()
     numbers = json.dumps(list(range(150_000)))
     strings = json.dumps(["[{\\\"}]" + str(index) for index in range(70_000)])
-    unterminated = '["' + '\\"x' * 350_000 + "[" * 100
-    assert min(len(numbers), len(strings), len(unterminated)) > 1_000_000
+    assert min(len(numbers), len(strings)) > 1_000_000
     started = time.perf_counter()
     assert limits.loads(numbers) == list(range(150_000))
     assert len(limits.loads(strings)) == 70_000
+    # Both decode in well under a second; the bound only catches a pathological scan.
+    assert time.perf_counter() - started < 10
+
+
+def test_an_unterminated_string_is_scanned_once(raised_recursion_limit: int) -> None:
+    """Mutation: make the closing quote required; every later quote then rescans to the end.
+
+    The document stays small on purpose: the quadratic scan runs inside one regex call that
+    holds the GIL, so pytest-timeout cannot stop it. Measured on Windows: 60 KB scans in about
+    2 ms with the optional quote and about 12 s without it.
+    """
+    limits = _limits()
+    unterminated = '["' + '\\"x' * 20_000 + "[" * 100
+    started = time.perf_counter()
     with pytest.raises(json.JSONDecodeError, match="Unterminated string"):
         limits.loads(unterminated)
-    # Linear scans take milliseconds; a quadratic rescan of the last document takes hours.
-    assert time.perf_counter() - started < 10
+    assert time.perf_counter() - started < 1
