@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import math
 import os
 import secrets
 import shutil
@@ -13,6 +14,7 @@ import struct
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from itertools import combinations
 from pathlib import Path
@@ -338,8 +340,23 @@ def _require_owned_listener(port: int, pid: int) -> None:
     _require_owned_listener_table(ctypes.string_at(buffer, size.value), port, pid)
 
 
-def _read_frame(fd: int, deadline: float) -> Any:
-    """One reader, bounded frame and deadline; never block waiting for pipe EOF."""
+def _frame_deadline(deadline: float | Callable[[], float]) -> float:
+    if not callable(deadline):
+        return deadline
+    value = deadline()
+    _require(
+        type(value) is float and math.isfinite(value), "equivalence frame deadline differs"
+    )
+    return value
+
+
+def _read_frame(fd: int, deadline: float | Callable[[], float]) -> Any:
+    """One reader, bounded frame and deadline; never block waiting for pipe EOF.
+
+    A callable deadline is opt-in and re-read on every poll, so its owner can extend a
+    liveness bound while the peer progresses; the owner also caps it. It must return a
+    finite float.
+    """
     import msvcrt
 
     api = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -353,7 +370,7 @@ def _read_frame(fd: int, deadline: float) -> Any:
     ]
     api.PeekNamedPipe.restype = ctypes.c_int
     frame = bytearray()
-    while time.monotonic() < deadline:
+    while time.monotonic() < _frame_deadline(deadline):
         available = ctypes.c_uint32()
         if not api.PeekNamedPipe(
             msvcrt.get_osfhandle(fd), None, 0, None, ctypes.byref(available), None
