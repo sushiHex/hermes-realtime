@@ -157,8 +157,9 @@ def _nonce() -> str:
 async def _read_handshake_line(reader: asyncio.StreamReader) -> Any:
     """One handshake line as JSON; a closed or garbled peer fails authentication.
 
-    ``ValueError`` covers a line past the bound, malformed JSON or UTF-8, and an integer
-    past Python's digit limit; ``RecursionError`` covers nesting past the recursion limit.
+    ``ValueError`` covers a line past the bound, malformed JSON or UTF-8, nesting past
+    ``MAX_JSON_DEPTH``, and an integer past Python's digit limit; ``RecursionError`` covers a
+    call stack already too deep to decode even a bounded document.
     """
 
     try:
