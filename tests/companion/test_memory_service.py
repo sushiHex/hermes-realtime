@@ -14,6 +14,11 @@ from hermes_realtime.companion.store import CompanionStore
 from hermes_realtime.memory import BuiltinMemorySnapshot
 from hermes_realtime.protocol import VoiceMemoryEvent, VoiceMemoryRefusedEvent
 
+# How long a test waits for an event it expects. This is a liveness bound, not a latency
+# assertion: the events follow fsynced companion commits, which a slow hosted disk can
+# stretch to seconds (#671).
+_EVENT_WAIT = 30.0
+
 
 class MemoryPort(FakeHermes):
     def __init__(self) -> None:
@@ -50,7 +55,7 @@ async def test_open_reads_without_creating_archive_then_finished_review_refreshe
         assert port.reads == 1 and not pending.done()
         port.value = BuiltinMemorySnapshot("synthetic correction", "")
         service._memory_finished()
-        second = await asyncio.wait_for(pending, 2)
+        second = await asyncio.wait_for(pending, _EVENT_WAIT)
         assert second.memory == port.value.memory and second.revision > first.revision
         assert port.reads == 2
     finally:
@@ -75,7 +80,7 @@ async def test_quarantine_clears_subscribed_memory_without_another_native_read(
         pending = asyncio.create_task(anext(stream))
         await asyncio.sleep(0)
         archive._quarantine("conv", "mismatch")
-        reply = await asyncio.wait_for(pending, 2)
+        reply = await asyncio.wait_for(pending, _EVENT_WAIT)
         assert type(reply) is VoiceMemoryRefusedEvent
         assert reply.category == "quarantined"
         assert port.reads == 1
@@ -101,17 +106,17 @@ async def test_archive_commit_pending_refuses_then_refreshes_on_commit(tmp_path:
         committing = asyncio.create_task(
             archive.archive("conv", VoiceBatch(0, 0, 1, _rows(0, 2)))
         )
-        assert await asyncio.to_thread(port.entered.wait, 2)
+        assert await asyncio.to_thread(port.entered.wait, _EVENT_WAIT)
         record = store.read("conv")
         assert record is not None and record.pending is not None
         service._memory_finished()
-        refused = await asyncio.wait_for(anext(stream), 2)
+        refused = await asyncio.wait_for(anext(stream), _EVENT_WAIT)
         assert type(refused) is VoiceMemoryRefusedEvent
         assert refused.category == "pending"
         assert port.reads == 1
         port.gate.set()
-        await asyncio.wait_for(committing, 2)
-        refreshed = await asyncio.wait_for(anext(stream), 2)
+        await asyncio.wait_for(committing, _EVENT_WAIT)
+        refreshed = await asyncio.wait_for(anext(stream), _EVENT_WAIT)
         assert refreshed.memory == port.value.memory
         assert refreshed.revision > first.revision
     finally:
@@ -153,7 +158,7 @@ async def test_inflight_native_read_is_owned_until_shutdown_quiesces(tmp_path: P
     class HeldPort(MemoryPort):
         def read_builtin_memory(self) -> BuiltinMemorySnapshot:
             entered.set()
-            assert release.wait(5)
+            assert release.wait(_EVENT_WAIT)
             return super().read_builtin_memory()
 
     port = HeldPort()
@@ -165,7 +170,7 @@ async def test_inflight_native_read_is_owned_until_shutdown_quiesces(tmp_path: P
     pending = asyncio.create_task(anext(stream))
     closing = None
     try:
-        assert await asyncio.to_thread(entered.wait, 2)
+        assert await asyncio.to_thread(entered.wait, _EVENT_WAIT)
         pending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await pending
@@ -174,7 +179,7 @@ async def test_inflight_native_read_is_owned_until_shutdown_quiesces(tmp_path: P
         assert not closing.done()
         assert service._memory_reads
         release.set()
-        await asyncio.wait_for(closing, 2)
+        await asyncio.wait_for(closing, _EVENT_WAIT)
         assert not service._memory_reads
     finally:
         release.set()
@@ -201,7 +206,7 @@ async def test_remote_generation_change_invalidates_idle_subscription(tmp_path: 
         pending = asyncio.create_task(anext(stream))
         await asyncio.sleep(0)
         await archive.archive("conv", VoiceBatch(1, 0, 1, _rows(0, 2, generation=1)))
-        reply = await asyncio.wait_for(pending, 1)
+        reply = await asyncio.wait_for(pending, _EVENT_WAIT)
         assert type(reply) is VoiceMemoryRefusedEvent and reply.category == "stale"
         assert port.reads == 1
     finally:
@@ -240,7 +245,7 @@ async def test_quarantine_during_native_read_discards_result(tmp_path: Path) -> 
     class HeldPort(MemoryPort):
         def read_builtin_memory(self) -> BuiltinMemorySnapshot:
             entered.set()
-            assert release.wait(5)
+            assert release.wait(_EVENT_WAIT)
             return super().read_builtin_memory()
 
     port = HeldPort()
@@ -252,12 +257,12 @@ async def test_quarantine_during_native_read_discards_result(tmp_path: Path) -> 
     stream = service.memory(_request())
     pending = asyncio.create_task(anext(stream))
     try:
-        assert await asyncio.to_thread(entered.wait, 2)
+        assert await asyncio.to_thread(entered.wait, _EVENT_WAIT)
         archive._quarantine("conv", "mismatch")
         release.set()
         # This is the sole status check after the native read; without it,
         # the quarantined memory is yielded as a snapshot.
-        reply = await asyncio.wait_for(pending, 2)
+        reply = await asyncio.wait_for(pending, _EVENT_WAIT)
         assert type(reply) is VoiceMemoryRefusedEvent and reply.category == "quarantined"
     finally:
         release.set()

@@ -6,7 +6,7 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from test_memory_service import MemoryPort, _request
+from test_memory_service import _EVENT_WAIT, MemoryPort, _request
 from test_review import FakeReviewPort, _batch
 
 from hermes_realtime.companion.archive import VoiceArchive
@@ -53,15 +53,15 @@ async def test_actual_review_terminal_refreshes_only_after_durable_success(
         admitted = await review.review(ReviewRequest("conv", 0, 0, 0, True, True, False))
         assert admitted.status == "accepted"
         review_id = admitted.review_id
-        await asyncio.wait_for(review_port.started.wait(), 5)
+        await asyncio.wait_for(review_port.started.wait(), _EVENT_WAIT)
         review_port.release.set()
-        assert await review.join("conv", 5)
+        assert await review.join("conv", _EVENT_WAIT)
         assert review.outcome("conv", review_id) == ("failed" if failed else "finished")
         if failed:
             assert observed == [] and not pending.done()
             assert service._memory_revision == first.revision
         else:
-            refreshed = await asyncio.wait_for(pending, 2)
+            refreshed = await asyncio.wait_for(pending, _EVENT_WAIT)
             assert refreshed.memory == "corrected"
             assert observed == ["finished"]
             assert refreshed.revision > first.revision
