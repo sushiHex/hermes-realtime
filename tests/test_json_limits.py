@@ -170,7 +170,7 @@ def test_depth_past_the_bound_is_refused_as_malformed_json_at_any_recursion_limi
 ) -> None:
     """Mutation: skip the depth scan; under the raised limit the standard decoder accepts these.
 
-    The value 64 is pinned by the deep cases in the Ollama, cleanup and browser tests.
+    The value 128 is pinned by the deep cases in the Ollama, cleanup and browser tests.
     """
     limits = _limits()
     document = build(limits.MAX_JSON_DEPTH + excess)

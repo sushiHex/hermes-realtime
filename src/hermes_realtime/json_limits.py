@@ -13,8 +13,10 @@ import json
 import re
 from typing import Any
 
-# No document this package reads nests anywhere near this; deep nesting is cheap in bytes.
-MAX_JSON_DEPTH = 64
+# No document this package reads nests anywhere near this, and a peer's legitimate document past it
+# would fail its whole transport, so the bound leaves headroom while staying far below the default
+# recursion limit. Deep nesting is cheap in bytes, so a size bound alone cannot stand in for it.
+MAX_JSON_DEPTH = 128
 
 # A whole string, so brackets inside it never count, or one bracket. An unterminated string runs
 # to the end, which keeps the scan linear; the decoder then refuses it.

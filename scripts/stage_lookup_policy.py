@@ -23,11 +23,11 @@ REVIEWED_SHARED_SOURCES = {
     "evidence_presentation": "d081ccceac935c6b4c16d68cd0bbf7368aea1305bcc63f49ef740d267792bb1e",
     "presentation_transport": "2a293336e76ede116688ec1915e38b74e35ca14bfa060d97d85f4be3cc29d561",
     "result_limits": "cdb48e4dd7d001b00086a7d816f2d9821e4419ef0799f619f776e16a065adfdb",
-    "json_limits": "28cb6ba0424b155251d1b2617d3724afbf1478d4941117aa616c3e3a0664f445",
+    "json_limits": "61aee2bf5abc92397e1fa25a8dc24735fbcc55b1dca4527dd875ba84e2f096ba",
 }
 REVIEWED_SHARED_SIZES = {
     "evidence_presentation": 31639, "presentation_transport": 23649, "result_limits": 833,
-    "json_limits": 1964,
+    "json_limits": 2170,
 }
 # Shared modules that live at the package root rather than under integration/.
 _PACKAGE_ROOT_SHARED = frozenset({"result_limits", "json_limits"})
