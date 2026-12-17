@@ -11,11 +11,11 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from scripts import candidate_source_archive_oracle as archives
 from scripts import qualify_evidence_slice_zero as core
@@ -47,10 +47,17 @@ _WORKER_STAGES = dict(zip(
         "checkpoint_entered", "checkpoint_frame_written",
     ), strict=True,
 ))
-# Liveness bound for one whole worker exchange, not a performance requirement. Ten passing
-# hosted runs finished the slowest case in 1.8-3.5 s; a slow runner window needed about
-# 14.6 s and failed the former 10 s bound (#612). A hung worker still fails here.
+# Liveness, not throughput (#612, #640): a frame wait fails once the worker has shown no
+# progress for this stall window, measured from its last observed progress (see
+# _ExchangeLiveness). Ten passing hosted runs finished the slowest case in 1.8-3.5 s. Slow
+# runner windows ran every step 10-20x slower while still committing; one needed about 36 s
+# and failed a fixed 30 s budget, yet no silent gap before that deadline exceeded the 8.4 s
+# its setup took. A stuck worker still fails 30 s after its last progress.
 _EXCHANGE_DEADLINE_SECONDS = 30
+# However long progress continues, one exchange's frame waits end here: four stall windows,
+# over three times that slowest run's need and 34x the slowest passing run, yet a fifth of
+# the archived equivalence exchange's 600 s and a fifteenth of the 30-minute Packaged job.
+_EXCHANGE_CAP_SECONDS = 120
 _PARENT_STAGES = {
     "launch", "first_observation", "preparation_audit", "final_observation",
     "release_audit", "process_exit", "validation",
@@ -74,6 +81,60 @@ def _read_worker_progress(fd: int) -> tuple[int, str, dict[str, Any] | None]:
 def _read_worker_stages(fd: int) -> tuple[int, str]:
     count, stage, _ = _read_worker_progress(fd)
     return count, stage
+
+
+def _unread_progress_bytes(fd: int | None) -> int | None:
+    """Count unread phase bytes without consuming them; None if unavailable or over bound.
+
+    The bytes stay in the pipe for the one decode after the exchange. Only growth of this
+    count is used, and only as liveness.
+    """
+    if fd is None:
+        return None
+    try:
+        import _winapi
+        import msvcrt
+
+        peek = cast(tuple[int, int], _winapi.PeekNamedPipe(msvcrt.get_osfhandle(fd), 0))
+        available = peek[0]
+    except Exception:
+        return None
+    return available if type(available) is int and 0 <= available <= MAX_BYTES else None
+
+
+class _ExchangeLiveness:
+    """Deadline provider for one worker exchange: liveness, not throughput (#612, #640).
+
+    A frame wait ends one stall window after the last observed worker progress and never
+    later than the cap after the exchange began. Progress is growth in the unread phase-pipe
+    byte count (stage bytes and queue/append records, which the worker writes live) or a
+    received frame; without a phase pipe only frames count. Progress only extends a wait.
+    """
+
+    def __init__(self, unread: Callable[[], int | None], now: Callable[[], float]) -> None:
+        self._unread = unread
+        self._now = now
+        self._last = now()
+        self._cap = self._last + _EXCHANGE_CAP_SECONDS
+        # Bytes already unread when the exchange begins are not progress within it.
+        count = unread()
+        self._seen = count if type(count) is int else 0
+
+    def deadline(self) -> float:
+        count = self._unread()
+        if type(count) is int and count > self._seen:
+            self._seen, self._last = count, self._now()
+        return min(self._last + _EXCHANGE_DEADLINE_SECONDS, self._cap)
+
+    def bound(self) -> str:
+        """The bound an expired wait met: the cap, or a stall window inside it."""
+        return "cap" if self._now() >= self._cap else "stall"
+
+    def read_frame(self, fd: int) -> Any:
+        frame = _read_frame(fd, self.deadline)
+        # A complete frame is progress: the next wait starts a fresh stall window.
+        self._last = self._now()
+        return frame
 
 
 def _finalization_refusal_summary(failure: BaseException) -> dict[str, Any] | None:
@@ -513,7 +574,10 @@ def _run_storage_worker(
             nonce = secrets.token_hex(32)
 
             def execute() -> tuple[Any, int, bool]:
-                deadline = time.monotonic() + _EXCHANGE_DEADLINE_SECONDS
+                phase_read = phase_pipe[0] if phase_pipe is not None else None
+                liveness = _ExchangeLiveness(
+                    lambda: _unread_progress_bytes(phase_read), time.monotonic
+                )
                 _write_frame(
                     request_write,
                     {
@@ -530,11 +594,11 @@ def _run_storage_worker(
 
                 def receive() -> Any:
                     try:
-                        frame = _read_frame(response_read, deadline)
+                        frame = liveness.read_frame(response_read)
                     except TimeoutError as error:
                         raise TimeoutError(
                             f"storage frame timeout: point={point} action={action} "
-                            f"awaiting={stage['parent_stage']} "
+                            f"awaiting={stage['parent_stage']} bound={liveness.bound()} "
                             f"frames_received={len(received)} [{','.join(received)}]: {error}"
                         ) from error
                     _require(
