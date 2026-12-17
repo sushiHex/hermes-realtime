@@ -950,20 +950,22 @@ class ConversationUpdateExecutor:
                 return
 
     def _defer_idle_drain_for_voice(self) -> None:
-        self._idle_drain_deferred = True
-        print(
-            "[idle-floor-held] "
-            + json.dumps(
-                {
-                    "version": 1,
-                    "kind": "mention",
-                    "category": "user_voice_active",
-                    "pending": len(self._director.pending_mentions()),
-                },
-                separators=(",", ":"),
-            ),
-            flush=True,
-        )
+        try:
+            self._idle_drain_deferred = True
+        finally:
+            print(
+                "[idle-floor-held] "
+                + json.dumps(
+                    {
+                        "version": 1,
+                        "kind": "mention",
+                        "category": "user_voice_active",
+                        "pending": len(self._director.pending_mentions()),
+                    },
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
 
     def _admit_proactive_evidence(
         self,
