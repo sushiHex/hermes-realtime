@@ -800,13 +800,20 @@ def test_a_waiting_owner_blocks_on_the_lock_instead_of_polling_it(
     from hermes_realtime.integration.run_record import lock_run_record, unlock_run_record
 
     attempts: list[Path] = []
+    blocking_waits: list[Path] = []
     original = host_module.lock_run_record
+    original_wait = host_module.wait_for_run_record_lock
 
     def counted(path: Path) -> int | None:
         attempts.append(path)
         return original(path)
 
+    def counted_wait(path: Path) -> int:
+        blocking_waits.append(path)
+        return original_wait(path)
+
     monkeypatch.setattr(host_module, "lock_run_record", counted)
+    monkeypatch.setattr(host_module, "wait_for_run_record_lock", counted_wait)
     store_path = tmp_path / "companion.db"
     descriptor = lock_run_record(store_path)
     assert descriptor is not None
@@ -814,13 +821,14 @@ def test_a_waiting_owner_blocks_on_the_lock_instead_of_polling_it(
     try:
         assert host.start() is True
         assert host.wait_ready(0.5) is False
-        # One non-blocking attempt, then the OS wakes the waiter: no 100 ms polling.
-        assert len(attempts) == 1
-        started = time.monotonic()
         unlock_run_record(descriptor)
         descriptor = None
-        assert host.wait_ready(5.0) is True
-        assert time.monotonic() - started < 1.0
+        # A liveness bound, not latency: readiness follows fsynced store commits (#677).
+        assert host.wait_ready(30.0) is True
+        # One non-blocking attempt, then one blocking wait that the OS ended: a poller
+        # would have made more attempts.
+        assert attempts == [store_path]
+        assert blocking_waits == [store_path]
     finally:
         if descriptor is not None:
             unlock_run_record(descriptor)
