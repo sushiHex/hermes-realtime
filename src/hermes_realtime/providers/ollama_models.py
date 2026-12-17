@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
+from hermes_realtime import json_limits
+
 DEFAULT_OLLAMA_NUM_CTX = 16_384
 _MAX_BYTES = 1_048_576
 _MAX_MODELS = 256
@@ -275,7 +277,7 @@ class OllamaModelClient:
             if len(raw) > _MAX_BYTES:
                 category = "oversized"
                 raise ValueError("metadata response exceeds supported size")
-            value = json.loads(raw, object_pairs_hook=_unique_object)
+            value = json_limits.loads(raw, object_pairs_hook=_unique_object)
             if type(value) is not dict:
                 raise TypeError("metadata response must be an exact object")
             category = "accepted"

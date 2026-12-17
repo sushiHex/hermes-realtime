@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ from threading import RLock
 from typing import Protocol, cast
 from uuid import uuid4
 
+from hermes_realtime import json_limits
 from hermes_realtime.protocol import Durability
 from hermes_realtime.protocol.identifiers import IDENTIFIER as _IDENTIFIER_PATTERN
 from hermes_realtime.result_limits import (
@@ -249,7 +249,7 @@ class HermesPluginDispatcher:
             logger.warning('[hermes-plugin-dispatch] {"refusal":"uncertain","version":1}')
             raise
         try:
-            payload = json.loads(raw_result)
+            payload = json_limits.loads(raw_result)
         except (TypeError, ValueError, RecursionError) as exc:
             self._uncertain = True
             logger.warning('[hermes-plugin-dispatch] {"refusal":"uncertain","version":1}')

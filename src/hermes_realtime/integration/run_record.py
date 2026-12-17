@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from hermes_realtime import json_limits
 from hermes_realtime.integration.web_evidence_contract import valid_selection
 
 _VERSION = 1
@@ -244,7 +245,7 @@ def parse_run_record(
     if len(raw) > max_run_record_bytes(max_entries, max_request_bytes):
         return None
     try:
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
+        document = json_limits.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if type(document) is not dict or set(document) != {"admitted", "pending", "version"}:

@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 
+from hermes_realtime import json_limits
 from hermes_realtime.integration.run_record import strict_object
 from hermes_realtime.protocol.identifiers import VOICE_CONVERSATION_ID as _CONVERSATION_ID
 
@@ -70,7 +71,7 @@ def parse_voice_deletes(raw: bytes) -> VoiceDeletes | None:
     if len(raw) > MAX_VOICE_DELETES_BYTES:
         return None
     try:
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
+        document = json_limits.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if (

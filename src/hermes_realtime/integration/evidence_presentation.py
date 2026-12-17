@@ -8,6 +8,7 @@ import secrets
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
 
+from hermes_realtime import json_limits
 from hermes_realtime.result_limits import (
     MAX_PRESENTATION_DETAIL_CHARS,
     MAX_PRESENTATION_VOICE_CHARS,
@@ -174,7 +175,7 @@ def _input_limits(source_input: str) -> tuple[dict[str, int], int]:
     objective text sit in nested strings and never reach it.
     """
     try:
-        payload = json.loads(source_input)
+        payload = json_limits.loads(source_input)
     except (TypeError, ValueError, RecursionError):
         raise ValueError("presentation-input-limits") from None
     limits = payload.get("limits") if type(payload) is dict else None
@@ -292,7 +293,7 @@ def _raw_responses_result(
                     or type(arguments) is not str or len(arguments) > 16_384):
                 raise ValueError("responses-function-call-shape")
             try:
-                parsed = json.loads(arguments)
+                parsed = json_limits.loads(arguments)
             except (json.JSONDecodeError, RecursionError):
                 raise ValueError("responses-function-call-json") from None
             if type(parsed) is not dict or any(call_id == call["call_id"] for call in calls):
@@ -551,7 +552,7 @@ def render_presentation_response(
 
     evidence["stage"] = "json"
     try:
-        value = json.loads(content, object_pairs_hook=pairs)
+        value = json_limits.loads(content, object_pairs_hook=pairs)
     except (json.JSONDecodeError, RecursionError):
         # ``presentation-duplicate-key`` is an exact ValueError and passes through.
         raise ValueError("presentation-json") from None

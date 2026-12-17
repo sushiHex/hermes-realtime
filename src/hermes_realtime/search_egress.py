@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from threading import Lock
 
+from hermes_realtime import json_limits
 from hermes_realtime.protocol.identifiers import BROWSER_IDENTITY as _IDENTITY
 
 SEARCH_EGRESS_CONSENT_VERSION = "realtime-search-egress-consent-v1"
@@ -272,7 +273,7 @@ def _parse_exact_object(raw: bytes, *, maximum_bytes: int) -> dict[str, object]:
     if not 1 <= len(raw) <= maximum_bytes:
         raise ValueError("request body size is invalid")
     try:
-        decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=_strict_json_object)
+        decoded = json_limits.loads(raw.decode("utf-8"), object_pairs_hook=_strict_json_object)
     except UnicodeDecodeError:
         raise ValueError("request body must be strict UTF-8 JSON") from None
     except json.JSONDecodeError:

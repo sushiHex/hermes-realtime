@@ -16,6 +16,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from hermes_realtime import json_limits
+
 NATIVE_PROBE = r'''
 import contextlib, importlib, io, json, os, pathlib, sys
 original_stdout = sys.stdout
@@ -147,7 +149,7 @@ def verify_native_credential_resolution(
         if (completed.returncode != 0 or type(completed.stdout) is not str
                 or len(completed.stdout) > 4096 or completed.stderr != ""):
             raise ValueError("native_credential_resolution")
-        value = json.loads(completed.stdout, object_pairs_hook=_unique)
+        value = json_limits.loads(completed.stdout, object_pairs_hook=_unique)
         if (type(value) is not dict or set(value) != set(_EXPECTED)
                 or type(value["version"]) is not int or value["version"] != 1
                 or any(type(value[key]) is not bool or value[key] is not True

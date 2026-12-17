@@ -19,6 +19,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
+from hermes_realtime import json_limits
 from hermes_realtime.providers.kokoro_worker import KokoroWorkerClient
 
 _RPC_SECONDS = 15.0
@@ -87,7 +88,7 @@ def _json_file(path: Path) -> dict[str, Any]:
     with path.open("rb") as stream:
         raw = stream.read(16385)
     _require(len(raw) <= 16384, "configuration_invalid")
-    value = json.loads(raw, object_pairs_hook=_unique)
+    value = json_limits.loads(raw, object_pairs_hook=_unique)
     _require(type(value) is dict, "configuration_invalid")
     return dict(value)
 
@@ -209,7 +210,7 @@ def _verify_interpreter(config: _Config) -> None:
                                 env=environment,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         _require(result.returncode == 0 and len(result.stdout) <= 4096, "interpreter_binding")
-        values = json.loads(result.stdout)
+        values = json_limits.loads(result.stdout)
         _require(type(values) is list and len(values) == 3
                  and all(type(value) is str for value in values), "interpreter_binding")
         _require(Path(values[0]).resolve() == config.server_python

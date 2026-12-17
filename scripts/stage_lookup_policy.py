@@ -20,13 +20,17 @@ REVIEWED_SOURCES = {
 }
 REVIEWED_SIZES = {'entrypoint.py': 2612, 'policy.py': 53739}
 REVIEWED_SHARED_SOURCES = {
-    "evidence_presentation": "4da02c1592de98545ef0c74dbca4a187fed7f72a2558740b4fa139888f9615cd",
-    "presentation_transport": "ecf15168430f9a18ac745ba7a201a36fe0fa162c669f29f7a5f96b99bf7e43d4",
+    "evidence_presentation": "d081ccceac935c6b4c16d68cd0bbf7368aea1305bcc63f49ef740d267792bb1e",
+    "presentation_transport": "2a293336e76ede116688ec1915e38b74e35ca14bfa060d97d85f4be3cc29d561",
     "result_limits": "cdb48e4dd7d001b00086a7d816f2d9821e4419ef0799f619f776e16a065adfdb",
+    "json_limits": "61aee2bf5abc92397e1fa25a8dc24735fbcc55b1dca4527dd875ba84e2f096ba",
 }
 REVIEWED_SHARED_SIZES = {
-    "evidence_presentation": 31578, "presentation_transport": 23585, "result_limits": 833,
+    "evidence_presentation": 31639, "presentation_transport": 23649, "result_limits": 833,
+    "json_limits": 2170,
 }
+# Shared modules that live at the package root rather than under integration/.
+_PACKAGE_ROOT_SHARED = frozenset({"result_limits", "json_limits"})
 PLUGIN = "ordinary-lookup-experimental"
 POLICY = "ordinary-lookup/v1"
 BOOTSTRAP = b"from .entrypoint import register\n"
@@ -58,7 +62,7 @@ def stage_lookup_policy(owned_profile: Path, reviewed_source: Path) -> dict[str,
         category = "reviewed-shared-source-mismatch"
         shared_root = Path(__file__).resolve().parents[1] / "src/hermes_realtime/integration"
         for name, expected in REVIEWED_SHARED_SOURCES.items():
-            module_root = shared_root.parent if name == "result_limits" else shared_root
+            module_root = shared_root.parent if name in _PACKAGE_ROOT_SHARED else shared_root
             with (module_root / (name + ".py")).open("rb") as stream:
                 raw = stream.read(REVIEWED_SHARED_SIZES[name] + 1)
             if hashlib.sha256(raw).hexdigest() != expected:

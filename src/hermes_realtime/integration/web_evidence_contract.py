@@ -13,8 +13,9 @@ names why with one category from ``REFUSED_REASONS``.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
+
+from hermes_realtime import json_limits
 
 CONTRACT = "hermes.web-evidence/v1"
 READY_PATH = "/hermes-realtime/v1/web-evidence/ready"
@@ -73,7 +74,7 @@ def attestation_outcome(
     try:
         if len(raw.encode("utf-8")) > REPORT_MAX_BYTES:
             return None
-        value = json.loads(raw, object_pairs_hook=_unique)
+        value = json_limits.loads(raw, object_pairs_hook=_unique)
         output_sha = hashlib.sha256(output.encode("utf-8")).hexdigest()
     except (ValueError, UnicodeError, RecursionError):
         return None

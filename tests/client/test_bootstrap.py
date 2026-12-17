@@ -3314,6 +3314,70 @@ async def test_authenticated_input_submits_server_bound_sequenced_text() -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [b'{"sequence":1,', b"[" * 2000 + b"]" * 2000, b'{"a":' * 1300 + b"0" + b"}" * 1300],
+    ids=["malformed", "deep_array", "deep_object"],
+)
+async def test_deeply_nested_browser_json_is_refused_as_malformed(
+    body: bytes, recursion_limit: int,
+) -> None:
+    """A browser body nested past the stated depth bound is malformed JSON (#543).
+
+    Mutation: decode with the standard decoder; at the default limit a RecursionError escapes
+    as a transient 503, and at a raised limit the document parses.
+    """
+    from hermes_realtime.client import server as server_module
+
+    connection = LiveKitConnection("wss://livekit.test", "test-key", "s" * 32)
+    submitted: list[str] = []
+
+    async def submit(identity: str, generation: int, sequence: int, text: str) -> None:
+        del identity, generation, sequence
+        submitted.append(text)
+
+    async def provision(identity: str) -> int:
+        del identity
+        return 1
+
+    director = BrowserSessionDirector(
+        issuer=BrowserTokenIssuer(
+            connection=connection,
+            room_name="hermes-local",
+            identity_factory=lambda: "browser_0123456789abcdef",
+        ),
+        provision=provision,
+        submit=submit,
+        stop=_noop_stop,
+        approval=_noop_approval,
+        projection=BrowserEventProjection(),
+    )
+    credential = await director.start()
+    app = BrowserBootstrapApplication(
+        sessions=director,
+        verifier=BrowserTokenVerifier(connection=connection, room_name="hermes-local"),
+        capability=OneTimeBootstrapCapability(token_factory=lambda: "c" * 43),
+        allowed_origin="https://phone.test:8443",
+        worker_identity="worker_hermes_browser",
+    )
+    with pytest.raises(ValueError, match="^typed input body must be strict UTF-8 JSON$") as caught:
+        await app.handle(
+            method="POST",
+            path="/api/v1/input",
+            headers={
+                "authorization": f"Bearer {credential.token}",
+                "content-length": str(len(body)),
+                "content-type": "application/json",
+                "origin": "https://phone.test:8443",
+            },
+            body=body,
+        )
+    assert type(caught.value) is ValueError
+    assert server_module.error_status(caught.value) == 400
+    assert submitted == []
+
+
+@pytest.mark.asyncio
 async def test_event_protocol_v1_notice_and_v2_preserve_the_same_completed_result() -> None:
     from hermes_realtime.result_limits import LEGACY_RESULT_NOTICE
 

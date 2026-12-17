@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Literal, TypeVar, cast
 from uuid import UUID, uuid4
 
+from hermes_realtime import json_limits
+
 from .models import (
     CONSENT_VERSION,
     BindingCloseReason,
@@ -1760,7 +1762,7 @@ class SQLiteEvidenceSpool:
                     "event_id": str(row[1]),
                     "event_sequence": int(cast(int, row[2])),
                     "event_kind": str(row[3]),
-                    "payload": json.loads(str(row[4])),
+                    "payload": json_limits.loads(str(row[4])),
                 }
             )
         )
@@ -1800,7 +1802,7 @@ class SQLiteEvidenceSpool:
                 producer_instance_id=producer_instance_id,
             )
             validate_canonical_utc(str(row[8]), field_name="recorded_at_utc")
-            payload = canonical_json_bytes(json.loads(str(row[4])))
+            payload = canonical_json_bytes(json_limits.loads(str(row[4])))
             if payload != str(row[4]).encode("utf-8") or len(payload) != int(row[9]):
                 raise EvidenceFrameError("stored canonical payload identity is invalid")
             payload_hash, record_hash = self._record_hash(
@@ -2087,7 +2089,7 @@ class SQLiteEvidenceSpool:
         except EvidenceFrameError as exc:
             raise _Refused(StoreDisposition.REJECTED_STATE, TaintCode.OVERSIZE) from exc
         deny = DenyFilterV1.load()
-        for text in _walk_payload_text(json.loads(payload.decode("utf-8"))):
+        for text in _walk_payload_text(json_limits.loads(payload.decode("utf-8"))):
             if deny.first_match(text) is not None:
                 raise _Refused(StoreDisposition.REJECTED_STATE, TaintCode.DENY_FILTER)
         if (
@@ -2755,7 +2757,7 @@ class SQLiteEvidenceSpool:
         ).fetchone()
         if preceding is None:
             return StoreDisposition.REJECTED_STATE
-        closed = json.loads(str(preceding[0]))
+        closed = json_limits.loads(str(preceding[0]))
         if type(closed) is not dict or closed.get("binding_id") != command.binding_id:
             return StoreDisposition.REJECTED_STATE
         return StoreDisposition.IDEMPOTENT

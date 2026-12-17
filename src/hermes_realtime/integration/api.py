@@ -22,6 +22,7 @@ from urllib.parse import quote, urlsplit
 
 import aiohttp
 
+from hermes_realtime import json_limits
 from hermes_realtime.conversation.output_style import (
     QUANTITY_PRESENTATION_POLICY,
     SPEECH_WORDING_POLICY,
@@ -1649,7 +1650,9 @@ class HermesApiTaskSession:
     @staticmethod
     def _strict_json(raw: bytes) -> object:
         try:
-            return json.loads(raw.decode("utf-8"), object_pairs_hook=run_record.strict_object)
+            return json_limits.loads(
+                raw.decode("utf-8"), object_pairs_hook=run_record.strict_object,
+            )
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
             raise RuntimeError("Hermes API returned malformed JSON") from error
 

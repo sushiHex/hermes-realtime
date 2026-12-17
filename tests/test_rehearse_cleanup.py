@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from hermes_realtime import json_limits
+
 _PATH = Path(__file__).resolve().parents[1] / "scripts" / "rehearse_desktop_mvp.py"
 sys.path.insert(0, str(_PATH.parent))
 rehearsal = importlib.import_module("rehearse_desktop_mvp")
@@ -658,7 +660,7 @@ def _cleanup_probe_diagnostics(stdout):
         if prefix not in {"[desktop-mvp-cleanup]", "[desktop-mvp-cleanup-settlement]"}:
             continue
         try:
-            records.append({"marker": prefix, "counts": counts(json.loads(payload))})
+            records.append({"marker": prefix, "counts": counts(json_limits.loads(payload))})
         except (ValueError, RecursionError):
             continue
     return records[-4:]
@@ -689,8 +691,11 @@ def test_native_cleanup_failure_retains_only_bounded_counts(tmp_path, monkeypatc
     ]},)
 
 
-def test_cleanup_probe_diagnostics_bounds_records_and_counts():
-    """Mutations: remove record/tail bounds or admit invalid numeric counts."""
+def test_cleanup_probe_diagnostics_bounds_records_and_counts(recursion_limit):
+    """Mutations: remove record/tail bounds or admit invalid numeric counts.
+
+    The deep record is dropped by the stated JSON depth bound at any recursion limit (#543).
+    """
     line = '[desktop-mvp-cleanup] {"unknown":%s}'
     assert _cleanup_probe_diagnostics('\n'.join(line % i for i in range(8))) == [
         {"marker": "[desktop-mvp-cleanup]", "counts": {"unknown": i}} for i in range(4, 8)

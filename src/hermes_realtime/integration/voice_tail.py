@@ -36,6 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from hermes_realtime import json_limits
 from hermes_realtime.companion.integrity import validate_voice_row
 from hermes_realtime.companion.review import (
     MAX_REVIEW_BYTES,
@@ -595,7 +596,7 @@ def parse_voice_tail(
     if len(raw) > max_voice_tail_bytes(max_messages, max_item_chars, max_outbox_rows):
         return None
     try:
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
+        document = json_limits.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
     if type(document) is not dict:

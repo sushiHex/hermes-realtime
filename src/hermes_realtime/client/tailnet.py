@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
+from hermes_realtime import json_limits
+
 from .loopback import _socket_peer
 
 _TAILNET_V4 = ipaddress.ip_network("100.64.0.0/10")
@@ -162,7 +164,7 @@ class TailnetPeerAuthorizer:
             return result
 
         try:
-            decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
+            decoded = json_limits.loads(raw.decode("utf-8"), object_pairs_hook=strict_object)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
             raise TailnetAuthorizationError() from None
         if type(decoded) is not dict:
