@@ -8,7 +8,7 @@ import sys
 from functools import wraps
 from pathlib import Path
 from threading import Lock, local
-from time import monotonic_ns
+from time import monotonic, monotonic_ns, sleep
 
 import pytest
 
@@ -1044,6 +1044,110 @@ async def test_revoke_terminal_observer_retries_timeouts_and_publishes_once(
     assert published == [m.RevokeDisposition.PURGE_COMPLETED]
     assert released == []
     await runtime.close()
+
+
+def _paced_writer(
+    items: int,
+    *,
+    step_seconds: float,
+    signal: object | None = None,
+    stall: object | None = None,
+) -> object:
+    """A real writer owner over ``items`` queued items, each taking ``step_seconds``.
+
+    The last item sets ``signal`` as production does. ``stall`` blocks the writer
+    in its second item until set: a writer that completes one item, then stops.
+    """
+
+    from threading import Event
+
+    from hermes_realtime.evidence import admission as a
+    from hermes_realtime.evidence.runtime import EvidenceWriterRuntimeOwnerV1
+
+    queue = a.BoundedEvidenceWriterQueueV1()
+    done = 0
+
+    def dispatch(_item: object) -> None:
+        nonlocal done
+        sleep(step_seconds)
+        done += 1
+        if type(stall) is Event and done == 2:
+            assert stall.wait(timeout=5.0)
+        if done == items and type(signal) is Event:
+            a._set_ticket_signal(signal)
+
+    writer = EvidenceWriterRuntimeOwnerV1(source=queue, dispatch=dispatch)
+    for ordinal in range(1, items + 1):
+        queue.put_nowait(
+            a.EvidenceWriterQueueItemV1(
+                protocol_version=1,
+                lane=a.WriterQueueLane.ORDERED,
+                payload=_create_epoch(),
+                admission_ordinal=ordinal,
+            )
+        )
+    return writer
+
+
+@pytest.mark.asyncio
+async def test_a_writer_owed_wait_lasts_while_the_writer_completes_items() -> None:
+    """The close bound is a stall window, not a total budget (#634).
+
+    Eight items at 0.15 s each take 1.2 s, three times the 0.4 s bound, and the
+    writer completes one item every 0.15 s, so the wait sees the signal.
+    """
+
+    from threading import Event
+
+    from hermes_realtime.evidence.runtime import _wait_for_thread_signal
+
+    signal = Event()
+    writer = _paced_writer(8, step_seconds=0.15, signal=signal)
+    try:
+        assert await _wait_for_thread_signal(signal, timeout_seconds=0.4, writer=writer)
+    finally:
+        assert await asyncio.to_thread(writer.close, 5.0)  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_writer_owed_wait_still_fails_a_writer_that_stops_completing_items() -> None:
+    """A stuck writer is refused within the window after its last completed item."""
+
+    from threading import Event
+
+    from hermes_realtime.evidence.runtime import _wait_for_thread_signal
+
+    signal, stall = Event(), Event()
+    writer = _paced_writer(3, step_seconds=0.05, signal=signal, stall=stall)
+    try:
+        started = monotonic()
+        assert not await _wait_for_thread_signal(signal, timeout_seconds=0.4, writer=writer)
+        assert monotonic() - started < 1.5
+        assert not signal.is_set()
+    finally:
+        stall.set()
+        assert await asyncio.to_thread(writer.close, 5.0)  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_writer_owed_wait_stops_at_the_owner_ceiling_however_it_progresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from threading import Event
+
+    from hermes_realtime.evidence import runtime as runtime_module
+
+    monkeypatch.setattr(runtime_module, "_MAX_OWNER_WAIT_SECONDS", 0.6)
+    signal = Event()
+    writer = _paced_writer(40, step_seconds=0.05, signal=signal)
+    try:
+        started = monotonic()
+        assert not await runtime_module._wait_for_thread_signal(
+            signal, timeout_seconds=0.3, writer=writer
+        )
+        assert monotonic() - started < 1.2
+    finally:
+        assert await asyncio.to_thread(writer.close, 5.0)  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio

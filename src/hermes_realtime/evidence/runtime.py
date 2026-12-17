@@ -152,6 +152,11 @@ async def _wait_for_thread_signal(
     the wait at once: a dead writer can never signal, so the wait raises with that
     failure as its cause instead of running out the deadline anonymously.
 
+    With ``writer``, ``timeout_seconds`` is also a stall window, not a total budget
+    (#634): the wait is refused only once the writer has finished no item for that
+    long, and never past ``_MAX_OWNER_WAIT_SECONDS``. A stuck writer is refused as
+    before; a slow one that keeps finishing items is waited for.
+
     ``Event.is_set`` is thread-safe and non-blocking.  Cooperative polling keeps
     timeout and cancellation ownership entirely on this event loop, without an
     executor queue or a background thread that can outlive the awaiting task.
@@ -165,14 +170,23 @@ async def _wait_for_thread_signal(
         raise TypeError("event must be an exact threading Event")
     if writer is not None and type(writer) is not EvidenceWriterRuntimeOwnerV1:
         raise TypeError("writer must be an exact evidence writer runtime owner")
+    window = 0.0
+    ceiling = 0.0
     if timeout_seconds is not None:
         if type(timeout_seconds) not in (int, float) or float(timeout_seconds) <= 0:
             raise ValueError("timeout_seconds must be a positive number or None")
-        deadline = monotonic() + float(timeout_seconds)
+        window = float(timeout_seconds)
+        started = monotonic()
+        deadline: float | None = started + window
+        ceiling = started + _MAX_OWNER_WAIT_SECONDS
     else:
         deadline = None
     poll_seconds = _THREAD_SIGNAL_INITIAL_POLL_SECONDS
     while True:
+        if writer is not None and deadline is not None:
+            progressed = writer.last_dispatched_at
+            if progressed is not None:
+                deadline = max(deadline, min(progressed + window, ceiling))
         signal_status = _ticket_signal_status(event, deadline=deadline)
         if signal_status is not None:
             return signal_status
@@ -577,6 +591,7 @@ class EvidenceWriterRuntimeOwnerV1:
         self._close_lock = Lock()
         self._closed = False
         self._failure: BaseException | None = None
+        self._last_dispatched_at: float | None = None
         self._thread = Thread(target=self._run, name=self.THREAD_NAME, daemon=True)
         self._thread.start()
 
@@ -588,6 +603,12 @@ class EvidenceWriterRuntimeOwnerV1:
     def failure(self) -> BaseException | None:
         return self._failure
 
+    @property
+    def last_dispatched_at(self) -> float | None:
+        """Monotonic time the writer last finished an item: its progress (#634)."""
+
+        return self._last_dispatched_at
+
     def _run(self) -> None:
         try:
             while True:
@@ -595,6 +616,7 @@ class EvidenceWriterRuntimeOwnerV1:
                 if item is None:
                     return
                 self._dispatch(item)
+                self._last_dispatched_at = monotonic()
         except BaseException as error:
             self._failure = error
             self._source.stop_consumer()
