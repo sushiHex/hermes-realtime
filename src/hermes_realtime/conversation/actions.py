@@ -259,6 +259,7 @@ class ConversationUpdateExecutor:
         self._terminal_error: BaseException | None = None
         self._started = False
         self._closed = False
+        speech.on_idle_floor_free(self._idle_floor_freed)
 
     def _resolve_evidence_pair(
         self,
@@ -308,7 +309,9 @@ class ConversationUpdateExecutor:
         if type(active) is not bool:
             raise TypeError("active must be an exact bool")
         self._speech._set_user_voice_activity(active)
-        if active or self._speech.user_voice_active or not self._idle_drain_deferred:
+
+    def _idle_floor_freed(self) -> None:
+        if not self._idle_drain_deferred:
             return
         self._idle_drain_deferred = False
         if self._started:
