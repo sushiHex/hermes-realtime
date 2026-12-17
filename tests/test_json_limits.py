@@ -69,6 +69,18 @@ def _decoder_uses(text: str, name: str) -> list[str]:
     return [f"{name}:{line} {use}" for line, use in sorted(uses)]
 
 
+def _library_decoder_uses(text: str, name: str) -> list[str]:
+    """aiohttp-style ``.json()`` calls that leave ``loads`` at the library's standard decoder."""
+    return [
+        f"{name}:{node.lineno} .json() without loads="
+        for node in ast.walk(ast.parse(text, filename=name))
+        if type(node) is ast.Call
+        and type(node.func) is ast.Attribute
+        and node.func.attr == "json"
+        and not any(keyword.arg == "loads" for keyword in node.keywords)
+    ]
+
+
 def _imports_package(text: str) -> bool:
     for node in ast.walk(ast.parse(text)):
         if type(node) is ast.Import and any(
@@ -91,6 +103,31 @@ def test_every_package_decoder_uses_the_depth_bounded_loads() -> None:
             continue
         offending.extend(_decoder_uses(path.read_text(encoding="utf-8"), relative))
     assert offending == []
+
+
+def test_every_library_json_call_passes_the_depth_bounded_loads() -> None:
+    """Mutation: drop ``loads=`` from an aiohttp ``.json()`` call; it is listed here (#669)."""
+    offending: list[str] = []
+    for path in sorted(SOURCE.rglob("*.py")):
+        relative = path.relative_to(SOURCE).as_posix()
+        if path == OWNER or relative in _STANDALONE:
+            continue
+        offending.extend(_library_decoder_uses(path.read_text(encoding="utf-8"), relative))
+    assert offending == []
+
+
+def test_the_library_scan_flags_only_json_calls_without_loads() -> None:
+    text = "\n".join([
+        "await response.json()",
+        "await request.json(content_type=None)",
+        "await response.json(loads=json_limits.loads)",
+        "web.json_response({})",
+        "json_limits.loads('1')",
+    ])
+    assert _library_decoder_uses(text, "probe.py") == [
+        "probe.py:1 .json() without loads=",
+        "probe.py:2 .json() without loads=",
+    ]
 
 
 @pytest.mark.parametrize("relative", sorted(_STANDALONE))
