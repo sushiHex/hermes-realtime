@@ -51,7 +51,7 @@ BUILDERS: dict[tuple[str, str], dict[str, int]] = {
         "nonlocal_declarations": 9,
         "own_awaits": 0,
         "own_tries": 7,
-        "nested_statements": 242,
+        "nested_statements": 241,
     },
     ("launcher.py", "build_local_conversation_launcher"): {
         "functions": 4,
