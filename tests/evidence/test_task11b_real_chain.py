@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import inspect
 import json
 import pickle
@@ -230,20 +231,27 @@ async def _wait_for_rollover(runtime, diagnostic=None) -> None:  # type: ignore[
         raise
 
 
-async def _wait_for_trace_overflow(  # type: ignore[no-untyped-def]
-    runtime, observations, *, timeout_seconds: float = 5.0,
-) -> None:
-    """Poll for trace overflow; a timeout carries the #649 rollover snapshot (#614)."""
+@contextlib.contextmanager
+def _rollover_snapshot_on_timeout(runtime, what: str):  # type: ignore[no-untyped-def]
+    """Re-raise a TimeoutError from the body with the #649 rollover snapshot attached."""
     try:
-        async with asyncio.timeout(timeout_seconds):
-            while observations.status().trace_complete:
-                await asyncio.sleep(0.01)
+        yield
     except TimeoutError as error:
         from scripts.owned_close_faults_worker import _runtime_rollover_state
 
         raise TimeoutError(
-            f"trace overflow wait timed out [rollover: {_runtime_rollover_state(runtime)}]"
+            f"{what} timed out [rollover: {_runtime_rollover_state(runtime)}]"
         ) from error
+
+
+async def _wait_for_trace_overflow(  # type: ignore[no-untyped-def]
+    runtime, observations, *, timeout_seconds: float = 5.0,
+) -> None:
+    """Poll for trace overflow; a timeout carries the #649 rollover snapshot (#614)."""
+    with _rollover_snapshot_on_timeout(runtime, "trace overflow wait"):
+        async with asyncio.timeout(timeout_seconds):
+            while observations.status().trace_complete:
+                await asyncio.sleep(0.01)
 
 
 async def _close_with_rollover_diagnostics(runtime, diagnostic) -> None:  # type: ignore[no-untyped-def]
@@ -1074,16 +1082,10 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
     assert closing.disposition is m.AppendDisposition.SESSION_CLOSING
     runtime.operation_scheduler.release(operation)
 
-    from scripts.owned_close_faults_worker import _runtime_rollover_state
-
-    try:
+    with _rollover_snapshot_on_timeout(runtime, "rollover entry wait"):
         async with asyncio.timeout(2.0):
             while not rollover_entered.is_set():
                 await asyncio.sleep(0.001)
-    except TimeoutError as error:
-        raise TimeoutError(
-            f"rollover entry wait timed out [rollover: {_runtime_rollover_state(runtime)}]"
-        ) from error
 
     original_wait = runtime_module._wait_for_thread_signal
     close_wait_entered = asyncio.Event()
@@ -1095,14 +1097,11 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
     monkeypatch.setattr(runtime_module, "_wait_for_thread_signal", observe_close_wait)
     close_task = asyncio.create_task(runtime.close())
     try:
-        await asyncio.wait_for(close_wait_entered.wait(), timeout=2.0)
-        release_rollover.set()
-        time.sleep(2.1)
-        await close_task
-    except TimeoutError as error:
-        raise TimeoutError(
-            f"close wait timed out [rollover: {_runtime_rollover_state(runtime)}]"
-        ) from error
+        with _rollover_snapshot_on_timeout(runtime, "close wait"):
+            await asyncio.wait_for(close_wait_entered.wait(), timeout=2.0)
+            release_rollover.set()
+            time.sleep(2.1)
+            await close_task
     finally:
         release_rollover.set()
 

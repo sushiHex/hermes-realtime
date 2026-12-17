@@ -5741,7 +5741,15 @@ def _recall_journey(tmp_path, monkeypatch, announcement_batches):
         {"kind": "dispatch", "label": "lookup", "text": "Synthetic lookup"},
         {"kind": "recall", "label": "recall", "task": "lookup", "text": "What did it find"},
     )
-    return journey, steps, inputs, after
+
+    async def scenario():
+        for step in steps:
+            await journey.step(step)
+
+    def run_steps():
+        asyncio.run(scenario())
+
+    return journey, run_steps, inputs, after
 
 
 @pytest.mark.parametrize("outcome", ["completed", "interrupted"])
@@ -5759,13 +5767,8 @@ def test_recall_waits_for_the_completion_announcement_terminal_before_input(
         [],
         [event(8, "assistant_turn_" + outcome, **pair)],
     ]
-    journey, steps, inputs, after = _recall_journey(tmp_path, monkeypatch, announcement)
-
-    async def scenario():
-        for step in steps:
-            await journey.step(step)
-
-    asyncio.run(scenario())
+    journey, run_steps, inputs, after = _recall_journey(tmp_path, monkeypatch, announcement)
+    run_steps()
     # The recall input is sent only after the announcement's terminal was consumed.
     assert inputs[1] == after
     assert journey.announcements == {
@@ -5832,13 +5835,8 @@ def test_recall_binds_a_real_proactive_announcement_without_a_first_token(
     monkeypatch.setattr(client, "_ANNOUNCEMENT_TIMEOUT", 1.0)
     events = asyncio.run(_real_announcement_events(4))
     assert events[-1]["kind"] == "assistant_turn_completed"
-    journey, steps, inputs, after = _recall_journey(tmp_path, monkeypatch, [events])
-
-    async def scenario():
-        for step in steps:
-            await journey.step(step)
-
-    asyncio.run(scenario())
+    journey, run_steps, inputs, after = _recall_journey(tmp_path, monkeypatch, [events])
+    run_steps()
     assert inputs[1] == after
     row = journey.announcements["steps"]["recall"]
     assert row == {
@@ -5858,18 +5856,13 @@ def test_announcement_count_covers_unsolicited_turns_after_recall(tmp_path, monk
         event(6, "transcript_final", role="assistant", text="PRIVATE", **first),
         event(7, "assistant_turn_completed", **first),
     ]]
-    journey, steps, _, after = _recall_journey(tmp_path, monkeypatch, announcement)
-
-    async def scenario():
-        for step in steps:
-            await journey.step(step)
-        # A repeated unsolicited announcement after the recall reply.
-        journey.tracker.consume([
-            event(after + 6, "first_foreground_token", **second),
-            event(after + 7, "assistant_turn_completed", **second),
-        ])
-
-    asyncio.run(scenario())
+    journey, run_steps, _, after = _recall_journey(tmp_path, monkeypatch, announcement)
+    run_steps()
+    # A repeated unsolicited announcement after the recall reply.
+    journey.tracker.consume([
+        event(after + 6, "first_foreground_token", **second),
+        event(after + 7, "assistant_turn_completed", **second),
+    ])
     journey.record_announcement_totals()
     row = journey.announcements["steps"]["recall"]
     assert row["turns"] == 1  # observed when the recall proceeded
@@ -5882,16 +5875,12 @@ def test_recall_fails_closed_when_no_announcement_reaches_a_terminal(tmp_path, m
 
     monkeypatch.setattr(client, "_ANNOUNCEMENT_TIMEOUT", 0.3)
     pair = {"turnId": "opaque_A", "turnGeneration": 2}
-    journey, steps, inputs, _ = _recall_journey(
+    journey, run_steps, inputs, _ = _recall_journey(
         tmp_path, monkeypatch, [[event(4, "first_foreground_token", **pair)]]
     )
 
-    async def scenario():
-        for step in steps:
-            await journey.step(step)
-
     with pytest.raises(ValueError, match="journey_announcement_timeout"):
-        asyncio.run(scenario())
+        run_steps()
     assert len(inputs) == 1  # the recall turn was never sent
     assert journey.announcements["steps"]["recall"] == {
         "terminal": None, "deliveredSegments": 0, "totalSegments": 0, "turns": 1,

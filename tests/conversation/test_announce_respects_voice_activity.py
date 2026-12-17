@@ -44,6 +44,19 @@ async def _settle() -> None:
         await asyncio.sleep(0)
 
 
+async def _post_done_and_await_mention(stack: _Stack, task) -> None:  # type: ignore[no-untyped-def]
+    await stack.session.updates.put(terminal_event(task_id=task.task_id, summary=_DONE))
+    await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
+    await _settle()
+
+
+async def _mention_held_by_onset(stack: _Stack) -> None:
+    """Start a task, send a speech onset, and finish it while the voice holds the floor."""
+    task = await _start_task(stack)
+    await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
+    await _post_done_and_await_mention(stack, task)
+
+
 @pytest.mark.asyncio
 async def test_idle_completion_does_not_start_over_an_utterance_in_progress() -> None:
     async with _stack(((), "What is the weather like?")) as stack:
@@ -52,11 +65,7 @@ async def test_idle_completion_does_not_start_over_an_utterance_in_progress() ->
 
         # Speech onset: the user holds the floor, though no turn exists yet.
         await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
-        await stack.session.updates.put(
-            terminal_event(task_id=task.task_id, summary=_DONE)
-        )
-        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
-        await _settle()
+        await _post_done_and_await_mention(stack, task)
         assert _spoken(stack.playback.played) == 0
         assert stack.executor._director.pending_mentions()
 
@@ -108,11 +117,7 @@ async def test_onset_held_for_echo_confirmation_still_holds_the_idle_floor() -> 
         task = await _start_task(stack)
         await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
         assert stack.worker._echo_suppressed is True
-        await stack.session.updates.put(
-            terminal_event(task_id=task.task_id, summary=_DONE)
-        )
-        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
-        await _settle()
+        await _post_done_and_await_mention(stack, task)
         assert _spoken(stack.playback.played) == 0
 
         await stack.worker.receive_audio("browser_user", 7, _FRAMES[1])
@@ -128,13 +133,7 @@ async def test_mention_deferred_to_a_turn_that_is_cancelled_is_still_spoken_once
     """A deferral handed to the admitted turn survives that turn ending in any outcome."""
 
     async with _stack(((), "What is the weather like?")) as stack:
-        task = await _start_task(stack)
-        await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
-        await stack.session.updates.put(
-            terminal_event(task_id=task.task_id, summary=_DONE)
-        )
-        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
-        await _settle()
+        await _mention_held_by_onset(stack)
 
         # The admitted turn is cancelled before it generates anything, so it neither
         # carries the mention nor leaves a resumable reply behind.
@@ -161,13 +160,7 @@ async def test_mention_deferred_to_a_turn_that_is_cancelled_is_still_spoken_once
 @pytest.mark.asyncio
 async def test_rebinding_mid_utterance_releases_the_hold_and_delivers_once() -> None:
     async with _stack(((), "What is the weather like?")) as stack:
-        task = await _start_task(stack)
-        await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
-        await stack.session.updates.put(
-            terminal_event(task_id=task.task_id, summary=_DONE)
-        )
-        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
-        await _settle()
+        await _mention_held_by_onset(stack)
         assert _spoken(stack.playback.played) == 0
 
         # The binding goes away; the shared executor stays for the next one.
@@ -188,13 +181,7 @@ async def test_rebinding_mid_utterance_releases_the_hold_and_delivers_once() -> 
 @pytest.mark.asyncio
 async def test_closing_a_binding_mid_utterance_releases_its_hold() -> None:
     async with _stack(((), "What is the weather like?")) as stack:
-        task = await _start_task(stack)
-        await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
-        await stack.session.updates.put(
-            terminal_event(task_id=task.task_id, summary=_DONE)
-        )
-        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
-        await _settle()
+        await _mention_held_by_onset(stack)
         assert _spoken(stack.playback.played) == 0
 
         await stack.worker.close()
@@ -224,11 +211,7 @@ async def test_a_drain_held_by_the_voice_records_bounded_evidence(
         task = await _start_task(stack)
         await stack.worker.receive_audio("browser_user", 7, _FRAMES[0])
         capsys.readouterr()
-        await stack.session.updates.put(
-            terminal_event(task_id=task.task_id, summary=_DONE)
-        )
-        await _until(lambda: bool(stack.executor._director.pending_mentions()), "mention")
-        await _settle()
+        await _post_done_and_await_mention(stack, task)
         lines = _held_lines(capsys.readouterr().out)
         assert lines
         assert lines[0] == {

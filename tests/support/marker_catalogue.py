@@ -670,7 +670,7 @@ UNPROVEN_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
             "*: call: preflight(plan, args.home)",
             "*: call: stop_preview(args.output)",
             "category: subscript: result['category']",
-            "ports: other: [plan.ports[name] for name in ('api', 'companion', 'livekit', 'host')]",
+            "ports: call: _owned_ports(plan)",
         ),
         "voice-preview-host-failure": (
             "failure_kind: subscript: _failure_status(error)['failure_kind']",

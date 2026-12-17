@@ -4,6 +4,7 @@ import ast
 import hashlib
 import inspect
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -310,6 +311,25 @@ def test_preflight_refuses_a_companion_port_the_profile_does_not_serve(
     else:
         with pytest.raises(ValueError, match=category):
             preview_cutover._verify_companion_binding(plan, home)
+
+
+def test_a_home_with_its_own_env_is_the_one_served(tmp_path, monkeypatch):
+    """The source profile's .env stands in only while the home has none of its own."""
+    from hermes_realtime import host_launcher
+
+    plan_path, profile = _plan(tmp_path)
+    plan = preview_cutover.load_plan(plan_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    for root, port in ((profile, 51009), (home, 59877)):
+        (root / ".env").write_text(
+            f"API_SERVER_KEY={'k' * 32}\nHERMES_REALTIME_COMPANION_PORT={port}\n"
+            f"HERMES_REALTIME_COMPANION_TOKEN={'t' * 32}\n",
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(preview_cutover, "_runtime_modules", lambda _: (None, host_launcher))
+
+    preview_cutover._verify_companion_binding(plan, home)
 
 
 def test_base_environment_preserves_programfiles_without_passing_credentials(monkeypatch):
@@ -780,11 +800,7 @@ def test_plan_without_media_ports_spawns_identical_livekit_command(tmp_path):
 
 
 def test_plan_media_ports_reach_the_livekit_spawn_command(tmp_path):
-    path, _ = _plan(tmp_path)
-    value = json.loads(path.read_text())
-    value["ports"].update({"livekit": 17880, "livekit_rtc_tcp": 17891, "livekit_rtc_udp": 17892})
-    path.write_text(json.dumps(value))
-    plan = preview_cutover.load_plan(path)
+    plan = _media_plan(tmp_path, 17891, 17892)
     executable = tmp_path / "livekit-server"
 
     assert preview_cutover._livekit_media_ports(plan) == (17891, 17892)
@@ -816,10 +832,7 @@ def test_plan_media_ports_reach_the_livekit_spawn_command(tmp_path):
     ],
 )
 def test_plan_media_ports_refuse_invalid_or_colliding_values(tmp_path, media, category):
-    path, _ = _plan(tmp_path)
-    value = json.loads(path.read_text())
-    value["ports"].update({"livekit": 17880} | media)
-    path.write_text(json.dumps(value))
+    path = _write_plan_ports(tmp_path, {"livekit": 17880} | media)
 
     with pytest.raises(ValueError, match=category):
         preview_cutover.load_plan(path)
@@ -1097,29 +1110,14 @@ def test_prepared_replacement_follows_clean_normal_stop_without_path_constants(
 def test_finalize_refuses_unsettled_or_still_owned_previous_run(tmp_path, monkeypatch, failure):
     plan_path, _ = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)
-    previous = tmp_path / "previous"
-    (previous / "state").mkdir(parents=True)
-    receipt = {
-        "version": 1,
-        "category": "stopped",
-        "cleanup_settled": True,
-        "cleanup_failed": False,
-        "owned_survivor_count": 0,
-        "remaining_owned_listeners": 0,
-        "protected_listeners_unchanged": True,
-        "ports": [59876, 59877, 7880, 28765],
-    }
-    if failure == "cleanup":
-        receipt["cleanup_failed"] = True
-    (previous / "result-receipt.private.json").write_text(json.dumps(receipt), encoding="utf-8")
-    (previous / "pids.json").write_text(
-        json.dumps({"gateway": 101, "host": 102, "livekit": 103}), encoding="utf-8"
+    previous = _normal_stop_previous(
+        tmp_path, monkeypatch, {"cleanup_failed": True} if failure == "cleanup" else {}
     )
-    (previous / "supervisor.pid.private.txt").write_text("104\n", encoding="ascii")
-    journal = {"version": 1, "pending": [], "admitted": []}
     if failure == "journal":
-        journal["pending"] = [{"run_id": "synthetic"}]
-    (previous / "state" / "hermes-runs-v1.json").write_text(json.dumps(journal), encoding="utf-8")
+        journal = {"version": 1, "pending": [{"run_id": "synthetic"}], "admitted": []}
+        (previous / "state" / "hermes-runs-v1.json").write_text(
+            json.dumps(journal), encoding="utf-8"
+        )
     monkeypatch.setattr(
         preview_cutover,
         "_started_at",
@@ -3231,16 +3229,25 @@ def _free_udp_port() -> int:
         held.close()
 
 
-def _media_plan(tmp_path: Path, tcp: int, udp: int) -> preview_cutover.PreviewPlanV1:
+def _write_plan_ports(tmp_path: Path, ports: dict[str, object]) -> Path:
+    """Write a fresh plan whose ports are overridden by `ports`; return its path unloaded."""
     path, _ = _plan(tmp_path)
     value = json.loads(path.read_text())
-    value["ports"].update({"livekit": 17880, "livekit_rtc_tcp": tcp, "livekit_rtc_udp": udp})
+    value["ports"].update(ports)
     path.write_text(json.dumps(value))
-    return preview_cutover.load_plan(path)
+    return path
+
+
+def _media_plan(tmp_path: Path, tcp: int, udp: int) -> preview_cutover.PreviewPlanV1:
+    return preview_cutover.load_plan(
+        _write_plan_ports(
+            tmp_path, {"livekit": 17880, "livekit_rtc_tcp": tcp, "livekit_rtc_udp": udp}
+        )
+    )
 
 
 _REAL_NETSTAT = pytest.mark.skipif(
-    sys.platform != "win32", reason="enumerates real Windows netstat UDP rows"
+    sys.platform != "win32", reason="enumerates real Windows netstat rows"
 )
 
 
@@ -3253,6 +3260,19 @@ def test_wildcard_bound_udp_socket_is_observed_and_release_is_seen():
     finally:
         held.close()
     assert preview_cutover._bound_udp_count([taken]) == 0
+
+
+@_REAL_NETSTAT
+def test_loopback_tcp_listener_is_observed_and_release_is_seen():
+    held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        held.bind(("127.0.0.1", 0))
+        held.listen()
+        taken = int(held.getsockname()[1])
+        assert ("127.0.0.1", os.getpid()) in preview_cutover._listener_rows(taken)
+    finally:
+        held.close()
+    assert ("127.0.0.1", os.getpid()) not in preview_cutover._listener_rows(taken)
 
 
 _NETSTAT_UDP = {

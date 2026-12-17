@@ -57,6 +57,7 @@ from hermes_realtime.providers.current_facts import (
     DdgsCurrentFactLookup,
 )
 from hermes_realtime.speech import AudioFrame, SpeechChunk, Transcript, WordTiming
+from tests.conversation.test_announce_respects_voice_activity import _held_lines
 
 
 @pytest.fixture(autouse=True)
@@ -3174,6 +3175,21 @@ async def test_full_host_fails_start_closed_while_another_host_holds_the_voice_t
         await live_host.close()
 
 
+async def _bind_voice(harness: _FullHostHarness) -> None:
+    await harness.browser["activate_media"]("browser_0123456789abcdef", 1, 1)
+    harness.conversation["binding_factory"](
+        "browser_0123456789abcdef", 1, harness.conversation["actions"]
+    )
+
+
+async def _ready_voice(harness: _FullHostHarness, *, yields: int = 5) -> None:
+    """Bind the browser voice, signal its audio ready once, and let the loop run."""
+    await _bind_voice(harness)
+    harness.bindings[-1]["on_audio_ready"]()
+    for _ in range(yields):
+        await asyncio.sleep(0)
+
+
 @pytest.mark.asyncio
 async def test_full_host_restart_settlement_is_inactive_history_announced_once_voice_is_ready(
     monkeypatch: pytest.MonkeyPatch,
@@ -3192,10 +3208,7 @@ async def test_full_host_restart_settlement_is_inactive_history_announced_once_v
         assert snapshot.active_tasks == ()
         assert harness.announced == []
 
-        await harness.browser["activate_media"]("browser_0123456789abcdef", 1, 1)
-        harness.conversation["binding_factory"](
-            "browser_0123456789abcdef", 1, harness.conversation["actions"]
-        )
+        await _bind_voice(harness)
         voice_input_ready = harness.bindings[-1]["on_audio_ready"]
         voice_input_ready()
         voice_input_ready()
@@ -3224,13 +3237,7 @@ async def test_full_host_restart_announcement_refused_over_the_user_is_retried_a
 
     await launcher.start()
     try:
-        await harness.browser["activate_media"]("browser_0123456789abcdef", 1, 1)
-        harness.conversation["binding_factory"](
-            "browser_0123456789abcdef", 1, harness.conversation["actions"]
-        )
-        harness.bindings[-1]["on_audio_ready"]()
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await _ready_voice(harness)
         voice_activity = harness.bindings[-1]["on_voice_activity"]
         voice_activity(True)
         voice_activity(False)
@@ -3277,13 +3284,7 @@ async def test_full_host_restart_notice_refused_by_a_voice_that_already_ended_is
             return True
 
         speech.announce = announce  # type: ignore[method-assign]
-        await harness.browser["activate_media"]("browser_0123456789abcdef", 1, 1)
-        harness.conversation["binding_factory"](
-            "browser_0123456789abcdef", 1, harness.conversation["actions"]
-        )
-        harness.bindings[-1]["on_audio_ready"]()
-        for _ in range(10):
-            await asyncio.sleep(0)
+        await _ready_voice(harness, yields=10)
     finally:
         await launcher.close()
 
@@ -3314,10 +3315,7 @@ async def test_full_host_refused_restart_notice_records_bounded_evidence(
         assert harness.speech is not None
         if voice_held:
             harness.speech._set_user_voice_activity(True)
-        await harness.browser["activate_media"]("browser_0123456789abcdef", 1, 1)
-        harness.conversation["binding_factory"](
-            "browser_0123456789abcdef", 1, harness.conversation["actions"]
-        )
+        await _bind_voice(harness)
         capsys.readouterr()
         harness.bindings[-1]["on_audio_ready"]()
         for _ in range(5):
@@ -3328,12 +3326,7 @@ async def test_full_host_refused_restart_notice_records_bounded_evidence(
     finally:
         await launcher.close()
 
-    prefix = "[idle-floor-held] "
-    lines = [
-        json.loads(line[len(prefix):])
-        for line in output.splitlines()
-        if line.startswith(prefix)
-    ]
+    lines = _held_lines(output)
     assert lines == [{"version": 1, "kind": "restart", "category": category}]
     notice = host_launcher_module._restart_announcement(settlement)
     assert notice is not None
@@ -3351,13 +3344,7 @@ async def test_full_host_without_a_restart_settlement_announces_nothing(
     try:
         assert harness.context is not None
         assert harness.context.snapshot().terminal_task_count == 0
-        await harness.browser["activate_media"]("browser_0123456789abcdef", 1, 1)
-        harness.conversation["binding_factory"](
-            "browser_0123456789abcdef", 1, harness.conversation["actions"]
-        )
-        harness.bindings[-1]["on_audio_ready"]()
-        for _ in range(5):
-            await asyncio.sleep(0)
+        await _ready_voice(harness)
     finally:
         await launcher.close()
 

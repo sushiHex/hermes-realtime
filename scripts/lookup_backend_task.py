@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from types import MethodType
 from typing import Any
@@ -241,9 +242,8 @@ async def execute(m: Any, directory: Any) -> Any:
     return result
 
 
-def listener_rows(port: Any) -> Any:
-    rows = []
-    for protocol in ("tcp", "tcpv6"):
+def _netstat_fields(protocols: tuple[str, str]) -> Iterator[list[str]]:
+    for protocol in protocols:
         output = subprocess.run(
             ["netstat", "-ano", "-p", protocol],
             stdin=subprocess.DEVNULL,
@@ -254,38 +254,26 @@ def listener_rows(port: Any) -> Any:
             creationflags=subprocess.CREATE_NO_WINDOW,
         ).stdout
         for line in output.splitlines():
-            fields = line.split()
-            if (
-                len(fields) == 5
-                and fields[0] == "TCP"
-                and fields[3] == "LISTENING"
-                and fields[1].rpartition(":")[2] == str(port)
-            ):
-                rows.append((fields[1].rpartition(":")[0], int(fields[4])))
-    return sorted(rows)
+            yield line.split()
+
+
+def listener_rows(port: Any) -> Any:
+    return sorted(
+        (fields[1].rpartition(":")[0], int(fields[4]))
+        for fields in _netstat_fields(("tcp", "tcpv6"))
+        if len(fields) == 5
+        and fields[0] == "TCP"
+        and fields[3] == "LISTENING"
+        and fields[1].rpartition(":")[2] == str(port)
+    )
 
 
 def udp_rows(port: Any) -> Any:
-    rows = []
-    for protocol in ("udp", "udpv6"):
-        output = subprocess.run(
-            ["netstat", "-ano", "-p", protocol],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=2,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        ).stdout
-        for line in output.splitlines():
-            fields = line.split()
-            if (
-                len(fields) == 4
-                and fields[0] == "UDP"
-                and fields[1].rpartition(":")[2] == str(port)
-            ):
-                rows.append((fields[1].rpartition(":")[0], int(fields[3])))
-    return sorted(rows)
+    return sorted(
+        (fields[1].rpartition(":")[0], int(fields[3]))
+        for fields in _netstat_fields(("udp", "udpv6"))
+        if len(fields) == 4 and fields[0] == "UDP" and fields[1].rpartition(":")[2] == str(port)
+    )
 
 
 def request_json(url: Any, token: Any, timeout: Any = 5) -> Any:
