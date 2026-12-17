@@ -125,17 +125,15 @@ def _finalization_refusal_summary(failure: BaseException) -> dict[str, Any] | No
     }
 
 
-def _print_queue_progress(
-    action: str, point: str, queue_progress: dict[str, Any] | None, case: dict[str, Any],
-) -> None:
+def _print_queue_progress(queue_progress: dict[str, Any] | None, case: dict[str, Any]) -> None:
     """Print a case's content-free step counters; never a result input.
 
     The coupled synthetic case and every crash-arm case print them, passing or not,
     each row carrying the run's bounded case projection.
     """
     if queue_progress is None or not (
-        (action == "synthetic" and point == "queue_capacity_coupled")
-        or (action == "crash" and point in FAILPOINTS_V1)
+        (case["action"] == "synthetic" and case["case"] == "queue_capacity_coupled")
+        or (case["action"] == "crash" and case["case"] in FAILPOINTS_V1)
     ):
         return
     for row in queue_progress["observed"][:len(PHASES)]:
@@ -143,12 +141,7 @@ def _print_queue_progress(
         print("[storage-queue]" + json.dumps({
             "version": 1,
             **case,
-            "phase": phase if phase in {
-                "admission", "writes", "initial_close", "inspection", "scan",
-                "prepared_report", "prepared_sent", "purge", "final_report",
-                "final_sent", "write_entered", "spool_open", "spool_ready", "armed",
-                "checkpoint",
-            } else "unknown",
+            "phase": phase if phase in PHASES else "unknown",
             "admitted": int(min(64, max(0, row["admitted"]))),
             "written": int(min(64, max(0, row["written"]))),
             "elapsed_ms": int(min(60_000, max(0, row["elapsed_ms"]))),
@@ -159,10 +152,7 @@ def _print_queue_progress(
         print("[storage-append]" + json.dumps({
             "version": 1,
             **case,
-            "boundary": boundary if boundary in {
-                "begin_entered", "transaction_started", "commit_entered",
-                "commit_returned",
-            } else "unknown",
+            "boundary": boundary if boundary in APPEND_PHASES else "unknown",
             "ordinal": int(min(64, max(0, row["ordinal"]))),
             "elapsed_ms": int(min(60_000, max(0, row["elapsed_ms"]))),
             "complete_count": int(min(64, max(0, row["complete_count"]))),
@@ -205,7 +195,7 @@ def _storage_refusal_evidence(
             # A passing run prints the same bounded counters once, as the baseline
             # its failures are compared with (#612). It cannot change the result.
             with suppress(Exception):
-                _print_queue_progress(action, point, _read_worker_progress(fd)[2], case)
+                _print_queue_progress(_read_worker_progress(fd)[2], case)
         if failure is not None:
             # This channel is diagnostic only. Missing evidence cannot replace
             # the original refusal, and worker bytes never authorize a result.
@@ -230,7 +220,7 @@ def _storage_refusal_evidence(
                     + json.dumps(evidence, separators=(",", ":"), sort_keys=True),
                     flush=True,
                 )
-                _print_queue_progress(action, point, queue_progress, case)
+                _print_queue_progress(queue_progress, case)
                 finalization = _finalization_refusal_summary(failure)
                 if finalization is not None:
                     print(

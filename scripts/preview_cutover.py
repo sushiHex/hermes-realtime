@@ -140,7 +140,12 @@ class PreviewPlanV1:
     readiness_policy: str = "kernel_listeners"
 
 
+_OWNED_PORT_KEYS = ("api", "companion", "livekit", "host")
 _MEDIA_PORT_KEYS = ("livekit_rtc_tcp", "livekit_rtc_udp")
+
+
+def _owned_ports(plan: PreviewPlanV1) -> list[int]:
+    return [plan.ports[name] for name in _OWNED_PORT_KEYS]
 
 
 def _livekit_media_ports(plan: PreviewPlanV1) -> tuple[int, int] | None:
@@ -163,7 +168,7 @@ def _checked_ports(plan: PreviewPlanV1) -> list[int]:
     The UDP media port has no listener row to observe, so only RTC TCP joins the check.
     """
 
-    ports = [plan.ports[name] for name in ("api", "companion", "livekit", "host")]
+    ports = _owned_ports(plan)
     media = _livekit_media_ports(plan)
     return ports if media is None else ports + [media[0]]
 
@@ -323,18 +328,11 @@ def load_plan(path: Path) -> PreviewPlanV1:
     # the defaults, so it can never run beside another local LiveKit server.
     require(
         type(ports) is dict
-        and set(ports) - set(_MEDIA_PORT_KEYS)
-        == {
-            "api",
-            "companion",
-            "livekit",
-            "host",
-            "protected",
-        }
+        and set(ports) - set(_MEDIA_PORT_KEYS) == {*_OWNED_PORT_KEYS, "protected"}
         and len(set(ports).intersection(_MEDIA_PORT_KEYS)) in {0, 2},
         "ports_fields",
     )
-    owned = [ports[name] for name in ("api", "companion", "livekit", "host")]
+    owned = [ports[name] for name in _OWNED_PORT_KEYS]
     if _MEDIA_PORT_KEYS[0] in ports:
         from scripts import local_livekit
 
@@ -1114,9 +1112,7 @@ def _verify_native_credential_runtime(plan: PreviewPlanV1, home: Path) -> None:
                 "native_credential_binding")
         provider = config["model"]["provider"]
         selected = config["providers"][provider.split(":", 1)[1]]
-        env_file = home / ".env"
-        if not env_file.is_file():
-            env_file = plan.profile_source / ".env"
+        env_file = _served_env_file(plan, home)
         scratch = Path(tempfile.mkdtemp(prefix="credential-probe-", dir=plan.output))
         require(scratch.parent.resolve() == plan.output.resolve()
                 and scratch.is_dir() and not scratch.is_symlink()
@@ -1189,16 +1185,18 @@ def verify_host_profile_mode(plan: PreviewPlanV1, home: Path | None = None) -> N
             sys.path.remove(str(runtime_target))
 
 
+def _served_env_file(plan: PreviewPlanV1, home: Path) -> Path:
+    """The .env the run will serve: prepare's staged home has none yet, and the handoff
+    copies the source profile's."""
+    env_file = home / ".env"
+    return env_file if env_file.is_file() else plan.profile_source / ".env"
+
+
 def _verify_companion_binding(plan: PreviewPlanV1, home: Path | None = None) -> None:
     """The gateway serves the companion on the port its profile's .env names, and serve
     waits for a listener on the plan's port, so a plan naming another port can never start.
-
-    Prepare's staged home has no .env yet: the handoff copies the source profile's, so that
-    is the one the run will serve.
     """
-    env_file = (home or plan.profile_source) / ".env"
-    if not env_file.is_file():
-        env_file = plan.profile_source / ".env"
+    env_file = _served_env_file(plan, home or plan.profile_source)
     require(env_file.is_file(), "profile_auth_missing")
     _, host = _runtime_modules(plan)
     try:
@@ -1223,7 +1221,7 @@ def preflight(plan: PreviewPlanV1, home: Path | None = None) -> dict[str, Any]:
     return {
         "category": "preflight_ready",
         "launch_authorized": False,
-        "ports": [plan.ports[name] for name in ("api", "companion", "livekit", "host")],
+        "ports": _owned_ports(plan),
     }
 
 
@@ -1968,7 +1966,7 @@ def verify_previous_stop(previous: Path, plan: PreviewPlanV1) -> dict[str, Any]:
     journal_present = _require_previous_quiescent(
         previous,
         plan,
-        [ports.get(name) for name in ("api", "companion", "livekit", "host")],
+        [ports.get(name) for name in _OWNED_PORT_KEYS],
         journal_may_be_absent=True,
         previous_media=(
             [ports[name] for name in _MEDIA_PORT_KEYS] if _MEDIA_PORT_KEYS[0] in ports else None
@@ -2737,7 +2735,7 @@ def serve(active_path: Path) -> int:
     ):
         require(not (output / name).exists(), "run_artifact_exists")
     _require_state_root_available(plan)
-    ports = [plan.ports[name] for name in ("api", "companion", "livekit", "host")]
+    ports = _owned_ports(plan)
     from scripts.lookup_backend_task import request_json
 
     require(
@@ -3187,7 +3185,7 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "category": result["category"],
                     "launch_authorized": False,
-                    "ports": [plan.ports[name] for name in ("api", "companion", "livekit", "host")],
+                    "ports": _owned_ports(plan),
                 }
             )
             return 0
@@ -3204,7 +3202,7 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "category": result["category"],
                     "launch_authorized": False,
-                    "ports": [plan.ports[name] for name in ("api", "companion", "livekit", "host")],
+                    "ports": _owned_ports(plan),
                 }
             )
             return 0
