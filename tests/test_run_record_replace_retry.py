@@ -163,7 +163,6 @@ def test_writer_does_not_retry_other_oserror(
 
 
 @windows_only
-@pytest.mark.timeout(60)
 def test_atomic_writes_never_fail_beside_a_concurrent_plain_reader(tmp_path: Path) -> None:
     """200 real replaces while a plain reader opens the record in a loop: the writer never
     fails. A reader open denied during a replace is counted, not asserted: that reader-side

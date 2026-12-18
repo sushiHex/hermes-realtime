@@ -35,6 +35,9 @@ from hermes_realtime.integration.voice_tail import (
 from hermes_realtime.speech import Transcript
 from tests.support.live_record import read_live_record
 
+# Allow slow durable writes while bounding a hung test (#683).
+_DISK_WAIT = 30.0
+
 _MARKER = "[voice-tail] "
 _LOCK_MARKER = "[voice-tail-lock] "
 
@@ -246,10 +249,10 @@ async def test_periodic_pending_cannot_cross_the_first_close_checkpoint(tmp_path
     writer = _writer(path)
     await writer.open(ConversationContextStore(on_change=writer.update))
     try:
-        periodic = await asyncio.wait_for(writer.next_review(10), 2)
+        periodic = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert periodic == archive.review.pending
         assert writer.acknowledge_review(periodic)
-        closing = await asyncio.wait_for(writer.next_review(10), 2)
+        closing = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert (closing.seq_from, closing.seq_through, closing.closing) == (50, 73, True)
         assert writer.acknowledge_review(closing)
     finally:
@@ -818,7 +821,7 @@ class _GatedWrites:
         run_record_module.write_run_record(path, data)
 
 
-async def _until(condition: object, timeout: float = 2.0) -> None:
+async def _until(condition: object, timeout: float = _DISK_WAIT) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     while not condition():  # type: ignore[operator]
         if asyncio.get_running_loop().time() > deadline:
@@ -955,7 +958,7 @@ async def test_close_flushes_the_final_dirty_snapshot_and_releases_the_lock(
     closing = asyncio.create_task(writer.close())
     await asyncio.sleep(0.02)
     writes.release.set()
-    await asyncio.wait_for(closing, timeout=2)
+    await asyncio.wait_for(closing, _DISK_WAIT)
 
     assert _conversation(writes.written[-1]) == _rows(("assistant", "Cut", True))
     assert _conversation(path.read_bytes()) == _rows(("assistant", "Cut", True))
@@ -985,7 +988,7 @@ async def test_a_failed_final_write_backs_off_fully_and_retries_before_close_ret
     writes.failures.append(PermissionError(13, "sharing violation"))
     writer.update(_rows(("assistant", "Final", True)))
 
-    await asyncio.wait_for(writer.close(), timeout=2)
+    await asyncio.wait_for(writer.close(), _DISK_WAIT)
     assert [_conversation(data) for data in writes.written] == [_rows(("assistant", "Final", True))]
     assert [_conversation(data) for data in writes.written] == [_rows(("assistant", "Final", True))]
     assert delays[0] == 0.05
@@ -1060,7 +1063,7 @@ async def test_close_waits_for_an_in_flight_write_so_the_newest_lands_last(
     closing = asyncio.create_task(writer.close())
     await asyncio.sleep(0.05)
     release_first.set()
-    await asyncio.wait_for(closing, timeout=2)
+    await asyncio.wait_for(closing, _DISK_WAIT)
     # Every write has landed before the assertions, whichever order they took.
     assert await asyncio.to_thread(first_finished.wait, 2)
 
@@ -1242,7 +1245,7 @@ async def test_written_receipt_waits_for_held_atomic_write(
         await asyncio.to_thread(writes.started.wait, 2)
         assert not receipt.done()
         writes.release.set()
-        assert (await asyncio.wait_for(receipt, 2)).rows[-1].text == "one"
+        assert (await asyncio.wait_for(receipt, _DISK_WAIT)).rows[-1].text == "one"
     finally:
         writes.release.set()
         await writer.close()
@@ -1311,7 +1314,7 @@ async def test_a_row_is_eligible_only_after_a_completed_write_holds_it(
         await asyncio.sleep(0.05)
         assert not batch.done()
         writes.release.set()
-        result = await asyncio.wait_for(batch, timeout=2)
+        result = await asyncio.wait_for(batch, _DISK_WAIT)
         assert _shape(result.rows) == [(0, "user", "Durable first", False, None)]
         assert any(_outbox(data).rows and _outbox(data).frozen == 0 for data in writes.written)
     finally:
@@ -1330,7 +1333,7 @@ async def test_a_batch_is_frozen_in_the_tail_before_it_is_returned_and_resent_un
         _reply(store, "Two")
         _say(store, "Three")
         await _written(path, writer)
-        first = await asyncio.wait_for(writer.next_batch(), timeout=2)
+        first = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         # The write that froze it had completed before it was returned.
         frozen = _outbox(writes.written[-1])
         assert frozen.frozen == 2
@@ -1343,14 +1346,14 @@ async def test_a_batch_is_frozen_in_the_tail_before_it_is_returned_and_resent_un
         )
         _reply(store, "Four")
         await _written(path, writer)
-        assert await asyncio.wait_for(writer.next_batch(), timeout=2) == first
+        assert await asyncio.wait_for(writer.next_batch(), _DISK_WAIT) == first
     finally:
         await writer.close()
 
     # A restart resends exactly the frozen batch, close times included.
     successor, _ = await _opened(path, max_outbox_rows=8, max_batch_rows=2)
     try:
-        assert await asyncio.wait_for(successor.next_batch(), timeout=2) == first
+        assert await asyncio.wait_for(successor.next_batch(), _DISK_WAIT) == first
         assert successor.conversation_id == "conv0"
     finally:
         await successor.close()
@@ -1363,7 +1366,7 @@ async def test_the_cursor_advances_only_on_an_exact_acknowledgment(tmp_path: Pat
     try:
         for text in ("One", "Two", "Three"):
             _say(store, text)
-        batch = await asyncio.wait_for(writer.next_batch(), timeout=2)
+        batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         for wrong in (
             ("conv1", 0, 0, 1),
             ("conv0", 1, 0, 1),
@@ -1373,14 +1376,14 @@ async def test_the_cursor_advances_only_on_an_exact_acknowledgment(tmp_path: Pat
             ("conv0", False, 0, 1),
         ):
             assert writer.acknowledge(*wrong) is False  # type: ignore[arg-type]
-        assert await asyncio.wait_for(writer.next_batch(), timeout=2) == batch
+        assert await asyncio.wait_for(writer.next_batch(), _DISK_WAIT) == batch
 
         assert writer.acknowledge("conv0", 0, 0, 1) is True
         assert writer.acknowledge("conv0", 0, 0, 1) is False
         archive = await _written(path, writer)
         assert (archive.cursor, archive.frozen) == (1, 0)
         assert _shape(archive.rows) == [(2, "user", "Three", False, None)]
-        after = await asyncio.wait_for(writer.next_batch(), timeout=2)
+        after = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert (after.seq_from, after.seq_through) == (2, 2)
     finally:
         await writer.close()
@@ -1396,7 +1399,7 @@ async def test_overflow_discards_unsent_rows_up_to_the_next_user_row_as_its_gap(
         _say(store, "Q0")
         _reply(store, "A1")
         await _written(path, writer)
-        frozen = await asyncio.wait_for(writer.next_batch(), timeout=2)
+        frozen = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         _say(store, "Q2")
         _reply(store, "A3")
         # Full: the oldest unsent row (Q2) and the reply after it go; Q4 carries the gap.
@@ -1408,7 +1411,7 @@ async def test_overflow_discards_unsent_rows_up_to_the_next_user_row_as_its_gap(
             (4, "user", "Q4", False, (2, 3)),
         ]
         assert archive.frozen == 2
-        assert await asyncio.wait_for(writer.next_batch(), timeout=2) == frozen
+        assert await asyncio.wait_for(writer.next_batch(), _DISK_WAIT) == frozen
         output = capsys.readouterr().out
         assert _markers(output, _OUTBOX_MARKER) == [
             _OUTBOX_MARKER + '{"cause":"overflow","version":1}'
@@ -1426,7 +1429,7 @@ async def test_closing_review_ends_at_checkpoint_even_when_its_outbox_row_was_dr
     writer, store = await _opened(path, max_outbox_rows=4, max_batch_rows=3)
     try:
         _say(store, "Q0")
-        first = await asyncio.wait_for(writer.next_batch(), 2)
+        first = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             first.conversation_id, first.generation, first.seq_from, first.seq_through
         )
@@ -1436,13 +1439,13 @@ async def test_closing_review_ends_at_checkpoint_even_when_its_outbox_row_was_dr
         for index in range(2, 6):
             _say(store, f"Q{index}")
         assert [row.seq for row in writer._outbox] == [2, 3, 4, 5]
-        later = await asyncio.wait_for(writer.next_batch(), 2)
+        later = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert later.rows[0].gap_before == (1, 1)
         assert writer.acknowledge(
             later.conversation_id, later.generation, later.seq_from, later.seq_through
         )
 
-        request = await asyncio.wait_for(writer.next_review(10), 2)
+        request = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert (request.seq_from, request.seq_through, request.closing) == (0, 1, True)
         archive = await _written(path, writer)
         assert archive.review is not None and archive.review.pending == request
@@ -1461,11 +1464,11 @@ async def test_dropped_close_target_after_periodic_review_restarts_without_claim
     writer, store = await _opened(path, max_outbox_rows=4, max_batch_rows=3)
     try:
         _say(store, "Q0")
-        first = await asyncio.wait_for(writer.next_batch(), 2)
+        first = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             first.conversation_id, first.generation, first.seq_from, first.seq_through
         )
-        periodic = await asyncio.wait_for(writer.next_review(1), 2)
+        periodic = await asyncio.wait_for(writer.next_review(1), _DISK_WAIT)
         assert (periodic.seq_from, periodic.seq_through, periodic.users, periodic.closing) == (
             0,
             0,
@@ -1479,12 +1482,12 @@ async def test_dropped_close_target_after_periodic_review_restarts_without_claim
         writer.request_review_close()
         for index in range(target + 1, target + 5):
             _say(store, f"Q{index}")
-        later = await asyncio.wait_for(writer.next_batch(), 2)
+        later = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert later.rows[0].gap_before == (1, target)
         assert writer.acknowledge(
             later.conversation_id, later.generation, later.seq_from, later.seq_through
         )
-        closing = await asyncio.wait_for(writer.next_review(1), 2)
+        closing = await asyncio.wait_for(writer.next_review(1), _DISK_WAIT)
         assert (closing.seq_from, closing.seq_through, closing.users, closing.closing) == (
             0,
             target,
@@ -1499,10 +1502,10 @@ async def test_dropped_close_target_after_periodic_review_restarts_without_claim
     restored = _archiver(path, max_outbox_rows=4, max_batch_rows=3)
     await restored.open(ConversationContextStore(on_change=restored.update))
     try:
-        assert await asyncio.wait_for(restored.next_review(1), 2) == closing
+        assert await asyncio.wait_for(restored.next_review(1), _DISK_WAIT) == closing
         assert restored.acknowledge_review(closing)
         assert restored._review.close_targets == ()
-        next_periodic = await asyncio.wait_for(restored.next_review(1), 2)
+        next_periodic = await asyncio.wait_for(restored.next_review(1), _DISK_WAIT)
         assert (next_periodic.seq_from, next_periodic.seq_through, next_periodic.users) == (
             target + 1,
             target + 1,
@@ -1533,7 +1536,7 @@ async def test_dropped_first_close_target_is_skipped_without_blocking_later_revi
             await asyncio.gather(before_archive, return_exceptions=True)
         for index in range(1, 5):
             _say(store, f"Q{index}")
-        batch = await asyncio.wait_for(writer.next_batch(), 2)
+        batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert batch.rows[0].gap_before == (0, 0)
         assert writer.acknowledge(
             batch.conversation_id, batch.generation, batch.seq_from, batch.seq_through
@@ -1559,11 +1562,11 @@ async def test_dropped_first_close_target_is_skipped_without_blocking_later_revi
 
         writer.request_review_close()
         assert writer._review.close_targets == (4,)
-        later = await asyncio.wait_for(writer.next_batch(), 2)
+        later = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             later.conversation_id, later.generation, later.seq_from, later.seq_through
         )
-        closing = await asyncio.wait_for(writer.next_review(10), 2)
+        closing = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert (closing.seq_from, closing.seq_through, closing.users, closing.closing) == (
             1,
             4,
@@ -1615,11 +1618,11 @@ async def test_restored_empty_closing_pending_is_reconciled_without_losing_later
         assert (await _written(path, writer)).review is not None
 
         writer.request_review_close()
-        batch = await asyncio.wait_for(writer.next_batch(), 2)
+        batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             batch.conversation_id, batch.generation, batch.seq_from, batch.seq_through
         )
-        closing = await asyncio.wait_for(writer.next_review(10), 2)
+        closing = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert (closing.seq_from, closing.seq_through, closing.users, closing.closing) == (
             1,
             4,
@@ -1638,11 +1641,11 @@ async def test_repeated_trailing_gap_closes_replay_the_last_actual_archived_row(
     writer, store = await _opened(path, max_outbox_rows=4, max_batch_rows=3)
     try:
         _say(store, "Q0")
-        first = await asyncio.wait_for(writer.next_batch(), 2)
+        first = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             first.conversation_id, first.generation, first.seq_from, first.seq_through
         )
-        periodic = await asyncio.wait_for(writer.next_review(1), 2)
+        periodic = await asyncio.wait_for(writer.next_review(1), _DISK_WAIT)
         assert writer.acknowledge_review(periodic)
         assert writer._review.cursor == 0
 
@@ -1655,14 +1658,14 @@ async def test_repeated_trailing_gap_closes_replay_the_last_actual_archived_row(
         assert writer._review.close_targets == (100, 200)
         for index in range(201, 205):
             _say(store, f"Q{index}")
-        later = await asyncio.wait_for(writer.next_batch(), 2)
+        later = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert later.rows[0].gap_before == (1, 200)
         assert writer.acknowledge(
             later.conversation_id, later.generation, later.seq_from, later.seq_through
         )
 
         for target in (100, 200):
-            closing = await asyncio.wait_for(writer.next_review(1), 2)
+            closing = await asyncio.wait_for(writer.next_review(1), _DISK_WAIT)
             assert (closing.seq_from, closing.seq_through, closing.users, closing.closing) == (
                 0,
                 target,
@@ -1673,7 +1676,7 @@ async def test_repeated_trailing_gap_closes_replay_the_last_actual_archived_row(
             assert writer.acknowledge_review(closing)
             assert writer._review.cursor == 0
         assert writer._review.close_targets == ()
-        later_periodic = await asyncio.wait_for(writer.next_review(1), 2)
+        later_periodic = await asyncio.wait_for(writer.next_review(1), _DISK_WAIT)
         assert (later_periodic.seq_from, later_periodic.seq_through, later_periodic.users) == (
             201,
             201,
@@ -1693,14 +1696,14 @@ async def test_trailing_unarchivable_gap_does_not_requeue_a_completed_close(
     try:
         _say(store, "Q0")
         _reply(store, "A1")
-        batch = await asyncio.wait_for(writer.next_batch(), 2)
+        batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             batch.conversation_id, batch.generation, batch.seq_from, batch.seq_through
         )
         assert writer._next_seq == 2 and writer._cursor == 0
         assert writer._gap == (1, 1)
         writer.request_review_close()
-        closing = await asyncio.wait_for(writer.next_review(10), 2)
+        closing = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert (closing.seq_from, closing.seq_through, closing.closing) == (0, 0, True)
         assert writer.acknowledge_review(closing)
         assert writer._review.close_reviewed
@@ -1720,12 +1723,12 @@ async def test_trailing_unarchivable_gap_does_not_requeue_a_completed_close(
         assert not restored._review.close_reviewed
         restored.request_review_close()
         assert restored._review.close_targets == (2,)
-        later = await asyncio.wait_for(restored.next_batch(), 2)
+        later = await asyncio.wait_for(restored.next_batch(), _DISK_WAIT)
         assert later.rows[0].gap_before == (1, 1)
         assert restored.acknowledge(
             later.conversation_id, later.generation, later.seq_from, later.seq_through
         )
-        final = await asyncio.wait_for(restored.next_review(10), 2)
+        final = await asyncio.wait_for(restored.next_review(10), _DISK_WAIT)
         assert (final.seq_from, final.seq_through, final.users, final.closing) == (
             2, 2, 2, True
         )
@@ -1741,12 +1744,12 @@ async def test_new_archivable_row_before_close_ack_requires_a_later_close(tmp_pa
     writer, store = await _opened(path)
     try:
         _say(store, "Q0")
-        first = await asyncio.wait_for(writer.next_batch(), 2)
+        first = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             first.conversation_id, first.generation, first.seq_from, first.seq_through
         )
         writer.request_review_close()
-        first_close = await asyncio.wait_for(writer.next_review(10), 2)
+        first_close = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert first_close.seq_through == 0 and first_close.closing
 
         _say(store, "Q1")
@@ -1754,11 +1757,11 @@ async def test_new_archivable_row_before_close_ack_requires_a_later_close(tmp_pa
         assert not writer._review.close_reviewed
         writer.request_review_close()
         assert writer._review.close_targets == (1,)
-        later = await asyncio.wait_for(writer.next_batch(), 2)
+        later = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             later.conversation_id, later.generation, later.seq_from, later.seq_through
         )
-        second_close = await asyncio.wait_for(writer.next_review(10), 2)
+        second_close = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert (second_close.seq_from, second_close.seq_through, second_close.users) == (
             1, 1, 2
         )
@@ -1775,12 +1778,12 @@ async def test_unsettled_row_before_close_ack_is_reviewed_after_restart(tmp_path
     writer, store = await _opened(path)
     try:
         _say(store, "Q0")
-        first = await asyncio.wait_for(writer.next_batch(), 2)
+        first = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             first.conversation_id, first.generation, first.seq_from, first.seq_through
         )
         writer.request_review_close()
-        first_close = await asyncio.wait_for(writer.next_review(10), 2)
+        first_close = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         _reply(store, "A1", unsettled=True)
         assert writer._latest.unsettled == 1
         assert writer.acknowledge_review(first_close)
@@ -1796,11 +1799,11 @@ async def test_unsettled_row_before_close_ack_is_reviewed_after_restart(tmp_path
         assert not restored._review.close_reviewed
         restored.request_review_close()
         assert restored._review.close_targets == (1,)
-        later = await asyncio.wait_for(restored.next_batch(), 2)
+        later = await asyncio.wait_for(restored.next_batch(), _DISK_WAIT)
         assert restored.acknowledge(
             later.conversation_id, later.generation, later.seq_from, later.seq_through
         )
-        second_close = await asyncio.wait_for(restored.next_review(10), 2)
+        second_close = await asyncio.wait_for(restored.next_review(10), _DISK_WAIT)
         assert (second_close.seq_from, second_close.seq_through, second_close.closing) == (
             1, 1, True
         )
@@ -1820,7 +1823,7 @@ async def test_a_trailing_gap_waits_in_the_tail_until_a_user_row_carries_it(
         _say(store, "Q0")
         _reply(store, "A1")
         await _written(path, writer)
-        await asyncio.wait_for(writer.next_batch(), timeout=2)
+        await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         _reply(store, "A2")
         # Full, and no user row follows the unsent A2: it becomes a trailing gap, and
         # replies after it join the gap rather than reach the archive without a question.
@@ -1885,7 +1888,7 @@ async def test_a_batch_is_bounded_by_its_wire_bytes(tmp_path: Path) -> None:
     try:
         for index in range(3):
             _say(store, f"{index}" + "x" * 4000)
-        batch = await asyncio.wait_for(writer.next_batch(), timeout=2)
+        batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         # 6 bytes a character at worst: two 4 KB rows fit 48 KiB, three do not.
         assert len(batch.rows) == 1 + (2 * (160 + 6 * 4001) <= 48 * 1024)
         assert type(batch) is ArchiveBatch
@@ -2017,7 +2020,7 @@ async def test_a_row_the_companion_would_refuse_becomes_a_gap_before_it_is_eligi
             (0, "user", "Q0", False, None),
             (3, "user", "Q3", False, (1, 2)),
         ]
-        batch = await asyncio.wait_for(writer.next_batch(), timeout=2)
+        batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert all("\x00" not in row.text for row in batch.rows)
         output = capsys.readouterr().out
         assert _markers(output, _OUTBOX_MARKER) == [
@@ -2052,7 +2055,7 @@ async def test_the_discard_marker_is_once_per_episode_and_an_ack_ends_it(
         _say(store, "Q0")
         _reply(store, "A1")
         await _written(path, writer)
-        batch = await asyncio.wait_for(writer.next_batch(), timeout=2)
+        batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         for index in range(2, 8):  # Overflows repeatedly while the batch is in flight.
             _say(store, f"Q{index}")
         assert len(_markers(capsys.readouterr().out, _OUTBOX_MARKER)) == 1
@@ -2060,7 +2063,7 @@ async def test_the_discard_marker_is_once_per_episode_and_an_ack_ends_it(
             batch.conversation_id, batch.generation, batch.seq_from, batch.seq_through
         )
         await _written(path, writer)
-        await asyncio.wait_for(writer.next_batch(), timeout=2)
+        await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         for index in range(8, 12):
             _say(store, f"Q{index}")
         assert len(_markers(capsys.readouterr().out, _OUTBOX_MARKER)) == 1
@@ -2080,7 +2083,7 @@ async def test_a_marker_that_cannot_print_never_raises_into_the_store(
         _say(store, "Q0")
         _reply(store, "A1")
         await _written(path, writer)
-        await asyncio.wait_for(writer.next_batch(), timeout=2)
+        await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         closed = io.StringIO()
         closed.close()
         monkeypatch.setattr(sys, "stdout", closed)
@@ -2101,7 +2104,7 @@ async def test_a_restart_restores_the_frozen_batch_exactly_under_other_bounds(
     try:
         for index in range(4):
             _say(store, f"Q{index}")
-        frozen = await asyncio.wait_for(writer.next_batch(), timeout=2)
+        frozen = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert len(frozen.rows) == 3
     finally:
         await writer.close()
@@ -2109,14 +2112,14 @@ async def test_a_restart_restores_the_frozen_batch_exactly_under_other_bounds(
     # A smaller batch bound after the restart: the frozen batch is resent whole, as frozen.
     successor, restored = await _opened(path, max_outbox_rows=4, max_batch_rows=2)
     try:
-        assert await asyncio.wait_for(successor.next_batch(), timeout=2) == frozen
+        assert await asyncio.wait_for(successor.next_batch(), _DISK_WAIT) == frozen
         # Overflow after the restart discards only unsent rows, never the frozen batch.
         for index in range(4, 9):
             _say(restored, f"Q{index}")
         archive = await _written(path, successor)
         assert archive.rows[:3] == frozen.rows
         assert archive.frozen == 3
-        assert await asyncio.wait_for(successor.next_batch(), timeout=2) == frozen
+        assert await asyncio.wait_for(successor.next_batch(), _DISK_WAIT) == frozen
     finally:
         await successor.close()
 
@@ -2157,7 +2160,7 @@ def test_a_review_window_is_the_longest_prefix_within_the_budget_and_never_empty
 
 async def _archive_everything(writer: VoiceTailWriter) -> None:
     while writer._outbox:
-        batch = await asyncio.wait_for(writer.next_batch(), 2)
+        batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
         assert writer.acknowledge(
             batch.conversation_id, batch.generation, batch.seq_from, batch.seq_through
         )
@@ -2189,7 +2192,7 @@ async def test_a_periodic_review_window_fits_the_companions_byte_budget(tmp_path
         await _archive_everything(writer)
         rows = _texts_by_seq(store)
 
-        first = await asyncio.wait_for(writer.next_review(10), 2)
+        first = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         window = [rows[seq] for seq in range(first.seq_from, first.seq_through + 1)]
         # Twenty rows is within the 24-row limit; the bytes bound the window first.
         assert (first.seq_from, first.closing) == (0, False)
@@ -2197,7 +2200,7 @@ async def test_a_periodic_review_window_fits_the_companions_byte_budget(tmp_path
         assert _companion_snapshot_bytes([*window, rows[first.seq_through + 1]]) > 16_384
         assert writer.acknowledge_review(first)
 
-        second = await asyncio.wait_for(writer.next_review(10), 2)
+        second = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert second.seq_from == first.seq_through + 1
         window = [rows[seq] for seq in range(second.seq_from, second.seq_through + 1)]
         assert _companion_snapshot_bytes(window) <= 16_384
@@ -2220,14 +2223,14 @@ async def test_a_closing_window_over_budget_is_not_final_until_it_covers_every_r
         rows = _texts_by_seq(store)
         assert _companion_snapshot_bytes(list(rows.values())) > 16_384
 
-        partial = await asyncio.wait_for(writer.next_review(10), 2)
+        partial = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert (partial.seq_from, partial.closing) == (0, False)
         assert partial.seq_through < 15
         window = [rows[seq] for seq in range(partial.seq_from, partial.seq_through + 1)]
         assert _companion_snapshot_bytes(window) <= 16_384
         assert writer.acknowledge_review(partial)
 
-        final = await asyncio.wait_for(writer.next_review(10), 2)
+        final = await asyncio.wait_for(writer.next_review(10), _DISK_WAIT)
         assert (final.seq_from, final.seq_through, final.closing) == (
             partial.seq_through + 1,
             15,
@@ -2310,11 +2313,11 @@ async def test_every_main_path_window_of_maximal_rows_passes_the_companions_own_
         requests: list[ReviewRange] = []
         # Periodic windows until ten users are reviewed, then the close covers the rest.
         while writer._review.reviewed_users < 10:
-            requests.append(await asyncio.wait_for(writer.next_review(10), 2))
+            requests.append(await asyncio.wait_for(writer.next_review(10), _DISK_WAIT))
             assert writer.acknowledge_review(requests[-1])
         writer.request_review_close()
         while writer._review.close_targets:
-            requests.append(await asyncio.wait_for(writer.next_review(10), 2))
+            requests.append(await asyncio.wait_for(writer.next_review(10), _DISK_WAIT))
             assert writer.acknowledge_review(requests[-1])
 
         assert requests[-1].closing and requests[-1].seq_through == 23
@@ -2338,14 +2341,14 @@ async def test_an_empty_close_replays_the_longest_fitting_suffix_of_reviewed_max
         rows = _maximal_turns(store, 6)
         await _archive_everything(writer)
         while writer._review.rows:
-            periodic = await asyncio.wait_for(writer.next_review(1), 2)
+            periodic = await asyncio.wait_for(writer.next_review(1), _DISK_WAIT)
             assert review_snapshot_admitted(_snapshot(rows, periodic))
             assert writer.acknowledge_review(periodic)
         assert [seq for seq, _, _ in writer._review.recent] == list(range(12))
 
         # Every row is reviewed, so the close has nothing new: it replays.
         writer.request_review_close()
-        replay = await asyncio.wait_for(writer.next_review(1), 2)
+        replay = await asyncio.wait_for(writer.next_review(1), _DISK_WAIT)
         assert (replay.seq_through, replay.closing) == (11, True)
         replayed = _snapshot(rows, replay)
         assert review_snapshot_admitted(replayed)
@@ -2369,7 +2372,8 @@ async def test_acknowledged_reviews_retain_the_last_24_reviewed_rows_with_their_
             _say(store, f"Q{index}")
         await _archive_everything(writer)
         while writer._review.rows:
-            assert writer.acknowledge_review(await asyncio.wait_for(writer.next_review(1), 2))
+            review = await asyncio.wait_for(writer.next_review(1), _DISK_WAIT)
+            assert writer.acknowledge_review(review)
 
         recent = writer._review.recent
         assert [seq for seq, _, _ in recent] == list(range(6, 30))
@@ -2450,7 +2454,7 @@ async def test_an_older_builds_in_flight_empty_close_restores_and_resends_as_fro
         assert writer.binding == ("conv0", 0)
         assert len(store.durable_view().messages) == 16
         assert writer._review.pending == frozen
-        assert await asyncio.wait_for(writer.next_review(1), 2) == frozen
+        assert await asyncio.wait_for(writer.next_review(1), _DISK_WAIT) == frozen
         assert writer.acknowledge_review(frozen)
         assert writer._review.close_targets == ()
     finally:
@@ -2519,7 +2523,7 @@ async def test_an_older_pending_over_the_budget_by_its_costs_is_planned_again(
         assert _markers(capsys.readouterr().out, _OUTBOX_MARKER) == [
             '[voice-tail-outbox] {"replanned":"review_budget","version":1}'
         ]
-        replanned = await asyncio.wait_for(writer.next_review(8), 2)
+        replanned = await asyncio.wait_for(writer.next_review(8), _DISK_WAIT)
         assert (replanned.seq_from, replanned.closing) == (0, False)
         assert replanned.seq_through < 7
     finally:
@@ -2538,7 +2542,7 @@ async def test_a_pending_within_the_budget_is_restored_exactly(
     try:
         frozen = ReviewRange("conv", 0, 0, 7, 8, False)
         assert writer._review.pending == frozen
-        assert await asyncio.wait_for(writer.next_review(8), 2) == frozen
+        assert await asyncio.wait_for(writer.next_review(8), _DISK_WAIT) == frozen
         assert _markers(capsys.readouterr().out, _OUTBOX_MARKER) == []
     finally:
         await writer.close()

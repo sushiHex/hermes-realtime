@@ -82,6 +82,8 @@ def _create_epoch():  # type: ignore[no-untyped-def]
 # stalled one first file open for more than 3.5 s (#73, #13), and a healthy step
 # takes milliseconds.  The product two-second control bound is still passed.
 _REAL_SQLITE_ACTIVATION_SETTLEMENT_TIMEOUT_SECONDS = 30.0
+# Entry follows the ordered backlog of real writes, before the close under test.
+_ROLLOVER_ENTRY_TIMEOUT_SECONDS = 30.0
 
 
 async def _activate(runtime, command, *, transport=None):  # type: ignore[no-untyped-def]
@@ -974,7 +976,7 @@ async def test_close_records_real_rollover_pending_at_deadline(tmp_path: Path) -
     try:
         _settle_maximum_proactive(runtime)
         _settle_maximum_proactive(runtime)
-        assert await asyncio.to_thread(entered.wait, 2.0)
+        assert await asyncio.to_thread(entered.wait, _ROLLOVER_ENTRY_TIMEOUT_SECONDS)
 
         with pytest.raises(RuntimeError, match="capacity rollover did not settle"):
             await runtime.close()
@@ -1011,7 +1013,7 @@ async def test_close_names_a_writer_that_dies_completing_a_real_rollover(
     try:
         _settle_maximum_proactive(runtime)
         _settle_maximum_proactive(runtime)
-        assert await asyncio.to_thread(entered.wait, 2.0)
+        assert await asyncio.to_thread(entered.wait, _ROLLOVER_ENTRY_TIMEOUT_SECONDS)
 
         def refuse(_preparation, _item, _disposition):  # type: ignore[no-untyped-def]
             raise ReservationError("rollover completion is stale")
@@ -1083,7 +1085,7 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
     runtime.operation_scheduler.release(operation)
 
     with _rollover_snapshot_on_timeout(runtime, "rollover entry wait"):
-        async with asyncio.timeout(2.0):
+        async with asyncio.timeout(_ROLLOVER_ENTRY_TIMEOUT_SECONDS):
             while not rollover_entered.is_set():
                 await asyncio.sleep(0.001)
 
@@ -1244,7 +1246,7 @@ async def test_close_waits_for_real_faulted_rollover_lifecycle_abort(tmp_path: P
     assert admission is not None
     _settle_maximum_proactive(runtime)
     _settle_maximum_proactive(runtime)
-    assert await asyncio.to_thread(rollover_entered.wait, 2.0)
+    assert await asyncio.to_thread(rollover_entered.wait, _ROLLOVER_ENTRY_TIMEOUT_SECONDS)
 
     close_task = asyncio.create_task(runtime.close())
     await asyncio.sleep(0)
