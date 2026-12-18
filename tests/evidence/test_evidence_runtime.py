@@ -8,7 +8,7 @@ import sys
 from functools import wraps
 from pathlib import Path
 from threading import Lock, local
-from time import monotonic_ns
+from time import monotonic, monotonic_ns, sleep
 
 import pytest
 
@@ -1044,6 +1044,261 @@ async def test_revoke_terminal_observer_retries_timeouts_and_publishes_once(
     assert published == [m.RevokeDisposition.PURGE_COMPLETED]
     assert released == []
     await runtime.close()
+
+
+def _paced_writer(
+    items: int,
+    *,
+    step_seconds: float,
+    signal: object | None = None,
+    stall: object | None = None,
+) -> object:
+    """A real writer owner over ``items`` queued items, each taking ``step_seconds``.
+
+    The last item sets ``signal`` as production does. ``stall`` blocks the writer
+    in its second item until set: a writer that completes one item, then stops.
+    """
+
+    from threading import Event
+
+    from hermes_realtime.evidence import admission as a
+    from hermes_realtime.evidence.runtime import EvidenceWriterRuntimeOwnerV1
+
+    queue = a.BoundedEvidenceWriterQueueV1()
+    done = 0
+
+    def dispatch(_item: object) -> None:
+        nonlocal done
+        sleep(step_seconds)
+        done += 1
+        if type(stall) is Event and done == 2:
+            assert stall.wait(timeout=5.0)
+        if done == items and type(signal) is Event:
+            a._set_ticket_signal(signal)
+
+    writer = EvidenceWriterRuntimeOwnerV1(source=queue, dispatch=dispatch)
+    for ordinal in range(1, items + 1):
+        queue.put_nowait(
+            a.EvidenceWriterQueueItemV1(
+                protocol_version=1,
+                lane=a.WriterQueueLane.ORDERED,
+                payload=_create_epoch(),
+                admission_ordinal=ordinal,
+            )
+        )
+    return writer
+
+
+@pytest.mark.asyncio
+async def test_a_writer_owed_wait_lasts_while_the_writer_completes_items() -> None:
+    """The close bound is a stall window, not a total budget (#634).
+
+    Eight items at 0.15 s each take 1.2 s, three times the 0.4 s bound, and the
+    writer completes one item every 0.15 s, so the wait sees the signal.
+    """
+
+    from threading import Event
+
+    from hermes_realtime.evidence.runtime import _wait_for_thread_signal
+
+    signal = Event()
+    writer = _paced_writer(8, step_seconds=0.15, signal=signal)
+    try:
+        assert await _wait_for_thread_signal(signal, timeout_seconds=0.4, writer=writer)
+    finally:
+        assert await asyncio.to_thread(writer.close, 5.0)  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_writer_owed_wait_still_fails_a_writer_that_stops_completing_items() -> None:
+    """A stuck writer is refused within the window after its last completed item."""
+
+    from threading import Event
+
+    from hermes_realtime.evidence.runtime import _wait_for_thread_signal
+
+    signal, stall = Event(), Event()
+    writer = _paced_writer(3, step_seconds=0.05, signal=signal, stall=stall)
+    try:
+        started = monotonic()
+        assert not await _wait_for_thread_signal(signal, timeout_seconds=0.4, writer=writer)
+        assert monotonic() - started < 1.5
+        assert not signal.is_set()
+    finally:
+        stall.set()
+        assert await asyncio.to_thread(writer.close, 5.0)  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_writer_owed_wait_stops_at_the_owner_ceiling_however_it_progresses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from threading import Event
+
+    from hermes_realtime.evidence import runtime as runtime_module
+
+    monkeypatch.setattr(runtime_module, "_MAX_OWNER_WAIT_SECONDS", 0.6)
+    signal = Event()
+    writer = _paced_writer(40, step_seconds=0.05, signal=signal)
+    try:
+        started = monotonic()
+        assert not await runtime_module._wait_for_thread_signal(
+            signal, timeout_seconds=0.3, writer=writer
+        )
+        assert monotonic() - started < 1.2
+    finally:
+        assert await asyncio.to_thread(writer.close, 5.0)  # type: ignore[attr-defined]
+
+
+class _ManualClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def _held_loop_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[tuple[float | None, float, str]],
+    *,
+    mid_poll: bool = False,
+) -> bool:
+    """One writer-owed wait (2.0 s window from 100.0) while the event loop is held.
+
+    Each step is one item the writer finishes: the clock time it signals the ticket
+    at, if any, the time it finishes at, and its lane. The waiter polls once at
+    100.0, is held off the loop until the writer asks for an item after the last,
+    which it does only once it has credited every item, then polls at 102.2.
+
+    With ``mid_poll`` the writer instead runs inside the waiter's first poll, between
+    its read of the deadline and its classification of the ticket.
+    """
+
+    from threading import Event
+    from types import SimpleNamespace
+
+    from hermes_realtime.evidence import admission as a
+    from hermes_realtime.evidence import runtime as r
+
+    clock = _ManualClock()
+    monkeypatch.setattr(r, "monotonic", clock)
+    monkeypatch.setattr(a, "monotonic", clock)
+    signal, go, finished = Event(), Event(), Event()
+    pending = list(steps)
+
+    def get_blocking() -> object:
+        if not pending:
+            finished.set()
+            return None
+        assert go.wait(timeout=5.0)
+        return SimpleNamespace(lane=a.WriterQueueLane(pending[0][2]))
+
+    def dispatch(_item: object) -> None:
+        signal_at, finish_at, _lane = pending.pop(0)
+        if signal_at is not None:
+            clock.now = signal_at
+            a._set_ticket_signal(signal)
+        clock.now = finish_at
+
+    def run_writer() -> None:
+        go.set()
+        assert finished.wait(timeout=5.0)  # Held: the waiter cannot poll meanwhile.
+        clock.now = 102.2
+
+    if mid_poll:
+        classify = r._ticket_signal_status
+
+        def classify_after_the_writer(event: Event, *, deadline: float | None) -> bool | None:
+            if not go.is_set():
+                run_writer()
+            return classify(event, deadline=deadline)
+
+        monkeypatch.setattr(r, "_ticket_signal_status", classify_after_the_writer)
+
+    queue = a.BoundedEvidenceWriterQueueV1()
+    monkeypatch.setattr(queue, "get_blocking", get_blocking)
+    writer = r.EvidenceWriterRuntimeOwnerV1(source=queue, dispatch=dispatch)
+    try:
+        waiting = asyncio.create_task(
+            r._wait_for_thread_signal(signal, timeout_seconds=2.0, writer=writer)
+        )
+        await asyncio.sleep(0)
+        run_writer()
+        return await waiting
+    finally:
+        assert await asyncio.to_thread(writer.close, 5.0)
+
+
+@pytest.mark.asyncio
+async def test_a_completion_after_a_missed_deadline_cannot_excuse_the_stall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No progress by 102.0; the ticket signals at 102.1 and its item ends at 102.11."""
+
+    assert await _held_loop_outcome(monkeypatch, [(102.1, 102.11, "ordered")]) is False
+
+
+@pytest.mark.asyncio
+async def test_a_timely_chain_of_completions_survives_a_late_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An item at 101.9 moves the deadline to 103.9, so the 102.1 signal counts."""
+
+    steps = [(None, 101.9, "ordered"), (102.1, 102.1, "ordered")]
+    assert await _held_loop_outcome(monkeypatch, steps) is True
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_moved_between_its_read_and_the_signal_is_the_one_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The waiter read 102.0; an item at 101.9 then moved it to 103.9 before the signal."""
+
+    steps = [(None, 101.9, "ordered"), (102.1, 102.1, "ordered")]
+    assert await _held_loop_outcome(monkeypatch, steps, mid_poll=True) is True
+
+
+@pytest.mark.asyncio
+async def test_a_stall_is_still_refused_when_its_late_signal_lands_mid_poll(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    steps = [(102.1, 102.11, "ordered")]
+    assert await _held_loop_outcome(monkeypatch, steps, mid_poll=True) is False
+
+
+@pytest.mark.asyncio
+async def test_only_ordered_items_count_as_progress_toward_owed_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A revoke item finished at 101.9 is not progress toward the owed ticket."""
+
+    steps = [(None, 101.9, "revoke"), (102.1, 102.1, "ordered")]
+    assert await _held_loop_outcome(monkeypatch, steps) is False
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_writer_owed_wait_leaves_no_stall_registration() -> None:
+    from threading import Event
+
+    from hermes_realtime.evidence import admission as a
+    from hermes_realtime.evidence import runtime as r
+
+    writer = r.EvidenceWriterRuntimeOwnerV1(
+        source=a.BoundedEvidenceWriterQueueV1(), dispatch=lambda _item: None
+    )
+    try:
+        waiting = asyncio.create_task(
+            r._wait_for_thread_signal(Event(), timeout_seconds=30.0, writer=writer)
+        )
+        await asyncio.sleep(0)
+        assert len(writer._stall_waits) == 1
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert writer._stall_waits == set()
+    finally:
+        assert await asyncio.to_thread(writer.close, 5.0)
 
 
 @pytest.mark.asyncio

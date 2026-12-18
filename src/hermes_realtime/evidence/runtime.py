@@ -41,6 +41,7 @@ from .admission import (
     EvidenceWriterQueueItemV1,
     ReservationError,
     RevokeTicketV1,
+    WriterQueueLane,
     _AdmissionRolloverPreparationV1,
     _ticket_signal_status,
     _ticket_signal_time,
@@ -97,6 +98,8 @@ _CLOSE_STAGE_TIMEOUT_SECONDS = 2.0
 # A close stage or owner observation that outlasts five minutes is a hang on any
 # storage, so a caller may lengthen a bound only up to this ceiling.
 _MAX_OWNER_WAIT_SECONDS = 300.0
+# Concurrent waits owed by one writer: close stages run one at a time, so a few suffice.
+_MAX_WRITER_STALL_WAITS = 4
 _THREAD_SIGNAL_INITIAL_POLL_SECONDS = 0.001
 _THREAD_SIGNAL_MAX_POLL_SECONDS = 0.05
 _CONSENT_ACTIVATION_OBSERVATION_PREFIX = "[consent-activation] "
@@ -152,6 +155,13 @@ async def _wait_for_thread_signal(
     the wait at once: a dead writer can never signal, so the wait raises with that
     failure as its cause instead of running out the deadline anonymously.
 
+    With ``writer``, ``timeout_seconds`` is also a stall window, not a total budget
+    (#634): the writer itself moves the deadline each time it finishes an ordered
+    item before it, up to ``_MAX_OWNER_WAIT_SECONDS``, and latches the wait expired
+    once a deadline passes with no such item. A stuck writer is refused as before; a
+    slow one that keeps finishing items is waited for; a completion after a missed
+    deadline, however soon it is observed, cannot excuse the stall.
+
     ``Event.is_set`` is thread-safe and non-blocking.  Cooperative polling keeps
     timeout and cancellation ownership entirely on this event loop, without an
     executor queue or a background thread that can outlive the awaiting task.
@@ -165,30 +175,54 @@ async def _wait_for_thread_signal(
         raise TypeError("event must be an exact threading Event")
     if writer is not None and type(writer) is not EvidenceWriterRuntimeOwnerV1:
         raise TypeError("writer must be an exact evidence writer runtime owner")
+    stall: _WriterStallWaitV1 | None = None
     if timeout_seconds is not None:
         if type(timeout_seconds) not in (int, float) or float(timeout_seconds) <= 0:
             raise ValueError("timeout_seconds must be a positive number or None")
-        deadline = monotonic() + float(timeout_seconds)
+        if writer is not None:
+            stall = writer._open_stall_wait(float(timeout_seconds))
+            deadline: float | None = stall.deadline
+        else:
+            deadline = monotonic() + float(timeout_seconds)
     else:
         deadline = None
-    poll_seconds = _THREAD_SIGNAL_INITIAL_POLL_SECONDS
-    while True:
-        signal_status = _ticket_signal_status(event, deadline=deadline)
-        if signal_status is not None:
-            return signal_status
-        failure = None if writer is None else writer.failure
-        if failure is not None:
-            raise RuntimeError("evidence writer failed before signalling") from failure
-        if deadline is None:
-            wait_seconds = poll_seconds
-        else:
-            remaining = deadline - monotonic()
-            if remaining <= 0:
+    try:
+        poll_seconds = _THREAD_SIGNAL_INITIAL_POLL_SECONDS
+        while True:
+            if stall is not None:
+                deadline = stall.read(expire=False)
+            signal_status = _ticket_signal_status(event, deadline=deadline)
+            if signal_status is False and stall is not None:
+                # The writer may have moved the deadline after that read and before
+                # the signal. A deadline read once the signal exists holds every
+                # completion before it, so this second classification is exact.
+                deadline = stall.read(expire=False)
                 signal_status = _ticket_signal_status(event, deadline=deadline)
-                return False if signal_status is None else signal_status
-            wait_seconds = min(poll_seconds, remaining)
-        await asyncio.sleep(wait_seconds)
-        poll_seconds = min(_THREAD_SIGNAL_MAX_POLL_SECONDS, poll_seconds * 2)
+            if signal_status is not None:
+                return signal_status
+            failure = None if writer is None else writer.failure
+            if failure is not None:
+                raise RuntimeError("evidence writer failed before signalling") from failure
+            if deadline is None:
+                wait_seconds = poll_seconds
+            else:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    if stall is not None:
+                        # Latch under the writer's lock: a deadline it moved meanwhile
+                        # stands, and no later completion can move a latched one.
+                        final = stall.read(expire=True)
+                        if final is None:
+                            continue
+                        deadline = final
+                    signal_status = _ticket_signal_status(event, deadline=deadline)
+                    return False if signal_status is None else signal_status
+                wait_seconds = min(poll_seconds, remaining)
+            await asyncio.sleep(wait_seconds)
+            poll_seconds = min(_THREAD_SIGNAL_MAX_POLL_SECONDS, poll_seconds * 2)
+    finally:
+        if writer is not None and stall is not None:
+            writer._close_stall_wait(stall)
 
 
 class _WriterTransportV1(Protocol):
@@ -557,6 +591,50 @@ class EvidenceWriterDispatcherV1:
             raise error
 
 
+class _WriterStallWaitV1:
+    """One writer-owed wait's stall deadline, moved only by its writer (#634).
+
+    The writer credits each ordered item it finishes: one finished by the deadline
+    moves the deadline a window past it, up to the owner ceiling; one finished after
+    it latches the wait expired. The waiter reads under the same lock, so the
+    outcome depends on when items finished, not on when the waiter looked.
+    """
+
+    __slots__ = ("_ceiling", "_deadline", "_expired", "_lock", "_window")
+
+    def __init__(self, lock: Lock, *, window: float) -> None:
+        started = monotonic()
+        self._lock = lock
+        self._window = window
+        self._deadline = started + window
+        self._ceiling = started + _MAX_OWNER_WAIT_SECONDS
+        self._expired = False
+
+    @property
+    def deadline(self) -> float:
+        with self._lock:
+            return self._deadline
+
+    def read(self, *, expire: bool) -> float | None:
+        """The deadline now; with ``expire``, latch it if passed, else ``None``."""
+
+        with self._lock:
+            if expire and not self._expired:
+                if monotonic() <= self._deadline:
+                    return None
+                self._expired = True
+            return self._deadline
+
+    def _credit(self, finished: float) -> None:
+        # The caller holds the lock.
+        if self._expired:
+            return
+        if finished <= self._deadline:
+            self._deadline = min(finished + self._window, self._ceiling)
+        else:
+            self._expired = True
+
+
 class EvidenceWriterRuntimeOwnerV1:
     """Single blocking consumer for the bounded evidence writer ingress."""
 
@@ -577,6 +655,8 @@ class EvidenceWriterRuntimeOwnerV1:
         self._close_lock = Lock()
         self._closed = False
         self._failure: BaseException | None = None
+        self._stall_lock = Lock()
+        self._stall_waits: set[_WriterStallWaitV1] = set()
         self._thread = Thread(target=self._run, name=self.THREAD_NAME, daemon=True)
         self._thread.start()
 
@@ -588,6 +668,18 @@ class EvidenceWriterRuntimeOwnerV1:
     def failure(self) -> BaseException | None:
         return self._failure
 
+    def _open_stall_wait(self, window: float) -> _WriterStallWaitV1:
+        with self._stall_lock:
+            if len(self._stall_waits) >= _MAX_WRITER_STALL_WAITS:
+                raise RuntimeError("evidence writer stall-wait capacity exhausted")
+            wait = _WriterStallWaitV1(self._stall_lock, window=window)
+            self._stall_waits.add(wait)
+            return wait
+
+    def _close_stall_wait(self, wait: _WriterStallWaitV1) -> None:
+        with self._stall_lock:
+            self._stall_waits.discard(wait)
+
     def _run(self) -> None:
         try:
             while True:
@@ -595,6 +687,12 @@ class EvidenceWriterRuntimeOwnerV1:
                 if item is None:
                     return
                 self._dispatch(item)
+                if item.lane is WriterQueueLane.ORDERED:
+                    # Progress toward owed work: ordered items only (#634).
+                    with self._stall_lock:
+                        finished = monotonic()
+                        for wait in self._stall_waits:
+                            wait._credit(finished)
         except BaseException as error:
             self._failure = error
             self._source.stop_consumer()
