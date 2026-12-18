@@ -3385,6 +3385,7 @@ async def test_rejected_idle_start_retires_real_unopened_proactive_lease() -> No
         turn_id: str,
         decision: Any,
         evidence_lease: Any = None,
+        **kwargs: Any,
     ) -> bool:
         del self, authority, operation, turn_id, decision
         assert evidence_lease is not None

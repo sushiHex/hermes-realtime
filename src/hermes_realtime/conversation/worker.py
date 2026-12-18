@@ -1352,6 +1352,26 @@ class ConversationSessionWorker:
             raise RuntimeError("conversation response operation capacity exhausted")
         reservation = self._actions.reserve_response()
         response: Any | None = None
+        started = False
+
+        async def run_response() -> None:
+            nonlocal started
+            started = True
+            await self._actions.respond(
+                turn_id,
+                transcript,
+                authority,
+                reservation=reservation,
+                typed_input=typed_input,
+            )
+
+        def response_done(operation: asyncio.Task[None]) -> None:
+            try:
+                if not started:
+                    self._actions.release_response(reservation)
+            finally:
+                self._response_done(operation)
+
         try:
             self._turn_sequence += 1
             turn_id = f"session_{self._session_generation}_turn_{self._turn_sequence}"
@@ -1368,13 +1388,7 @@ class ConversationSessionWorker:
                     ),
                 )
             self._active_utterance_ticket = None
-            response = self._actions.respond(
-                turn_id,
-                transcript,
-                authority,
-                reservation=reservation,
-                typed_input=typed_input,
-            )
+            response = run_response()
             operation = asyncio.create_task(
                 response,
                 name=f"conversation-session-response:{turn_id}",
@@ -1385,7 +1399,7 @@ class ConversationSessionWorker:
             self._actions.release_response(reservation)
             raise
         self._response_operations.add(operation)
-        operation.add_done_callback(self._response_done)
+        operation.add_done_callback(response_done)
 
     def _resolve_evidence_lifecycle(self) -> EvidenceConversationAuthorityV1 | None:
         resolver = self._evidence_lifecycle_resolver

@@ -19,6 +19,7 @@ from hermes_realtime._qualification import (
 )
 from hermes_realtime.evidence import (
     AppendDisposition,
+    ConversationOperationReservation,
     EvidenceAdmissionControllerV1,
     EvidenceAdmissionViewV1,
     EvidenceTurnLease,
@@ -436,6 +437,13 @@ class _UpdateSpeechOperation:
     """Opaque delivery-proof scope for one proactive speech operation."""
 
 
+@dataclass(slots=True)
+class _IdleFloorRefusal:
+    """The voice state observed when an idle attempt was refused by a floor hold."""
+
+    held_by_voice: bool | None = None
+
+
 class StreamingSpeechLoop:
     """Stream final user turns through inference, synthesis, and playback."""
 
@@ -546,9 +554,9 @@ class StreamingSpeechLoop:
         self._authority_revision = 0
         self._priority_admissions = 0
         # Bindings whose user utterance is in progress: the idle floor is busy (#631).
+        self._response_floor_holds: set[ConversationOperationReservation] = set()
         self._voice_activity_holds = 0
         # Monotonic: a refusal overlapping any onset was a refusal for the voice (#631).
-        self._voice_activity_onsets = 0
         self._idle_floor_listeners: list[Callable[[], None]] = []
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self._cleanup_settlement_lock = asyncio.Lock()
@@ -746,7 +754,13 @@ class StreamingSpeechLoop:
                 self._revoke_active_locked(terminal_reason=TerminalReason.STOP_SPEAKING)
             await self._settle_owned_cleanups()
 
-    async def announce(self, turn_id: str, text: str) -> bool:
+    async def announce(
+        self,
+        turn_id: str,
+        text: str,
+        *,
+        floor_refusal: _IdleFloorRefusal | None = None,
+    ) -> bool:
         """Speak one fixed announcement when the floor is idle, as heard context.
 
         Returns False without speaking while any speech, an idle mention
@@ -760,6 +774,7 @@ class StreamingSpeechLoop:
             updates=(),
             update_operation=None,
             idle_only=True,
+            floor_refusal=floor_refusal,
             preserve_resumable_on_cancel=False,
             yield_to_live_speech=True,
         )
@@ -939,6 +954,8 @@ class StreamingSpeechLoop:
         turn_id: str,
         decision: UpdateDecision,
         evidence_lease: EvidenceTurnLease | None = None,
+        *,
+        floor_refusal: _IdleFloorRefusal | None = None,
     ) -> bool:
         self._require_update_authority(authority)
         self._require_update_operation(operation, turn_id)
@@ -967,6 +984,7 @@ class StreamingSpeechLoop:
             updates=(),
             update_operation=operation,
             idle_only=True,
+            floor_refusal=floor_refusal,
             preserve_resumable_on_cancel=False,
             yield_to_live_speech=True,
             evidence_lease=evidence_lease,
@@ -1068,6 +1086,7 @@ class StreamingSpeechLoop:
         preserve_resumable: bool = False,
         expected_resumable: _ResumableSpeech | None = None,
         idle_only: bool = False,
+        floor_refusal: _IdleFloorRefusal | None = None,
         preserve_resumable_on_cancel: bool = True,
         replay_identity: _ReplayIdentity | None = None,
         evidence_lease: EvidenceTurnLease | None = None,
@@ -1522,9 +1541,10 @@ class StreamingSpeechLoop:
         async with self._lifecycle_lock:
             if self._closed:
                 raise RuntimeError("streaming speech loop is closed")
+            if idle_only and self._refuse_idle_floor_hold(floor_refusal):
+                return False
             if idle_only and (
                 self._priority_admissions
-                or self._voice_activity_holds
                 or self._resumable_speech is not None
                 or self._resumable_cleanup_count
             ):
@@ -1571,7 +1591,7 @@ class StreamingSpeechLoop:
                 raise asyncio.CancelledError
             # Revalidated after the startup awaits: an onset during them holds the idle
             # floor, and the announcement is refused before it speaks (#631).
-            if idle_only and self._voice_activity_holds:
+            if idle_only and self._refuse_idle_floor_hold(floor_refusal):
                 opening_rejected = True
             elif (
                 evidence_lease is not None
@@ -1772,44 +1792,42 @@ class StreamingSpeechLoop:
 
         return self._voice_activity_holds > 0
 
-    @property
-    def user_voice_onsets(self) -> int:
-        """How many user utterances have begun: a refusal overlapping one is the voice's."""
-
-        return self._voice_activity_onsets
-
-    def refusal_held_by_voice(self, onsets_before: int) -> bool:
-        """Whether an idle refusal was the user's voice: one now, or one begun since.
-
-        ``onsets_before`` is ``user_voice_onsets`` read before the attempt. The voice
-        may already have ended, so the caller retries at once when no hold remains.
-        """
-
-        if type(onsets_before) is not int:
-            raise TypeError("onsets_before must be an exact int")
-        return self.user_voice_active or self._voice_activity_onsets != onsets_before
-
     def _set_user_voice_activity(self, active: bool) -> None:
         if type(active) is not bool:
             raise TypeError("active must be an exact bool")
         if active:
             self._voice_activity_holds += 1
-            self._voice_activity_onsets += 1
             return
         if self._voice_activity_holds == 0:
             raise RuntimeError("voice activity ended without a matching start")
         self._voice_activity_holds -= 1
-        if self._voice_activity_holds == 0:
+        self._notify_idle_floor_free()
+
+    @property
+    def idle_floor_held(self) -> bool:
+        """Whether voice or a reserved response holds priority over idle speech."""
+        return self.user_voice_active or bool(self._response_floor_holds)
+
+    def _refuse_idle_floor_hold(self, refusal: _IdleFloorRefusal | None) -> bool:
+        held = self.idle_floor_held
+        if held and refusal is not None:
+            refusal.held_by_voice = self.user_voice_active
+        return held
+
+    def _hold_response_floor(self, reservation: ConversationOperationReservation) -> None:
+        self._response_floor_holds.add(reservation)
+
+    def _release_response_floor(self, reservation: ConversationOperationReservation) -> None:
+        self._response_floor_holds.remove(reservation)
+        self._notify_idle_floor_free()
+
+    def _notify_idle_floor_free(self) -> None:
+        if not self._closed and not self.idle_floor_held:
             for listener in tuple(self._idle_floor_listeners):
                 listener()
 
     def on_idle_floor_free(self, listener: Callable[[], None]) -> None:
-        """Call ``listener`` each time the last user voice hold ends (#672).
-
-        This is the one release for idle-only speech refused for the user's voice. It
-        follows the authoritative hold, an echo candidate awaiting confirmation included,
-        so no caller rebuilds the release from raw voice-activity callbacks.
-        """
+        """Call a listener when the last voice or response reservation hold ends."""
 
         if not callable(listener):
             raise TypeError("idle floor listener must be callable")
@@ -1911,6 +1929,7 @@ class StreamingSpeechLoop:
         recorder = self._production_observation_recorder
         async with self._lifecycle_lock:
             self._closed = True
+            self._response_floor_holds.clear()
             self._authority_revision += 1
             self._revoke_active_locked(
                 preserve_resumable=False,

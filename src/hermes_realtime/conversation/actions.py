@@ -39,6 +39,7 @@ from .streaming import (
     ModelOutputRefused,
     StreamingSpeechLoop,
     _ForegroundInterruptionAuthority,
+    _IdleFloorRefusal,
     _UpdateSpeechAuthority,
 )
 from .updates import (
@@ -253,8 +254,6 @@ class ConversationUpdateExecutor:
         self._mention_drain_operation: asyncio.Task[None] | None = None
         # A drain the user's voice held back; the end of that voice re-triggers it (#631).
         self._idle_drain_deferred = False
-        # A deferral handed to an admitted turn; paid when that turn ends (#631).
-        self._idle_drain_owed_by_turn = False
         self._close_operation: asyncio.Task[None] | None = None
         self._terminal_error: BaseException | None = None
         self._started = False
@@ -314,7 +313,7 @@ class ConversationUpdateExecutor:
         if not self._idle_drain_deferred:
             return
         self._idle_drain_deferred = False
-        if self._started:
+        if self._started and self._terminal_error is None:
             self._start_idle_mention_drain()
 
     @property
@@ -405,12 +404,7 @@ class ConversationUpdateExecutor:
         )
         if reservation is None:
             raise RuntimeError("conversation update operation capacity exhausted")
-        # The admitted turn now owns the floor; the end of the voice that produced it
-        # must not start a drain first. The deferral passes to the turn, which owes the
-        # drain when it ends in any outcome (#631).
-        if self._idle_drain_deferred:
-            self._idle_drain_deferred = False
-            self._idle_drain_owed_by_turn = True
+        self._speech._hold_response_floor(reservation)
         return reservation
 
     def release_response(
@@ -419,13 +413,20 @@ class ConversationUpdateExecutor:
     ) -> None:
         """Release a response bearer not transferred into ``respond``."""
 
+        if self._closed:
+            return
         self._operation_scheduler.validate(
             reservation,
             ConversationOperationKind.RESPONSE,
             require_unconsumed=True,
         )
+        self._settle_response_reservation(reservation)
+
+    def _settle_response_reservation(
+        self, reservation: ConversationOperationReservation
+    ) -> None:
         self._operation_scheduler.release(reservation)
-        self._pay_owed_idle_drain()
+        self._speech._release_response_floor(reservation)
 
     async def respond(
         self,
@@ -440,7 +441,6 @@ class ConversationUpdateExecutor:
             raise RuntimeError("conversation update executor is not started")
         if self._closed:
             raise RuntimeError("conversation update executor is closed")
-        self._raise_terminal_error()
         supplied_reservation = reservation is not None
         if supplied_reservation:
             assert reservation is not None
@@ -450,6 +450,7 @@ class ConversationUpdateExecutor:
                 require_unconsumed=True,
             )
         try:
+            self._raise_terminal_error()
             if type(turn_id) is not str:
                 raise TypeError("turn_id must be an exact built-in string")
             if not turn_id.strip():
@@ -488,36 +489,36 @@ class ConversationUpdateExecutor:
         except BaseException:
             if supplied_reservation:
                 assert reservation is not None
-                self._operation_scheduler.release(reservation)
+                self.release_response(reservation)
             raise
         if reservation is None:
             reservation = self.reserve_response()
         evidence_lease: EvidenceTurnLease | None = None
-        _, admission = self._resolve_evidence_pair()
-        if admission is not None:
-            if authority is None:
-                self._operation_scheduler.release(reservation)
-                raise RuntimeError("evidence admission requires user turn authority")
-            result = admission.try_reserve_user_turn(authority, reservation)
-            if result.disposition is AppendDisposition.ADMITTED:
-                evidence_lease = result.lease
-                if type(evidence_lease) is not EvidenceTurnLease:
-                    self._operation_scheduler.release(reservation)
-                    raise RuntimeError("admitted evidence result requires an exact lease")
-                final_disposition = admission.try_admit_user_final(
-                    evidence_lease,
-                    authority,
-                    transcript.text,
-                )
-                if final_disposition is not AppendDisposition.ADMITTED:
-                    if not admission.discard_unopened_user_turn(evidence_lease, authority):
-                        self._operation_scheduler.release(reservation)
-                        raise RuntimeError("failed to retire rejected evidence user turn")
-                    self._operation_scheduler.release(reservation)
-                    raise RuntimeError(
-                        "evidence final-input admission rejected: "
-                        f"{final_disposition.value}"
+        try:
+            _, admission = self._resolve_evidence_pair()
+            if admission is not None:
+                if authority is None:
+                    raise RuntimeError("evidence admission requires user turn authority")
+                result = admission.try_reserve_user_turn(authority, reservation)
+                if result.disposition is AppendDisposition.ADMITTED:
+                    evidence_lease = result.lease
+                    if type(evidence_lease) is not EvidenceTurnLease:
+                        raise RuntimeError("admitted evidence result requires an exact lease")
+                    final_disposition = admission.try_admit_user_final(
+                        evidence_lease,
+                        authority,
+                        transcript.text,
                     )
+                    if final_disposition is not AppendDisposition.ADMITTED:
+                        if not admission.discard_unopened_user_turn(evidence_lease, authority):
+                            raise RuntimeError("failed to retire rejected evidence user turn")
+                        raise RuntimeError(
+                            "evidence final-input admission rejected: "
+                            f"{final_disposition.value}"
+                        )
+        except BaseException:
+            self._settle_response_reservation(reservation)
+            raise
         # Final-input admission: freeze the natural cancel target with no suspension
         # since the final was admitted, and carry it unchanged to the producer (#237).
         coroutine: Coroutine[object, object, None] | None = None
@@ -539,24 +540,26 @@ class ConversationUpdateExecutor:
             if coroutine is not None:
                 coroutine.close()
             settlement_error: BaseException | None = None
-            if evidence_lease is not None:
-                assert admission is not None
-                disposition = admission.settle_spawn_failed(evidence_lease)
-                recorder = self._production_observation_recorder
-                if recorder is not None and disposition is AppendDisposition.ADMITTED:
-                    outcome = admission.settled_terminal_outcome(evidence_lease)
-                    if outcome is not None:
-                        recorder.record_terminal_settled(
-                            terminal_disposition=outcome.terminal_disposition,
-                            terminal_reason=outcome.terminal_reason,
-                            context_committed=outcome.context_committed,
+            try:
+                if evidence_lease is not None:
+                    assert admission is not None
+                    disposition = admission.settle_spawn_failed(evidence_lease)
+                    recorder = self._production_observation_recorder
+                    if recorder is not None and disposition is AppendDisposition.ADMITTED:
+                        outcome = admission.settled_terminal_outcome(evidence_lease)
+                        if outcome is not None:
+                            recorder.record_terminal_settled(
+                                terminal_disposition=outcome.terminal_disposition,
+                                terminal_reason=outcome.terminal_reason,
+                                context_committed=outcome.context_committed,
+                            )
+                    if disposition is not AppendDisposition.ADMITTED:
+                        settlement_error = RuntimeError(
+                            "evidence spawn-failure settlement rejected: "
+                            f"{disposition.value}"
                         )
-                if disposition is not AppendDisposition.ADMITTED:
-                    settlement_error = RuntimeError(
-                        "evidence spawn-failure settlement rejected: "
-                        f"{disposition.value}"
-                    )
-            self._operation_scheduler.release(reservation)
+            finally:
+                self._settle_response_reservation(reservation)
             if settlement_error is not None:
                 raise BaseExceptionGroup(
                     "response spawn and evidence settlement failed",
@@ -632,14 +635,6 @@ class ConversationUpdateExecutor:
             self._start_idle_mention_drain()
         else:
             self._idle_drain_deferred = False
-            self._idle_drain_owed_by_turn = False
-
-    def _pay_owed_idle_drain(self) -> None:
-        if not self._idle_drain_owed_by_turn:
-            return
-        self._idle_drain_owed_by_turn = False
-        if self._started and self._terminal_error is None:
-            self._start_idle_mention_drain()
 
     async def resume_foreground(self) -> bool:
         """Replay a retained unconfirmed suffix without starting inference."""
@@ -943,13 +938,13 @@ class ConversationUpdateExecutor:
             claims = self._director._claim_pending_mentions(self, max_count=1)
             if not claims:
                 return
-            onsets = self._speech.user_voice_onsets
-            delivered = await self._execute_idle_mention(claims[0])
+            refusal = _IdleFloorRefusal()
+            delivered = await self._execute_idle_mention(claims[0], refusal)
             if not delivered:
-                # The reason travels with the refusal: an utterance that began while this
-                # announcement was being admitted may already have ended (#631).
-                if self._speech.refusal_held_by_voice(onsets):
+                if refusal.held_by_voice:
                     self._defer_idle_drain_for_voice()
+                elif refusal.held_by_voice is not None:
+                    self._idle_drain_deferred = True
                 return
 
     def _defer_idle_drain_for_voice(self) -> None:
@@ -989,7 +984,9 @@ class ConversationUpdateExecutor:
             raise RuntimeError("admitted proactive result requires an exact lease")
         return authority, lease
 
-    async def _execute_idle_mention(self, claim: _UpdateActionClaim) -> bool:
+    async def _execute_idle_mention(
+        self, claim: _UpdateActionClaim, refusal: _IdleFloorRefusal
+    ) -> bool:
         decision = self._director._decision_for_action_claim(self, claim)
         turn_id = f"mention_{decision.sequence}"
         task = asyncio.current_task()
@@ -1035,6 +1032,7 @@ class ConversationUpdateExecutor:
                 turn_id,
                 decision,
                 evidence_lease,
+                floor_refusal=refusal,
             )
             if not started:
                 discard_unopened_proactive_lease(required=True)
@@ -1090,7 +1088,7 @@ class ConversationUpdateExecutor:
         # running, so the drain restarts itself once settled (#631).
         if (
             self._idle_drain_deferred
-            and not self._speech.user_voice_active
+            and not self._speech.idle_floor_held
             and not task.cancelled()
             and task.exception() is None
         ):
@@ -1243,7 +1241,10 @@ class ConversationUpdateExecutor:
                     restored = True
             if not restored:
                 with contextlib.suppress(ReservationError):
-                    self._operation_scheduler.release(reservation)
+                    if reservation.kind is ConversationOperationKind.RESPONSE:
+                        self._settle_response_reservation(reservation)
+                    else:
+                        self._operation_scheduler.release(reservation)
         releases_idle_floor = task in self._idle_release_operations
         self._idle_release_operations.discard(task)
         interrupt = self._interrupt_claims.pop(task, None)
@@ -1262,8 +1263,6 @@ class ConversationUpdateExecutor:
         refused = not task.cancelled() and type(task.exception()) is ModelOutputRefused
         if (succeeded or refused) and releases_idle_floor:
             self._start_idle_mention_drain()
-        if releases_idle_floor:
-            self._pay_owed_idle_drain()
 
     async def _close_owned(self) -> None:
         self._closed = True

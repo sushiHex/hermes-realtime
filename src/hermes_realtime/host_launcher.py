@@ -86,6 +86,7 @@ from hermes_realtime.conversation.result_projection import (
     _conversation_completion_text,
     _voice_friendly_completion_text,
 )
+from hermes_realtime.conversation.streaming import _IdleFloorRefusal
 from hermes_realtime.conversation.task_proposals import (
     MAX_TASK_PROPOSAL_OBJECTIVE_CHARS,
     ConversationTaskProposals,
@@ -619,17 +620,17 @@ class _RestartAnnouncement:
         self._tasks.create(self._speak(text), name="restart-announcement")
 
     async def _speak(self, text: str) -> None:
-        onsets = self._speech.user_voice_onsets
-        announced = await self._speech.announce("restart_announcement", text)
+        refusal = _IdleFloorRefusal()
+        announced = await self._speech.announce(
+            "restart_announcement", text, floor_refusal=refusal
+        )
         if announced:
             return
-        # The same rule as the idle mention drain: held by a voice now or begun since.
-        held_by_voice = self._speech.refusal_held_by_voice(onsets)
         try:
             if self._text is None:
                 self._text = text
-            # A voice that already ended cannot release it again: retry at once.
-            if held_by_voice and not self._speech.user_voice_active:
+            # The floor may have cleared while the refusal was being settled.
+            if refusal.held_by_voice is not None and not self._speech.idle_floor_held:
                 self.schedule()
         finally:
             print(
@@ -638,7 +639,7 @@ class _RestartAnnouncement:
                     {
                         "version": 1,
                         "kind": "restart",
-                        "category": "user_voice_active" if held_by_voice else "floor_busy",
+                        "category": "user_voice_active" if refusal.held_by_voice else "floor_busy",
                     },
                     separators=(",", ":"),
                 ),

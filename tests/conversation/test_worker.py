@@ -329,6 +329,8 @@ def action_executor_probe() -> tuple[
         active_turn_id="foreground_1",
         resume_count=0,
         _capture_interruption_authority=lambda _: None,
+        _hold_response_floor=lambda _: None,
+        _release_response_floor=lambda _: None,
         _interruption_settled_naturally=lambda _: False,
     )
     object.__setattr__(executor, "_speech", foreground)
@@ -341,7 +343,6 @@ def action_executor_probe() -> tuple[
     object.__setattr__(executor, "_closed", False)
     object.__setattr__(executor, "_terminal_error", None)
     object.__setattr__(executor, "_idle_drain_deferred", False)
-    object.__setattr__(executor, "_idle_drain_owed_by_turn", False)
     foreground_cancelled = asyncio.Event()
     responses: list[tuple[str, Transcript]] = []
 
