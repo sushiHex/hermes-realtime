@@ -246,6 +246,26 @@ def _held_lines(output: str) -> list[dict[str, object]]:
 
 
 @pytest.mark.asyncio
+async def test_reserved_response_defers_a_mention_with_one_bounded_marker(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    async with _stack() as stack:
+        task = await _start_task(stack)
+        reservation = stack.executor.reserve_response()
+        try:
+            capsys.readouterr()
+            await _post_done_and_await_mention(stack, task)
+            assert _held_lines(capsys.readouterr().out) == [
+                {"version": 1, "kind": "mention", "category": "response_reserved", "pending": 1}
+            ]
+            assert _spoken(stack.playback.played) == 0
+        finally:
+            stack.executor.release_response(reservation)
+        await _until(lambda: bool(_settled(stack)), "mention delivered")
+        assert _settled(stack) == ["delivered"]
+
+
+@pytest.mark.asyncio
 async def test_a_drain_held_by_the_voice_records_bounded_evidence(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

@@ -252,7 +252,7 @@ class ConversationUpdateExecutor:
             asyncio.Task[None],
         ] = {}
         self._mention_drain_operation: asyncio.Task[None] | None = None
-        # A drain the user's voice held back; the end of that voice re-triggers it (#631).
+        # Retry a deferred drain when the last voice or response hold clears.
         self._idle_drain_deferred = False
         self._close_operation: asyncio.Task[None] | None = None
         self._terminal_error: BaseException | None = None
@@ -908,7 +908,7 @@ class ConversationUpdateExecutor:
         ):
             return
         if self._speech.user_voice_active:
-            self._defer_idle_drain_for_voice()
+            self._defer_idle_drain(held_by_voice=True)
             return
         active = self._mention_drain_operation
         if active is not None and not active.done():
@@ -941,13 +941,11 @@ class ConversationUpdateExecutor:
             refusal = _IdleFloorRefusal()
             delivered = await self._execute_idle_mention(claims[0], refusal)
             if not delivered:
-                if refusal.held_by_voice:
-                    self._defer_idle_drain_for_voice()
-                elif refusal.held_by_voice is not None:
-                    self._idle_drain_deferred = True
+                if refusal.held_by_voice is not None:
+                    self._defer_idle_drain(held_by_voice=refusal.held_by_voice)
                 return
 
-    def _defer_idle_drain_for_voice(self) -> None:
+    def _defer_idle_drain(self, *, held_by_voice: bool) -> None:
         try:
             self._idle_drain_deferred = True
         finally:
@@ -957,7 +955,7 @@ class ConversationUpdateExecutor:
                     {
                         "version": 1,
                         "kind": "mention",
-                        "category": "user_voice_active",
+                        "category": "user_voice_active" if held_by_voice else "response_reserved",
                         "pending": len(self._director.pending_mentions()),
                     },
                     separators=(",", ":"),
