@@ -26,11 +26,14 @@ from hermes_realtime.protocol import (
 )
 from hermes_realtime.speech import Transcript
 
+# Allow slow durable writes while bounding a hung test (#683).
+_DISK_WAIT = 30.0
+
 
 async def _offer(writer: VoiceTailWriter, context: ConversationContextStore) -> None:
     """Let one batch leave the host, so the companion may hold this binding."""
     context.record_user_transcript(Transcript(text="said before the delete", final=True))
-    await asyncio.wait_for(writer.next_batch(), 5)
+    await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
 
 
 @pytest.mark.asyncio
@@ -40,7 +43,7 @@ async def test_delete_intent_is_durable_and_stale_archive_ack_is_fenced(tmp_path
     context = ConversationContextStore(on_change=writer.update)
     await writer.open(context)
     context.record_user_transcript(Transcript(text="secret", final=True))
-    batch = await asyncio.wait_for(writer.next_batch(), 2)
+    batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
 
     old = await writer.request_forget(context)
 
@@ -59,7 +62,7 @@ async def test_delete_intent_is_durable_and_stale_archive_ack_is_fenced(tmp_path
     assert restored.binding == ("new", 1)
     assert restored.pending_deletes == (old,)
     assert restored_context.snapshot().messages == ()
-    assert await asyncio.wait_for(restored.next_deletes(), 2) == (old,)
+    assert await asyncio.wait_for(restored.next_deletes(), _DISK_WAIT) == (old,)
     assert restored.acknowledge_forget(old)
     await restored.close()
 
@@ -104,11 +107,11 @@ async def test_old_archive_refusal_cannot_fence_new_generation(tmp_path: Path) -
     sender = VoiceArchiveSender(writer, connect, initial_backoff_seconds=0.01)
     sender.start()
     context.record_user_transcript(Transcript(text="old", final=True))
-    await asyncio.wait_for(entered.wait(), 2)
+    await asyncio.wait_for(entered.wait(), _DISK_WAIT)
     await writer.request_forget(context)
     context.record_user_transcript(Transcript(text="new", final=True))
     release.set()
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(_DISK_WAIT):
         while ("new", 1) not in sent:
             await asyncio.sleep(0.01)
     assert sender.fence is None
@@ -337,7 +340,7 @@ async def test_sender_waits_for_durable_delete_intent(
     assert calls == []
     assert not deletion.done()
     release.set()
-    await asyncio.wait_for(deletion, 2)
+    await asyncio.wait_for(deletion, _DISK_WAIT)
     async with asyncio.timeout(2):
         while writer.pending_deletes:
             await asyncio.sleep(0.01)
@@ -356,11 +359,11 @@ async def test_old_review_ack_cannot_advance_new_binding(tmp_path: Path) -> None
                   ConversationMessage("assistant", "old answer")),
         prior_work=False,
     ))
-    batch = await asyncio.wait_for(writer.next_batch(), 2)
+    batch = await asyncio.wait_for(writer.next_batch(), _DISK_WAIT)
     assert writer.acknowledge(
         batch.conversation_id, batch.generation, batch.seq_from, batch.seq_through,
     )
-    old_review = await asyncio.wait_for(writer.next_review(1), 2)
+    old_review = await asyncio.wait_for(writer.next_review(1), _DISK_WAIT)
     await writer.request_forget(context)
     assert not writer.acknowledge_review(old_review)
     assert writer.binding == ("new", 1)
@@ -393,7 +396,7 @@ async def test_cancelled_delete_request_still_publishes_durable_clear(tmp_path: 
         await deletion
     assert cleared == []
     release.set()
-    async with asyncio.timeout(2):
+    async with asyncio.timeout(_DISK_WAIT):
         while not cleared:
             await asyncio.sleep(0.01)
     assert cleared == [("new", 1)]
@@ -430,11 +433,11 @@ async def test_failed_tail_write_does_not_publish_clear(tmp_path: Path) -> None:
     deletion = asyncio.create_task(writer.request_forget(
         context, on_durable_clear=lambda: clears.append("cleared"),
     ))
-    await asyncio.wait_for(failed.wait(), 2)
+    await asyncio.wait_for(failed.wait(), _DISK_WAIT)
     await asyncio.wait_for(retry_entered.wait(), 2)
     assert clears == []
     assert not deletion.done()
     release.set()
-    await asyncio.wait_for(deletion, 2)
+    await asyncio.wait_for(deletion, _DISK_WAIT)
     assert clears == ["cleared"]
     await writer.close()
