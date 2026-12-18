@@ -597,7 +597,8 @@ class _RestartAnnouncement:
     """The one restart notice: spoken once, when the floor is free, never dropped.
 
     It is offered when voice input becomes ready. Refused while the floor is busy (the
-    user speaking, #631), it is kept and offered again when the user's voice ends.
+    user speaking, #631), it is kept and offered again when the speech loop reports the
+    idle floor free (#672).
     """
 
     def __init__(self, speech: StreamingSpeechLoop, tasks: _ReadinessCueTasks) -> None:
@@ -616,10 +617,6 @@ class _RestartAnnouncement:
             return
         self._text = None
         self._tasks.create(self._speak(text), name="restart-announcement")
-
-    def voice_activity_changed(self, active: bool) -> None:
-        if not active and not self._speech.user_voice_active:
-            self.schedule()
 
     async def _speak(self, text: str) -> None:
         onsets = self._speech.user_voice_onsets
@@ -2880,6 +2877,8 @@ def build_local_host_launcher(
         production_observation_recorder=production_observation_recorder,
         retired_start_reference=command_router.take_retired_start_reference,
     )
+    # After the executor's, so a held mention drain still starts first, as before #672.
+    speech.on_idle_floor_free(restart_announcement.schedule)
 
     def observe_voice_activity(active: bool) -> None:
         nonlocal user_speaking
@@ -2888,7 +2887,6 @@ def build_local_host_launcher(
             "voice_activity_started" if active else "voice_activity_ended",
             {},
         )
-        restart_announcement.voice_activity_changed(active)
 
     def binding_factory(
         participant_identity: str,

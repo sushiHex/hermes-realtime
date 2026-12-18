@@ -3238,7 +3238,8 @@ async def test_full_host_restart_announcement_refused_over_the_user_is_retried_a
     await launcher.start()
     try:
         await _ready_voice(harness)
-        voice_activity = harness.bindings[-1]["on_voice_activity"]
+        # The worker's authoritative hold, which releases the notice (#672).
+        voice_activity = harness.conversation["actions"].voice_activity_changed
         voice_activity(True)
         voice_activity(False)
         for _ in range(5):
@@ -3290,6 +3291,41 @@ async def test_full_host_restart_notice_refused_by_a_voice_that_already_ended_is
 
     notice = host_launcher_module._restart_announcement(settlement)
     assert attempts == [notice, notice]
+
+
+@pytest.mark.asyncio
+async def test_full_host_restart_notice_held_by_an_echo_candidate_is_retried_when_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The authoritative hold releases a refused notice, not the raw voice callback (#672).
+
+    An echo candidate holds the floor with no voice onset, so its rejection ends the hold
+    without any voice-activity callback.
+    """
+
+    from hermes_realtime.integration import HermesRestartSettlement
+
+    settlement = HermesRestartSettlement(stopped=2, unknown=1)
+    harness = _FullHostHarness(monkeypatch, settlement=settlement)
+    harness.announce_results = [False]
+    launcher = harness.build()
+
+    await launcher.start()
+    try:
+        actions = harness.conversation["actions"]
+        await _bind_voice(harness)
+        actions.voice_activity_changed(True)  # The worker's hold for an echo candidate.
+        harness.bindings[-1]["on_audio_ready"]()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        actions.voice_activity_changed(False)  # The candidate is rejected.
+        for _ in range(5):
+            await asyncio.sleep(0)
+    finally:
+        await launcher.close()
+
+    notice = ("restart_announcement", host_launcher_module._restart_announcement(settlement))
+    assert harness.announced == [notice, notice]
 
 
 @pytest.mark.parametrize(

@@ -80,6 +80,7 @@ from .work_tools import WorkCancelResult, _validate_identifier, _validate_task_i
 _MAX_SEGMENT_CHARS_LIMIT = 65_536
 _MAX_SEGMENTS_LIMIT = 4096
 _MAX_PROMPT_UPDATES = 16
+_MAX_IDLE_FLOOR_LISTENERS = 4
 _MIN_INITIAL_SEGMENT_CHARS = 32
 DEFAULT_MAX_RESPONSE_SEGMENTS = 256
 
@@ -548,6 +549,7 @@ class StreamingSpeechLoop:
         self._voice_activity_holds = 0
         # Monotonic: a refusal overlapping any onset was a refusal for the voice (#631).
         self._voice_activity_onsets = 0
+        self._idle_floor_listeners: list[Callable[[], None]] = []
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self._cleanup_settlement_lock = asyncio.Lock()
         self._close_operation: asyncio.Task[None] | None = None
@@ -1797,6 +1799,28 @@ class StreamingSpeechLoop:
         if self._voice_activity_holds == 0:
             raise RuntimeError("voice activity ended without a matching start")
         self._voice_activity_holds -= 1
+        if self._voice_activity_holds == 0:
+            for listener in tuple(self._idle_floor_listeners):
+                listener()
+
+    def on_idle_floor_free(self, listener: Callable[[], None]) -> None:
+        """Call ``listener`` each time the last user voice hold ends (#672).
+
+        This is the one release for idle-only speech refused for the user's voice. It
+        follows the authoritative hold, an echo candidate awaiting confirmation included,
+        so no caller rebuilds the release from raw voice-activity callbacks.
+        """
+
+        if not callable(listener):
+            raise TypeError("idle floor listener must be callable")
+        if len(self._idle_floor_listeners) >= _MAX_IDLE_FLOOR_LISTENERS:
+            try:
+                raise RuntimeError("idle floor listener capacity exhausted")
+            finally:
+                print("[idle-floor-listener-refusal] " + json.dumps(
+                    {"category": "capacity", "listeners": len(self._idle_floor_listeners)},
+                    separators=(",", ":")), flush=True)
+        self._idle_floor_listeners.append(listener)
 
     @property
     def foreground_active(self) -> bool:

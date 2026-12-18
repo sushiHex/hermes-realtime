@@ -129,6 +129,48 @@ async def test_onset_held_for_echo_confirmation_still_holds_the_idle_floor() -> 
 
 
 @pytest.mark.asyncio
+async def test_the_idle_floor_is_reported_free_once_the_last_hold_ends() -> None:
+    """One release for every idle-only caller: when the last voice hold ends (#672)."""
+
+    async with _stack(((), "What is the weather like?")) as stack:
+        speech = stack.executor._speech
+        freed: list[int] = []
+        speech.on_idle_floor_free(lambda: freed.append(speech._voice_activity_holds))
+        speech._set_user_voice_activity(True)
+        speech._set_user_voice_activity(True)  # A second binding's utterance.
+        speech._set_user_voice_activity(False)
+        assert freed == []
+        speech._set_user_voice_activity(False)
+        assert freed == [0]
+
+
+@pytest.mark.asyncio
+async def test_an_idle_floor_listener_past_capacity_is_refused_with_evidence(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from hermes_realtime.conversation.streaming import _MAX_IDLE_FLOOR_LISTENERS
+
+    async with _stack(((), "What is the weather like?")) as stack:
+        speech = stack.executor._speech
+        while len(speech._idle_floor_listeners) < _MAX_IDLE_FLOOR_LISTENERS:
+            speech.on_idle_floor_free(lambda: None)
+        capsys.readouterr()
+        with pytest.raises(RuntimeError, match="idle floor listener capacity exhausted"):
+            speech.on_idle_floor_free(lambda: None)
+        refusals = [
+            line
+            for line in capsys.readouterr().out.splitlines()
+            if line.startswith("[idle-floor-listener-refusal] ")
+        ]
+        assert refusals == [
+            '[idle-floor-listener-refusal] {"category":"capacity","listeners":'
+            + str(_MAX_IDLE_FLOOR_LISTENERS)
+            + "}"
+        ]
+        assert len(speech._idle_floor_listeners) == _MAX_IDLE_FLOOR_LISTENERS
+
+
+@pytest.mark.asyncio
 async def test_mention_deferred_to_a_turn_that_is_cancelled_is_still_spoken_once() -> None:
     """A deferral handed to the admitted turn survives that turn ending in any outcome."""
 
