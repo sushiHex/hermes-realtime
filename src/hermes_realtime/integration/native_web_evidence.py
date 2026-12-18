@@ -1010,7 +1010,7 @@ class NativeWebEvidence:
                     binding = _request_binding_for(
                         request.headers.get(CONTRACT_HEADER),
                         request.headers.get(GENERATION_HEADER),
-                        await request.json(),
+                        await request.json(loads=json_limits.loads),
                         expected_generation=self.generation,
                         admitted_at=admitted_at,
                     )

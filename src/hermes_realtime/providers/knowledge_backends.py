@@ -12,7 +12,7 @@ from typing import Protocol
 
 import aiohttp
 
-from hermes_realtime import __version__
+from hermes_realtime import __version__, json_limits
 
 from .current_facts import (
     CurrentFactEvidence,
@@ -72,7 +72,7 @@ class AiohttpJsonTransport:
             timeout=timeout,
         ) as response:
             response.raise_for_status()
-            return await response.json(content_type=None)
+            return await response.json(content_type=None, loads=json_limits.loads)
 
     async def close(self) -> None:
         session = self._session

@@ -27,6 +27,7 @@ from hermes_realtime.integration.web_evidence_contract import (
     attestation_outcome,
     attestation_valid,
 )
+from hermes_realtime.json_limits import MAX_JSON_DEPTH
 
 RUN_ID = "run_0123456789abcdef0123456789abcdef"
 GENERATION = "0123456789abcdef0123456789abcdef"
@@ -882,6 +883,49 @@ async def test_stale_generation_is_rejected_before_native_run_handler() -> None:
         assert response.status == 409
         assert calls == 0
         assert await response.json() == {"error": "web-evidence-generation"}
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_selected_post_nested_past_the_json_depth_bound_is_refused_before_native_handler(
+) -> None:
+    """Mutation: drop ``loads=`` from ``request.json()``; the standard decoder accepts depth 200."""
+    observer = _observer()
+    observer._get_session_key = lambda: RUN_ID
+    adapter = SimpleNamespace(
+        _active_run_tasks={},
+        _check_auth=lambda _request: None,
+    )
+    app = web.Application()
+    calls = 0
+
+    async def native_runs(_request: web.Request) -> web.Response:
+        nonlocal calls
+        calls += 1
+        return web.json_response({"run_id": RUN_ID, "status": "started"}, status=202)
+
+    app.router.add_post("/v1/runs", native_runs)
+    observer.install(app, adapter)
+    client = TestClient(TestServer(app))
+    await client.start_server()
+    depth = MAX_JSON_DEPTH + 72
+    body = '{"input": "Summarize the report.", "extra": ' + "[" * depth + "0" + "]" * depth + "}"
+    try:
+        response = await client.post(
+            "/v1/runs",
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                CONTRACT_HEADER: CONTRACT,
+                GENERATION_HEADER: GENERATION,
+            },
+        )
+        assert response.status == 400
+        # The decoder's JSONDecodeError is a ValueError, which this route answers with its message.
+        error = (await response.json())["error"]
+        assert error.startswith("JSON nesting exceeds the depth bound")
+        assert calls == 0
     finally:
         await client.close()
 

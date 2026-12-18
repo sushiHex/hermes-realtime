@@ -1,9 +1,15 @@
 from __future__ import annotations
 
-import pytest
+import json
 
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+
+from hermes_realtime.json_limits import MAX_JSON_DEPTH
 from hermes_realtime.providers.current_facts import CurrentFactEvidence
 from hermes_realtime.providers.knowledge_backends import (
+    AiohttpJsonTransport,
     DdgsKnowledgeBackend,
     ExaInstantKnowledgeBackend,
     OpenAIHostedSearchBackend,
@@ -164,6 +170,33 @@ async def test_openai_arm_forces_hosted_search_and_requires_explicit_api_key() -
     assert body["tools"] == [{"type": "web_search"}]
     assert body["tool_choice"] == {"type": "web_search"}
     assert body["reasoning"] == {"effort": "none"}
+
+
+@pytest.mark.asyncio
+async def test_aiohttp_transport_refuses_a_response_nested_past_the_json_depth_bound() -> None:
+    """Mutation: drop ``loads=`` from the transport; the standard decoder accepts depth 200."""
+    depth = MAX_JSON_DEPTH + 72
+    document = "[" * depth + "0" + "]" * depth
+
+    async def deep(_request: web.Request) -> web.Response:
+        return web.Response(text=document, content_type="application/json")
+
+    app = web.Application()
+    app.router.add_post("/search", deep)
+    server = TestServer(app)
+    await server.start_server()
+    transport = AiohttpJsonTransport()
+    try:
+        with pytest.raises(json.JSONDecodeError, match="depth bound"):
+            await transport.post_json(
+                str(server.make_url("/search")),
+                headers={},
+                body={},
+                timeout_seconds=5.0,
+            )
+    finally:
+        await transport.close()
+        await server.close()
 
 
 @pytest.mark.asyncio
