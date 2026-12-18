@@ -2053,10 +2053,15 @@ class _FullHostHarness:
             harness.speech = speech
             record_input = speech.record_user_input
 
-            async def announce(turn_id: str, text: str) -> bool:
+            async def announce(turn_id: str, text: str, *, floor_refusal=None) -> bool:
                 harness.announced.append((turn_id, text))
                 results = harness.announce_results
-                return results.pop(0) if results else True
+                if not results:
+                    return True
+                result = results.pop(0)
+                if not result:
+                    speech._refuse_idle_floor_hold(floor_refusal)
+                return result
 
             async def record_user_input(transcript: Transcript) -> None:
                 harness.recorded_inputs.append(transcript)
@@ -3273,12 +3278,13 @@ async def test_full_host_restart_notice_refused_by_a_voice_that_already_ended_is
         speech = harness.speech
         assert speech is not None
 
-        async def announce(turn_id: str, text: str) -> bool:
+        async def announce(turn_id: str, text: str, *, floor_refusal=None) -> bool:
             del turn_id
             attempts.append(text)
             if len(attempts) == 1:
                 # Onset during startup refuses it; the voice ends during refusal cleanup.
                 speech._set_user_voice_activity(True)
+                assert speech._refuse_idle_floor_hold(floor_refusal)
                 await asyncio.sleep(0)
                 speech._set_user_voice_activity(False)
                 return False
@@ -4227,3 +4233,32 @@ def test_codex_selection_hands_the_adapter_its_latch_observer(
     )
 
     assert captured["on_latched"] is report
+
+
+@pytest.mark.asyncio
+async def test_restart_refusal_unrelated_to_voice_does_not_retry_after_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_realtime.integration import HermesRestartSettlement
+
+    settlement = HermesRestartSettlement(stopped=1, unknown=0)
+    harness = _FullHostHarness(monkeypatch, settlement=settlement)
+    launcher = harness.build()
+    attempts: list[str] = []
+    await launcher.start()
+    try:
+        speech = harness.speech
+        assert speech is not None
+
+        async def unavailable(turn_id: str, text: str, **kwargs: object) -> bool:
+            attempts.append(text)
+            if len(attempts) == 1:
+                speech._set_user_voice_activity(True)
+                speech._set_user_voice_activity(False)
+            return False
+
+        speech.announce = unavailable  # type: ignore[method-assign]
+        await _ready_voice(harness, yields=10)
+        assert len(attempts) == 1
+    finally:
+        await launcher.close()

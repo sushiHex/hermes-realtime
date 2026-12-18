@@ -246,6 +246,26 @@ def _held_lines(output: str) -> list[dict[str, object]]:
 
 
 @pytest.mark.asyncio
+async def test_reserved_response_defers_a_mention_with_one_bounded_marker(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    async with _stack() as stack:
+        task = await _start_task(stack)
+        reservation = stack.executor.reserve_response()
+        try:
+            capsys.readouterr()
+            await _post_done_and_await_mention(stack, task)
+            assert _held_lines(capsys.readouterr().out) == [
+                {"version": 1, "kind": "mention", "category": "response_reserved", "pending": 1}
+            ]
+            assert _spoken(stack.playback.played) == 0
+        finally:
+            stack.executor.release_response(reservation)
+        await _until(lambda: bool(_settled(stack)), "mention delivered")
+        assert _settled(stack) == ["delivered"]
+
+
+@pytest.mark.asyncio
 async def test_a_drain_held_by_the_voice_records_bounded_evidence(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -329,3 +349,58 @@ async def test_an_onset_during_idle_startup_cleanup_stops_the_announcement() -> 
         await _settle()
         assert _spoken(stack.playback.played) == 1
         assert _settled(stack) == ["delivered"]
+
+@pytest.mark.asyncio
+async def test_idle_announcement_waits_for_voice_and_reserved_response() -> None:
+    async with _stack(((), "What is the weather like?")) as stack:
+        executor = stack.executor
+        speech = executor._speech
+        released: list[bool] = []
+        speech.on_idle_floor_free(lambda: released.append(True))
+        executor.voice_activity_changed(True)
+        reservation = executor.reserve_response()
+        second_reservation = executor.reserve_response()
+        try:
+            executor.voice_activity_changed(False)
+            assert not await speech.announce("restart_announcement", "Restarted.")
+            assert released == []
+        finally:
+            executor.release_response(reservation)
+        assert released == []
+        executor.release_response(second_reservation)
+        assert released == [True]
+        assert await speech.announce("restart_announcement", "Restarted.")
+
+@pytest.mark.asyncio
+async def test_response_reserved_during_announcement_startup_refuses_opening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _stack(((), "What is the weather like?")) as stack:
+        executor = stack.executor
+        speech = executor._speech
+        foreground = speech._foreground
+        start = foreground.start
+        reservations = []
+
+        async def reserve_during_start(turn_id, runner):
+            reservations.append(executor.reserve_response())
+            return await start(turn_id, runner)
+
+        monkeypatch.setattr(foreground, "start", reserve_during_start)
+        try:
+            assert not await speech.announce("restart_announcement", "Restarted.")
+            assert stack.playback.played == []
+        finally:
+            executor.release_response(reservations[0])
+
+@pytest.mark.asyncio
+async def test_cancelled_worker_response_before_first_step_releases_floor() -> None:
+    from hermes_realtime.speech import Transcript
+
+    async with _stack(((), "What is the weather like?")) as stack:
+        stack.worker._start_response(Transcript(text="What is the weather like?", final=True))
+        operation, = stack.worker._response_operations
+        operation.cancel()
+        await _settle()
+        assert not stack.executor._speech.idle_floor_held
+        assert stack.executor.reserved_operation_count == 0
