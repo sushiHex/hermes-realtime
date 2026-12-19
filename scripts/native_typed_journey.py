@@ -570,9 +570,12 @@ class ConfirmCancelTrace(SpeakTrace):
                      and seq > final), None)
 
     def settled(self, phase: int) -> bool:
-        return any(row[1] == phase and row[2] in {"assistant_turn_completed",
-                                                  "assistant_turn_interrupted"}
-                   for row in self.log)
+        # Only this phase can end its wait. Keep every row for reply() to reject overlap.
+        return any(
+            recorded == phase and kind in {"assistant_turn_completed", "assistant_turn_interrupted"}
+            and self.first_phase.get(pair) == phase
+            for _, recorded, kind, pair, _ in self.log
+        )
 
     def reply(self, phase: int, final: int, want: str, other: str) -> str:
         """Classify the one reply turn to a request: target, other, clarified, interrupted,

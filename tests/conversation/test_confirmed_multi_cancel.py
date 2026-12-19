@@ -171,6 +171,54 @@ async def test_wrong_valid_nomination_mutates_nothing_until_the_right_task_is_af
     assert not proposals.has_pending
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first,second", [(1, 2), (2, 1)])
+async def test_decline_then_confirm_cancels_only_the_second_nomination(first, second):
+    names = ["alpha", "beta"]
+    a, b = names[first - 1], names[second - 1]
+    inference = Nominations(
+        HostCancelRequest(target=f"choice_{first}"), "Okay.",
+        HostCancelRequest(target=f"choice_{second}"),
+    )
+    loop, context, controller, proposals, synth, _events = _owner(
+        *names, inference=inference,
+    )
+    expected_live = {"task_alpha", "task_beta"}
+
+    await _say(loop, proposals, f"Stop {a}.", "turn_1")
+    await _settle()
+    assert synth.texts == [_READBACK_A if first == 1 else _READBACK_B]
+    assert controller.cancellations == []
+    assert {task.task_id for task in context.snapshot().active_tasks} == expected_live
+    assert proposals.has_pending
+
+    await _say(loop, proposals, "no", "turn_2")
+    await _settle()
+    assert controller.cancellations == []
+    assert {task.task_id for task in context.snapshot().active_tasks} == expected_live
+    assert not proposals.has_pending
+
+    await _say(loop, proposals, f"Stop {b}.", "turn_3")
+    await _settle()
+    assert synth.texts[-1] == (_READBACK_A if second == 1 else _READBACK_B)
+    assert controller.cancellations == []
+    assert {task.task_id for task in context.snapshot().active_tasks} == expected_live
+    assert proposals.has_pending
+
+    await _say(loop, proposals, "yes", "turn_4")
+    await _settle()
+    assert controller.cancellations == [
+        (f"task_{b}", "user requested task cancellation"),
+    ]
+    assert controller.cancel_requested == {f"task_{b}"}
+    # A cancel request is not a terminal. The task remains active until its owner reports one.
+    assert {task.task_id for task in context.snapshot().active_tasks} == expected_live
+    assert not proposals.has_pending
+
+    _end(context, b)
+    assert {task.task_id for task in context.snapshot().active_tasks} == {f"task_{a}"}
+
+
 # ------------------------------------------------------------------ the freeze
 
 
