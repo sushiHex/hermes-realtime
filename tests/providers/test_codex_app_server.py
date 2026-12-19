@@ -2776,6 +2776,25 @@ def test_codex_app_server_buffers_sentence_punctuation_inside_open_emphasis() ->
     assert inference._extract_segments(source, final=False) == ([], source)
 
 
+def test_catalog_preserves_verified_none_and_reports_only_invalid_entries(capsys) -> None:
+    parse = CodexAppServerStreamingInference._parse_model_option
+    entry = {
+        "model": "gpt-5.6-terra",
+        "displayName": "Synthetic",
+        "description": "",
+        "hidden": False,
+        "defaultReasoningEffort": "none",
+        "supportedReasoningEfforts": [{"reasoningEffort": "low"}],
+    }
+    with pytest.raises(RuntimeError):
+        parse({**entry, "model": "unverified"})
+    assert capsys.readouterr().out.splitlines() == [
+        '[codex-catalog-refusal] {"refusal":"invalid_entry","version":1}'
+    ]
+    assert parse(entry).supported_efforts == ("none", "low")
+    assert capsys.readouterr().out == ""
+
+
 def test_catalog_filters_future_modes_without_expanding_selection() -> None:
     modes = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent", "future_mode"]
 
