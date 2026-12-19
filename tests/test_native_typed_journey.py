@@ -5666,6 +5666,26 @@ def test_yes_waits_for_quiet_after_its_completed_readback(tmp_path, monkeypatch,
         assert journey.speak_receipt["quietBeforeYesMs"] > 0
 
 
+@pytest.mark.parametrize("terminal", ["assistant_turn_completed", "assistant_turn_interrupted"])
+@pytest.mark.parametrize("prior", [("older", 1), None])
+def test_confirm_wait_requires_its_own_terminal_but_keeps_overlap_evidence(terminal, prior):
+    from scripts.native_typed_journey import ConfirmCancelTrace
+
+    trace = ConfirmCancelTrace(frozenset(), 1, frozenset())
+    current = ("current", 2)
+    trace.observe("assistant_text_generated", {}, 1, prior)
+    trace.mark(1, ("request",))
+    trace.observe("transcript_final", {"role": "user", "text": "request"}, 2, None)
+    trace.observe(terminal, {}, 3, prior)
+    assert not trace.settled(0)
+    trace.observe("first_playable_audio", {}, 4, current)
+    assert not trace.settled(0)
+    trace.observe(terminal, {}, 5, current)
+    assert trace.settled(0)
+    assert trace.reply(0, 2, "b", "a") == "ambiguous"
+    assert trace.reply_diagnostics["reason"] == ("foreign_phase" if prior else "unbound_reply")
+
+
 @pytest.mark.parametrize(("shape", "reason"), [
     ("unbound", "unbound_reply"), ("foreign", "foreign_phase"),
     ("early", "reply_before_final"), ("two_turns", "multiple_turns"),

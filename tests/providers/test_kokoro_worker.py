@@ -230,7 +230,7 @@ def test_kokoro_worker_client_round_trips_pcm_through_owned_process(tmp_path: Pa
         expected_voices_sha256=hashlib.sha256(b"voices").hexdigest(),
         language="en-gb",
         max_pcm_bytes=1024,
-        startup_timeout_seconds=2.0,
+        # Use the bounded startup default. This checks PCM exchange, not process launch speed.
         request_timeout_seconds=2.0,
     )
 
