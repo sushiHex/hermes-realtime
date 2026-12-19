@@ -18,18 +18,24 @@ from hermes_realtime.conversation import (
     ConversationTaskController,
     ConversationUpdateExecutor,
     ConversationWorkControlSurface,
+    ForegroundTurnCoordinator,
+    StreamingSpeechLoop,
     WorkStartResult,
 )
+from hermes_realtime.conversation.natural_cancel import HostCancelRequest
 from hermes_realtime.conversation.task_proposals import (
     ConversationTaskProposals,
     HostTaskProposalRequest,
     TaskProposal,
 )
+from hermes_realtime.conversation.task_status import TaskStatusSnapshot
 from hermes_realtime.conversation.work_tools import WorkCommandAdmission
 from hermes_realtime.conversation.worker import ConversationSessionWorker
 from hermes_realtime.integration import HermesApiConfig, HermesApiTaskSession
 from hermes_realtime.providers.codex_app_server import CodexAppServerStreamingInference
-from hermes_realtime.speech import AudioFrame, Transcript, VoiceActivity
+from hermes_realtime.speech import AudioFrame, DeliveredSpeechLedger, Transcript, VoiceActivity
+from tests.conversation.test_confirmed_multi_cancel import Nominations, _say
+from tests.conversation.test_streaming import RecordingPlayback, SegmentSynthesizer
 from tests.support.automatic_gc import no_automatic_gc
 
 _API_RUN_ID = "run_0123456789abcdef"
@@ -88,18 +94,25 @@ def _capabilities() -> dict[str, object]:
 
 
 @dataclass(slots=True)
+class StubRun:
+    status: str = "running"
+    terminal_ready: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@dataclass(slots=True)
 class HermesApiStub:
     mode: str = "accepted"
     create_gate: asyncio.Event = field(default_factory=asyncio.Event)
     create_entered: asyncio.Event = field(default_factory=asyncio.Event)
     events_connected: asyncio.Event = field(default_factory=asyncio.Event)
-    terminal_ready: asyncio.Event = field(default_factory=asyncio.Event)
+    # Allocate both gates before create_gate can block, so cleanup can release late starts.
+    runs: dict[str, StubRun] = field(
+        default_factory=lambda: {_API_RUN_ID: StubRun(), _SECOND_API_RUN_ID: StubRun()}
+    )
     posts: list[dict[str, object]] = field(default_factory=list)
     stop_calls: int = 0
     stopped_run_ids: list[str] = field(default_factory=list)
-    terminal_event: str = "run.cancelled"
     terminal_text: str = "Cross-layer work completed."
-    status: str = "running"
 
     def __post_init__(self) -> None:
         if self.mode not in {
@@ -121,6 +134,7 @@ class HermesApiStub:
         body = await request.json()
         assert type(body) is dict
         self.posts.append(cast(dict[str, object], body))
+        assert len(self.posts) <= len(self.runs)
         run_id = _API_RUN_ID if len(self.posts) == 1 else _SECOND_API_RUN_ID
         self.create_entered.set()
         await self.create_gate.wait()
@@ -142,7 +156,6 @@ class HermesApiStub:
                 },
                 status=503,
             )
-        self.status = "running"
         return web.json_response(
             {"run_id": run_id, "status": "started"},
             status=202,
@@ -157,16 +170,17 @@ class HermesApiStub:
         )
         await response.prepare(request)
         self.events_connected.set()
-        await self.terminal_ready.wait()
+        run = self.runs[run_id]
+        await run.terminal_ready.wait()
         payload: dict[str, object] = {
-            "event": self.terminal_event,
+            "event": f"run.{run.status}",
             "run_id": run_id,
         }
-        if self.terminal_event == "run.completed":
+        if run.status == "completed":
             payload["output"] = (
                 f"<voice>{self.terminal_text}</voice><detail>{self.terminal_text}</detail>"
             )
-        elif self.terminal_event == "run.failed":
+        elif run.status == "failed":
             payload["error"] = self.terminal_text
         await response.write(f"data: {json.dumps(payload, separators=(',', ':'))}\n\n".encode())
         await response.write_eof()
@@ -177,7 +191,7 @@ class HermesApiStub:
         assert run_id in {_API_RUN_ID, _SECOND_API_RUN_ID}
         self.stop_calls += 1
         self.stopped_run_ids.append(run_id)
-        self.status = "stopping"
+        self.runs[run_id].status = "stopping"
         return web.json_response({"run_id": run_id, "status": "stopping"})
 
     async def run_status(self, request: web.Request) -> web.Response:
@@ -185,25 +199,20 @@ class HermesApiStub:
         assert run_id in {_API_RUN_ID, _SECOND_API_RUN_ID}
         payload: dict[str, object] = {
             "run_id": run_id,
-            "status": self.status,
+            "status": self.runs[run_id].status,
         }
-        if self.status == "completed":
+        if self.runs[run_id].status == "completed":
             payload["output"] = (
                 f"<voice>{self.terminal_text}</voice><detail>{self.terminal_text}</detail>"
             )
         return web.json_response(payload)
 
-    def complete(self, *, status: str = "completed") -> None:
-        if status == "completed":
-            self.terminal_event = "run.completed"
-        elif status == "failed":
-            self.terminal_event = "run.failed"
-        elif status == "cancelled":
-            self.terminal_event = "run.cancelled"
-        else:
+    def complete(self, *, run_id: str = _API_RUN_ID, status: str = "completed") -> None:
+        if status not in {"completed", "cancelled", "failed"}:
             raise ValueError("unsupported terminal status")
-        self.status = status
-        self.terminal_ready.set()
+        run = self.runs[run_id]
+        run.status = status
+        run.terminal_ready.set()
 
 
 class ToolCallingCodexTransport:
@@ -696,10 +705,11 @@ class NaturalWorkRuntime:
         self.proposals.close_binding()
         # Release owned stub requests even if an assertion failed before acknowledgment.
         self.stub.create_gate.set()
-        self.stub.complete(status="cancelled")
+        for run_id, run in self.stub.runs.items():
+            if not run.terminal_ready.is_set():
+                self.stub.complete(run_id=run_id, status="cancelled")
         failures: list[BaseException] = []
         if self.context.snapshot().active_tasks:
-            self.stub.complete(status="cancelled")
             while self.context.snapshot().active_tasks:
                 try:
                     await asyncio.wait_for(
@@ -782,6 +792,9 @@ async def _runtime(
     cancel_attempts: list[tuple[str, str | None]] = []
 
     class RecordingController:
+        def task_status(self) -> TaskStatusSnapshot:
+            return controller.task_status()
+
         async def has_terminal(self, task_id: str) -> bool:
             return await controller.has_terminal(task_id)
 
@@ -1033,7 +1046,6 @@ async def test_direct_cancel_stops_exact_run_once_and_waits_for_terminal() -> No
         assert terminal.task_id == "task_cross1" and terminal.status == "interrupted"
         assert runtime.context.snapshot().active_tasks == ()
         assert runtime.stub.stop_calls == 1
-        runtime.stub.terminal_ready.clear()
         parts, transport = await runtime.invoke(
             "What changed in the current release?",
             arguments={"objective": "Research current release changes."},
@@ -1073,6 +1085,70 @@ async def test_duplicate_model_call_and_jsonrpc_replay_issue_one_hermes_post() -
         assert len(runtime.stub.posts) == 1
         assert len(runtime.context.snapshot().active_tasks) == 1
     finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice", [1, 2])
+async def test_spoken_decline_then_confirm_stops_only_the_named_run(choice: int) -> None:
+    runtime = await _runtime()
+    proposals = ConversationTaskProposals(
+        surface=runtime.surface, observer=lambda *_: None, speech_projection=lambda text: text,
+    )
+    proposals.bind("participant", 1)
+    synth = SegmentSynthesizer()
+    nomination = HostCancelRequest(target=f"choice_{choice}")
+    speech = StreamingSpeechLoop(
+        context=runtime.context, foreground=ForegroundTurnCoordinator(),
+        inference=Nominations(nomination, "Okay.", nomination),
+        synthesizer=synth, playback=RecordingPlayback(), ledger=DeliveredSpeechLedger(),
+        task_cancellation=runtime.surface, task_proposals=proposals,
+    )
+    try:
+        names = ("alpha", "beta")
+        runs = (_API_RUN_ID, _SECOND_API_RUN_ID)
+        tasks = []
+        for name in names:
+            task = await runtime.surface.start_work(objective=f"Inspect {name}", invocation_id=name)
+            assert task.accepted
+            tasks.append(task.task_id)
+        target, other = choice - 1, 2 - choice
+        request = f"Stop {names[target]}."
+        for turn, answer in (("first", "no"), ("second", "yes")):
+            await _say(speech, proposals, request, f"ask_{turn}")
+            assert synth.texts[-1] == f"Stop background task. Inspect {names[target]}?"
+            assert proposals.has_pending
+            assert runtime.stub.stopped_run_ids == []
+            await _say(speech, proposals, answer, f"answer_{turn}")
+            assert not proposals.has_pending
+            if answer == "no":
+                assert runtime.surface.task_status() == TaskStatusSnapshot(active=2)
+                assert runtime.stub.stopped_run_ids == []
+
+        async with asyncio.timeout(10):
+            while not any(
+                kind == "task_state"
+                and data.get("taskId") == tasks[target]
+                and data.get("status") == "cancelling"
+                for kind, data in runtime.browser_events
+            ):
+                await asyncio.sleep(0.01)
+            assert not runtime.stub.runs[runs[target]].terminal_ready.is_set()
+            assert runtime.stub.stopped_run_ids == [runs[target]]
+            assert runtime.surface.task_status() == TaskStatusSnapshot(active=1, cancelling=1)
+            runtime.stub.complete(run_id=runs[target], status="cancelled")
+            stopped = await runtime.controller.next_completion()
+            assert (stopped.task_id, stopped.status) == (tasks[target], "interrupted")
+            assert runtime.surface.natural_cancel_target() == tasks[other]
+            assert runtime.stub.runs[runs[other]].status == "running"
+            assert not runtime.stub.runs[runs[other]].terminal_ready.is_set()
+            runtime.stub.complete(run_id=runs[other], status="completed")
+            finished = await runtime.controller.next_completion()
+            assert (finished.task_id, finished.status) == (tasks[other], "completed")
+            assert runtime.stub.stopped_run_ids == [runs[target]]
+    finally:
+        proposals.close_binding()
+        await speech.close()
         await runtime.close()
 
 
