@@ -5,6 +5,8 @@
 
 Realtime voice conversations with [Hermes Agent](https://github.com/NousResearch/hermes-agent), built around LiveKit. Talk, delegate work, and keep the conversation going while Hermes works in the background.
 
+See the **[project hub](docs/README.md)** for priorities, voice tests, benchmarks, release checks and design decisions.
+
 Speech recognition and synthesis can run locally. The conversation model can use an authorized Codex CLI or a local Ollama runtime; Hermes owns background execution, tools, approvals and task sessions. These are separate choices: local speech does not make cloud inference or network tools offline.
 
 > [!IMPORTANT]
@@ -138,7 +140,7 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Dep
 | Automated typed checks and timing limits | [Native journey client](docs/native-typed-journey.md) |
 | Acceptance steps for the current native preview profile | [Native preview acceptance procedure](docs/native-preview-acceptance.md) |
 | Historical desktop diagnostic and acceptance procedures | [Diagnostic guide](docs/desktop-mvp-diagnostic.md), [acceptance guide](docs/desktop-mvp-acceptance.md) |
-| Architecture, source evidence and contribution workflow | [Collaborator guide](docs/README.md), [implementation status](docs/implementation-status.md), [work tracking](docs/work-tracking.md) |
+| Architecture, source evidence and contribution workflow | [Project hub](docs/README.md), [implementation status](docs/implementation-status.md), [work tracking](docs/work-tracking.md) |
 | Release qualification | [Release gates](docs/release-gates.md) |
 
 Substantive work and acceptance outcomes are tracked in [GitHub Issues](https://github.com/sushiHex/hermes-realtime/issues) and [Milestones](https://github.com/sushiHex/hermes-realtime/milestones).

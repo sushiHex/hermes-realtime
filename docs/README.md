@@ -1,59 +1,69 @@
-# Collaborator guide
+# Hermes Realtime project hub
 
-Start with the [project overview](../README.md) for installation and supported-use
-boundaries. Use these pages to choose work and understand the implementation:
+<a id="collaborator-guide"></a>
 
-| Question | Start here |
+[Project overview and installation](../README.md) · [Implementation status](implementation-status.md) · [Agent handoff](AGENT_HANDOFF.md) · [Release gates](release-gates.md)
+
+## Project dashboard
+
+| I want to… | Start here |
 | --- | --- |
-| What should we work on next? | [Unassigned `help wanted` work](work-tracking.md#pick-up-a-contribution), [GitHub Issues](https://github.com/sushiHex/hermes-realtime/issues), and [Milestones](https://github.com/sushiHex/hermes-realtime/milestones); follow the [tracking guide](work-tracking.md) |
-| What exists, and what has been verified? | [Implementation status](implementation-status.md): source, tests, defaults, and outstanding qualification |
-| How do I contribute a change? | [Contributing](../CONTRIBUTING.md): setup, the [contribution and test paths](../CONTRIBUTING.md#contribution-and-test-paths), public-repository boundaries, and PR expectations |
-| Which engineering rules apply? | [Development guide](../AGENTS.md): protocol, ownership, cancellation, and change discipline |
-| What did the last session learn? | [Agent handoff](AGENT_HANDOFF.md): findings and how they were established, so they are not re-derived or re-refuted. Context, not a task ledger — status stays in the owning issue |
+| Choose the next priority | [Roadmap](roadmap.md) · [Milestones](https://github.com/sushiHex/hermes-realtime/milestones) · [Open issues](https://github.com/sushiHex/hermes-realtime/issues) |
+| Find blockers and dependencies | [Open qualification issues](https://github.com/sushiHex/hermes-realtime/issues?q=is%3Aissue+is%3Aopen+label%3Aqualification) · [Open investigations](https://github.com/sushiHex/hermes-realtime/issues?q=is%3Aissue+is%3Aopen+label%3Ainvestigation) · [Tracking guide](work-tracking.md) |
+| Check what is shipping | [Open pull requests](https://github.com/sushiHex/hermes-realtime/pulls) · [Merged changes](https://github.com/sushiHex/hermes-realtime/pulls?q=is%3Apr+is%3Amerged+sort%3Aupdated-desc) · [Release checks on main](https://github.com/sushiHex/hermes-realtime/actions/workflows/release-gates.yml?query=branch%3Amain) |
+| Verify a feature or default | [Implementation status](implementation-status.md) links behavior to source, tests and outstanding qualification. |
+| Resume work | Read the [handoff](AGENT_HANDOFF.md), then check the owning issue and PR for the latest decision, owner and evidence. |
+
+[Run the preview](#implementation-guides) · [Test voice and compare models](#voice-testing-and-performance) · [Investigate a failed release](#release-and-recovery) · [Find a design decision](#architecture-and-decisions) · [Contribute](#working-together)
 
 ## Implementation guides
 
-| Area | Guide |
+| Area | Guides |
 | --- | --- |
-| Which package may import which, and the frozen exceptions | [Package import direction](architecture.md) |
-| Desktop MVP setup and diagnostic session | [Desktop MVP](desktop-mvp-diagnostic.md) |
-| Parameterized native-work voice preview | [Native work preview](native-work-preview.md) |
-| Host, browser, and media composition | [Local LiveKit and full-host setup](local-livekit.md) |
-| Operator acceptance steps for the current native preview profile | [Native preview acceptance procedure](native-preview-acceptance.md) |
-| Frozen desktop candidate and operator acceptance | [Desktop MVP acceptance](desktop-mvp-acceptance.md) |
-| Hermes dispatch, approvals, and cancellation | [Hermes bridge and API integration](hermes-bridge.md) |
-| Dependency upgrades, security assessment, and serial landing | [Dependency maintenance](dependency-maintenance.md) |
-| Conversation continuity: realtime converses, Hermes keeps the turns | [Accepted continuity design and qualification evidence](adr/0003-hermes-owned-conversation-continuity.md) |
-| Foreground lookup, consent, and latency | [Source-backed routing](source-backed-latency.md) |
-| Candidate-bound source conversation comparison | [Deterministic equivalence](deterministic-equivalence.md) |
-| Wheel binding, revocation, admission closure, and purge | [Packaged revocation race](revoke-race.md) |
-| Session budgets, durable rollover, and successor conversation | [Packaged capacity rollover](capacity-rollover.md) |
-| Capture queue overflow, durable exclusion, and rejected-source absence | [Packaged admission overflow](over-budget-turn.md) |
-| Spool crash boundaries, durable seals, and recovery purge | [Packaged spool crash matrix](spool-crash-matrix.md) |
-| Synthetic capacity, filtering, rollback, SQLite faults, and blocked drain | [Synthetic fault matrix](synthetic-fault-matrix.md) |
-| Exact artifact deletion, preserved decoys, and idempotent purge | [Full-purge cleanup](full-purge-cleanup.md) |
-| Close retries, caller cancellation, and paired conversation facts | [Owned-close faults](owned-close-faults.md) |
-| Evidence consent, admission, storage, and purge | [Evidence capture boundary](evidence-capture.md) |
-| Frozen inputs, scenario authority, operator observations, and cleanup | [Slice 0 execution protocol](qualification-execution.md) |
-| Admitted tools, retained input files, independent builds, and installed runtimes | [Qualification input bindings](qualification-input-files.md) |
-| Proposed exact-source Windows materialization boundary | [Hermes v0.21.0 source-materialization profile](hermes-source-materialization.md) |
-| Packaging, CI, publication, and installed-path qualification | [Release gates](release-gates.md) |
-| Checkpoint exit diagnostics and their evidence limits | [Windows child-exit investigation](windows-checkpoint-child-exit.md) |
+| Windows preview | [Launch, stop and hand off saved state](native-work-preview.md) · [Preview acceptance](native-preview-acceptance.md) |
+| Browser and host | [Local LiveKit and provider setup](local-livekit.md) · [Managed credentials](live-credentials.md) |
+| Speech synthesis | [Kokoro GPU setup and CPU rollback](kokoro-mcp.md) · [Worker failures](kokoro-worker-failures.md) |
+| Background work | [Hermes dispatch, approvals and cancellation](hermes-bridge.md) · [Native web evidence](native-web-evidence.md) |
+| Lookup | [Setup](ordinary-lookup-setup.md) · [Backend command](lookup-backend-command.md) · [Built-in rendering](lookup-builtin-rendering.md) · [Routing, consent and latency](source-backed-latency.md) |
+| Conversation history | [Heard context](heard-context-window.md) · [Hermes-owned continuity](adr/0003-hermes-owned-conversation-continuity.md) |
+| Historical desktop candidate | [Diagnostics](desktop-mvp-diagnostic.md) · [Acceptance](desktop-mvp-acceptance.md) |
+| Proposed deployment profiles | [Tailscale](tailscale-profile.md) · [Hermes source materialization](hermes-source-materialization.md) |
 
-Detailed contracts belong in these guides. Reviewed plans and accepted
-[architectural decisions](adr/0001-github-work-tracking.md) hold design authority;
-issues link to them rather than repeating their contracts.
+## Voice testing and performance
+
+Start with [automated typed checks](native-typed-journey.md). Use the [preview procedure](native-preview-acceptance.md) for microphone, playback and listener checks. Record what the test actually exercised.
+
+| Question | Evidence and decisions |
+| --- | --- |
+| What still needs a listener? | [Owner voice checklist #594](https://github.com/sushiHex/hermes-realtime/issues/594) · [Synthetic interruption results #576](https://github.com/sushiHex/hermes-realtime/issues/576#issuecomment-7862070710) |
+| Which model responds faster and when does it make mistakes? | [Paired speed and quality results #353](https://github.com/sushiHex/hermes-realtime/issues/353#issuecomment-7862070709) · [Prompt size and cache observations #499](https://github.com/sushiHex/hermes-realtime/issues/499#issuecomment-7862070748) |
+| Did a spoken cancellation stop the intended job? | [Model and host checks #582](https://github.com/sushiHex/hermes-realtime/issues/582#issuecomment-7862070715) · [Two-job HTTP regression #687](https://github.com/sushiHex/hermes-realtime/pull/687) |
+| Where are the automated tests? | [Conversation](../tests/conversation/) · [Providers](../tests/providers/) · [LiveKit](../tests/livekit/) · [Integration](../tests/integration/) · [Web client](../web/tests/) |
+
+## Release and recovery
+
+Check the [candidate’s workflow run](https://github.com/sushiHex/hermes-realtime/actions/workflows/release-gates.yml) against the [release gates](release-gates.md). Verify the [main push](https://github.com/sushiHex/hermes-realtime/actions/workflows/release-gates.yml?query=branch%3Amain+event%3Apush) separately after merge.
+
+| Area | Procedures and evidence |
+| --- | --- |
+| Local validation | [Contributor setup](contributor-setup-validation.md) · [Bounded Windows validation](contained-validation.md) · [Dependency maintenance](dependency-maintenance.md) |
+| Candidate and inputs | [Execution protocol](qualification-execution.md) · [Input bindings](qualification-input-files.md) · [Deterministic equivalence](deterministic-equivalence.md) |
+| Consent and storage | [Evidence capture](evidence-capture.md) · [Revocation race](revoke-race.md) · [Admission overflow](over-budget-turn.md) · [Full purge](full-purge-cleanup.md) |
+| Shutdown and recovery | [Owned-close faults](owned-close-faults.md) · [Capacity rollover](capacity-rollover.md) · [Spool crash matrix](spool-crash-matrix.md) · [Synthetic fault matrix](synthetic-fault-matrix.md) |
+| Failure investigations | [Packaged shutdown #689](https://github.com/sushiHex/hermes-realtime/issues/689) · [Voice candidate #688](https://github.com/sushiHex/hermes-realtime/pull/688) · [Windows child exit](windows-checkpoint-child-exit.md) · [Retained evidence](evidence/) |
+
+## Architecture and decisions
+
+Use the [architecture overview](../README.md#architecture) and [package import rules](architecture.md) to locate boundaries. Check the status at the top of each [decision record](adr/) before relying on it. Reviewed plans and accepted decisions govern design.
+
+- **Conversation and actions** — [Continuity](adr/0003-hermes-owned-conversation-continuity.md) · [Action authority](adr/0004-model-action-authority.md) · [Foreground context](adr/0005-foreground-decision-context.md)
+- **Runtime** — [Architecture direction](adr/0006-architecture-direction.md) · [Evidence contract](adr/0007-content-free-evidence-contract.md) · [Failure domains](adr/0008-failure-domains.md)
+- **Process** — [GitHub tracking](adr/0001-github-work-tracking.md) · [Qualification recovery](adr/0002-qualification-recovery-handoff.md)
 
 ## Working together
 
-Read the owning issue, or PR for an incidental correction, along with its
-prerequisites, ownership, and linked design before proposing a change.
-Use one bounded issue per substantive outcome and link its PR.
-Check [open PRs](https://github.com/sushiHex/hermes-realtime/pulls) for overlapping
-work. The [tracking guide](work-tracking.md) explains triage and handoffs; an issue
-or milestone does not approve a design or reserve work.
+Start with the [contributor guide](../CONTRIBUTING.md) for local setup and repository boundaries.
 
-Update implementation evidence with the change that affects it. Link the relevant source and tests,
-record the candidate and run supporting any new qualification claim, and state
-what remains unverified. Follow the [documentation maintenance rules](../CONTRIBUTING.md#documentation-maintenance)
-to keep plans, implementation, and evidence aligned.
+1. Find [unassigned work](work-tracking.md#pick-up-a-contribution). Check prerequisites, ownership, linked decisions and [overlapping PRs](https://github.com/sushiHex/hermes-realtime/pulls). An issue or milestone alone does not approve a design or reserve work.
+2. Follow the [engineering rules](../AGENTS.md) and [contribution and test paths](../CONTRIBUTING.md#contribution-and-test-paths). Link the PR to its issue.
+3. Keep progress and blockers in the [issue tracker](https://github.com/sushiHex/hermes-realtime/issues). Update [implementation evidence](implementation-status.md) with the affected code, tests, candidate, run and remaining limits. Follow the [documentation maintenance rules](../CONTRIBUTING.md#documentation-maintenance).
