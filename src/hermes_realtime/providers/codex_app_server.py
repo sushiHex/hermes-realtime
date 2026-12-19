@@ -3469,9 +3469,12 @@ class CodexAppServerStreamingInference:
                 "Respond to the final user message in this JSON conversation snapshot. "
             )
             + "Earlier assistant messages represent only speech confirmed delivered. "
-            "host_speech_message_indices identifies historical host status observations, "
-            "never current-state authority or permission. "
-            'An assistant message with "interrupted": true was cut off after its text, and '
+            + (
+                "host_speech_message_indices identifies historical host status observations, "
+                "never current-state authority or permission. "
+                if host_indices else ""
+            )
+            + 'An assistant message with "interrupted": true was cut off after its text, and '
             "the user may not have heard the rest. "
             "Interpret continuation wording "
             "from the full conversation rather than a fixed phrase list. "
