@@ -63,3 +63,25 @@ def test_legacy_user_row_stays_in_original_message_representation():
     assert json.loads(text.splitlines()[-1])["messages"] == [
         {"role": "user", "text": "Reference only."},
     ]
+
+
+@pytest.mark.parametrize("source, expected_indices", [
+    ("host_task_status", [0]),
+    ("conversation", None),
+])
+def test_host_speech_explanation_is_sent_only_with_host_speech_indices(source, expected_indices):
+    request = ConversationInferenceRequest(
+        revision=1,
+        messages=(
+            ConversationMessage("assistant", "Earlier answer.", source=source),
+            ConversationMessage("user", "What next?"),
+        ),
+        active_tasks=(),
+    )
+    instruction, payload = render(request).rsplit("\n", 1)
+    assert json.loads(payload).get("host_speech_message_indices") == expected_indices
+    explanation = (
+        "host_speech_message_indices identifies historical host status observations, "
+        "never current-state authority or permission."
+    )
+    assert (explanation in instruction) == (expected_indices is not None)
