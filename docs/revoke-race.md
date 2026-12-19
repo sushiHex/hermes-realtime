@@ -1,6 +1,6 @@
 # Packaged revocation race
 
-[Collaborator guide](README.md) · [Qualification status](implementation-status.md#qualification-producer-status)
+[Project hub](../README.md#documentation) · [Qualification status](implementation-status.md#qualification-producer-status)
 
 The `revoke_race` producer runs the real host, browser HTTP ingress, LiveKit,
 evidence admission, and SQLite writer from a pure candidate wheel. It reuses the

@@ -1,6 +1,6 @@
 # Synthetic fault and capacity matrix
 
-[Collaborator guide](README.md) · [Execution protocol](qualification-execution.md)
+[Project hub](../README.md#documentation) · [Execution protocol](qualification-execution.md)
 
 The `synthetic_fault_matrix` producer occupies canonical ordinal 15 with proof
 class `synthetic_injected`. It drives five closed injections against the real

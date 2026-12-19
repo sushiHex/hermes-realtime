@@ -1,6 +1,6 @@
 # Full-purge cleanup
 
-[Collaborator guide](README.md) · [Qualification status](implementation-status.md#qualification-producer-status)
+[Project hub](../README.md#documentation) · [Qualification status](implementation-status.md#qualification-producer-status)
 
 The `full_purge_cleanup` producer exercises the real V1 full-purge operation on
 Windows. Its two separately owned workers import the candidate's source-bound
