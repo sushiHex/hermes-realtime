@@ -12,11 +12,11 @@ This project is experimental alpha software. It has not received an independent 
 
 Include the following details.
 
-- affected version or commit;
-- the boundary or component involved;
-- minimal reproduction steps;
-- the security impact;
-- any suggested mitigation.
+- Affected version or commit
+- The boundary or component involved
+- Minimal reproduction steps
+- The security impact
+- Any suggested mitigation
 
 Do not include live credentials, bearer material, private audio, transcripts, personal data, or unrelated logs. Replace sensitive values with `[REDACTED]`.
 

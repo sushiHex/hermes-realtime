@@ -15,11 +15,11 @@
 
 Commit only material suitable for public disclosure and reuse. Exclude the following.
 
-- credentials, tokens, launch fragments, private endpoints, private certificates, or environment files.
-- personal usernames, home-directory paths, device identifiers, account IDs, room names, or host-specific configuration.
-- tests tied to a named DAC, microphone, speaker, machine, physical room, or private network.
-- raw audio, transcripts, screenshots, traces, private benchmark reports, or user data.
-- internal qualification plans or material that only one deployment can execute.
+- Credentials, tokens, launch fragments, private endpoints, private certificates, or environment files
+- Personal usernames, home-directory paths, device identifiers, account IDs, room names, or host-specific configuration
+- Tests tied to a named DAC, microphone, speaker, machine, physical room, or private network
+- Raw audio, transcripts, screenshots, traces, private benchmark reports, or user data
+- Internal qualification plans or material that only one deployment can execute
 
 Hardware and browser tests are welcome when they use generic capability discovery, explicit opt-in configuration, synthetic fixtures, and clear skip behavior. A contributor must not need the maintainer's hardware topology to reproduce the default suite.
 

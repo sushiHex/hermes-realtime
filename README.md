@@ -145,7 +145,7 @@ Start with [automated typed checks](docs/native-typed-journey.md). Use the [prev
 | --- | --- |
 | What still needs a listener? | [Owner voice checklist #594](https://github.com/sushiHex/hermes-realtime/issues/594) · [Synthetic interruption results #576](https://github.com/sushiHex/hermes-realtime/issues/576#issuecomment-7862070710) |
 | Which model responds faster and when does it make mistakes? | [Paired speed and quality results #353](https://github.com/sushiHex/hermes-realtime/issues/353#issuecomment-7862070709) · [Prompt size and cache observations #499](https://github.com/sushiHex/hermes-realtime/issues/499#issuecomment-7862070748) |
-| Did a spoken cancellation stop the intended job? | [Model and host checks #582](https://github.com/sushiHex/hermes-realtime/issues/582#issuecomment-7862070715) · [Two-job HTTP regression #687](https://github.com/sushiHex/hermes-realtime/pull/687) |
+| Did a spoken cancellation stop the intended job? | [Model and host checks #582](https://github.com/sushiHex/hermes-realtime/issues/582#issuecomment-7862070715) · [Two-job HTTP regression](tests/integration/test_natural_work_tools.py) |
 | Where are the automated tests? | [Conversation](tests/conversation/) · [Providers](tests/providers/) · [LiveKit](tests/livekit/) · [Integration](tests/integration/) · [Web client](web/tests/) |
 
 ### Release and recovery
@@ -158,7 +158,7 @@ Check the [candidate’s workflow run](https://github.com/sushiHex/hermes-realti
 | Candidate and inputs | [Execution protocol](docs/qualification-execution.md) · [Input bindings](docs/qualification-input-files.md) · [Deterministic equivalence](docs/deterministic-equivalence.md) |
 | Consent and storage | [Evidence capture](docs/evidence-capture.md) · [Revocation race](docs/revoke-race.md) · [Admission overflow](docs/over-budget-turn.md) · [Full purge](docs/full-purge-cleanup.md) |
 | Shutdown and recovery | [Owned-close faults](docs/owned-close-faults.md) · [Capacity rollover](docs/capacity-rollover.md) · [Spool crash matrix](docs/spool-crash-matrix.md) · [Synthetic fault matrix](docs/synthetic-fault-matrix.md) |
-| Failure investigations | [Packaged shutdown #689](https://github.com/sushiHex/hermes-realtime/issues/689) · [Voice candidate #688](https://github.com/sushiHex/hermes-realtime/pull/688) · [Windows child exit](docs/windows-checkpoint-child-exit.md) · [Retained evidence](docs/evidence/) |
+| Failure investigations | [Open qualification investigations](https://github.com/sushiHex/hermes-realtime/issues?q=is%3Aissue+is%3Aopen+label%3Aqualification+label%3Ainvestigation) · [Windows child exit](docs/windows-checkpoint-child-exit.md) · [Retained evidence](docs/evidence/) |
 
 ### Architecture and decisions
 

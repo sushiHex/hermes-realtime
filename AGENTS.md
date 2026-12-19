@@ -70,6 +70,7 @@ consequential risk or scope change.
 
 ### 4. Report outcomes and stop expanding scope
 
+Test counts and reviews support delivery claims but cannot replace proof of behavior.
 Separate diagnosis, delivered behavior and release health. Cite the candidate, run, limits,
 blocker and next decision or owner. Name the next observable milestone and one adjustment
 for the next round. Stop at the agreed condition. After a failed candidate, require evidence
@@ -102,8 +103,10 @@ for a different intervention before iterating. Track unrelated improvements sepa
 3. Capture the current `main` commit and approved head tree. Squash only the reviewed head.
    Verify the result has that exact tree and the captured `main` as its sole parent.
 4. Report the actual push run on the merge commit, including pending or failed results.
-   Wait for first-attempt success on main before advancing another candidate. A changed
-   head or base requires fresh qualification.
+   Wait for all five jobs on attempt 1 to finish. If any fail, preserve the run and
+   investigate. Until main passes on attempt 1, advance only a fix for that failure
+   or a candidate explicitly approved by the owner. Every candidate still needs its
+   own checks. A changed head or base requires fresh qualification.
 
 ## Work tracking
 
