@@ -9,7 +9,7 @@ Hermes Realtime welcomes focused bug fixes, tests, documentation, provider integ
   [Milestones](https://github.com/sushiHex/hermes-realtime/milestones) for current
   work. Follow the [tracking guide](docs/work-tracking.md) for scope, ownership,
   dependencies, handoffs, and closure.
-- Read the [Collaborator guide](docs/README.md) and
+- Read the [project hub](README.md#documentation) and
   [Implementation status](docs/implementation-status.md) for code, contracts, and
   qualification evidence. A tracked proposal is not an approved design.
 - Discuss substantial API, protocol, persistence, or authority changes before implementation.
@@ -125,7 +125,7 @@ the backlog. Reviewed plans and accepted ADRs hold design intent and decisions;
 the [status page](docs/implementation-status.md) records implementation,
 activation/default behavior, and qualification evidence. Detailed contracts and
 procedures belong in the implementation guides linked from the
-[documentation index](docs/README.md).
+[documentation index](README.md#documentation).
 
 Update the affected documents in the same PR as a behavior or default change.
 Link the source, relevant tests, and issue/PR; state what remains unverified. New

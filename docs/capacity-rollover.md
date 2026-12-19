@@ -1,6 +1,6 @@
 # Packaged capacity rollover
 
-[Collaborator guide](README.md) · [Qualification status](implementation-status.md#qualification-producer-status)
+[Project hub](../README.md#documentation) · [Qualification status](implementation-status.md#qualification-producer-status)
 
 The `capacity_rollover` producer runs three ordinary typed turns through the real
 consented host, LiveKit transport, admission controller, and SQLite writer from
