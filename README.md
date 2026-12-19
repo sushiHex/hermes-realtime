@@ -120,6 +120,8 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Dep
 
 ## Documentation
 
+[Setup help and bug reports](SUPPORT.md) · [Private security reports](SECURITY.md#reporting-a-vulnerability) · [Changelog](CHANGELOG.md)
+
 [Implementation guides](#implementation-guides) · [Test voice and compare models](#voice-testing-and-performance) · [Investigate a failed release](#release-and-recovery) · [Find a design decision](#architecture-and-decisions) · [Contribute](#working-together)
 
 ### Implementation guides
