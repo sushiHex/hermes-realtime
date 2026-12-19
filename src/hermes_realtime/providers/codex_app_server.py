@@ -1051,24 +1051,26 @@ class CodexAppServerStreamingInference:
             or type(default_effort) is not str
             or default_effort not in _REASONING_EFFORTS
             or type(efforts) is not list
-            or not 1 <= len(efforts) <= len(_REASONING_EFFORTS)
+            or not 1 <= len(efforts) <= 32
         ):
             raise RuntimeError("Codex model catalog entry is invalid")
-        supported: list[str] = []
+        advertised: list[str] = []
         for option in efforts:
             if type(option) is not dict:
                 raise RuntimeError("Codex model effort option is invalid")
             effort = option.get("reasoningEffort")
-            if type(effort) is not str or effort not in _REASONING_EFFORTS:
+            if type(effort) is not str or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", effort):
                 raise RuntimeError("Codex model effort option is invalid")
-            supported.append(effort)
+            advertised.append(effort)
+        if len(set(advertised)) != len(advertised) or default_effort not in advertised:
+            raise RuntimeError("Codex model effort options are invalid")
+        # New provider options must neither disable the picker nor become selectable.
+        supported = [name for name in advertised if name in _REASONING_EFFORTS]
         # Codex 0.145 omits `none` from model/list even though these GPT-5.6
         # models accept it. Keep the exception explicit and runtime-probed;
         # older models remain strictly catalog-defined.
         if model in _VERIFIED_NONE_EFFORT_MODELS and "none" not in supported:
             supported.insert(0, "none")
-        if len(set(supported)) != len(supported) or default_effort not in supported:
-            raise RuntimeError("Codex model effort options are invalid")
         return CodexModelOption(
             model=model,
             display_name=display_name,

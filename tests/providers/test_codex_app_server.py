@@ -1312,6 +1312,7 @@ class FakeCodexTransport:
                                     {"description": "Deep", "reasoningEffort": "high"},
                                     {"description": "Maximum", "reasoningEffort": "xhigh"},
                                     {"description": "Ultra", "reasoningEffort": "ultra"},
+                                    {"reasoningEffort": "persistent"},
                                 ],
                             },
                         ],
@@ -2775,6 +2776,31 @@ def test_codex_app_server_buffers_sentence_punctuation_inside_open_emphasis() ->
     assert inference._extract_segments(source, final=False) == ([], source)
 
 
+def test_catalog_filters_future_modes_without_expanding_selection() -> None:
+    modes = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent", "future_mode"]
+
+    def parse(names: list[object], default: str = "low"):
+        return CodexAppServerStreamingInference._parse_model_option({
+            "model": "synthetic",
+            "displayName": "Synthetic",
+            "description": "",
+            "hidden": False,
+            "defaultReasoningEffort": default,
+            "supportedReasoningEfforts": [{"reasoningEffort": name} for name in names],
+        })
+
+    assert parse(modes).supported_efforts == tuple(modes[:6])
+    for extra in ("low", "persistent", "", "bad mode", None, "x" * 33):
+        with pytest.raises(RuntimeError):
+            parse([*modes, extra])
+    with pytest.raises(RuntimeError):
+        parse(modes, "persistent")
+    with pytest.raises(RuntimeError):
+        parse(["persistent"])
+    with pytest.raises(RuntimeError):
+        parse(["low"] + [f"future_{i}" for i in range(32)])
+
+
 @pytest.mark.asyncio
 async def test_codex_app_server_lists_authoritative_model_efforts() -> None:
     transport = FakeCodexTransport()
@@ -2795,6 +2821,9 @@ async def test_codex_app_server_lists_authoritative_model_efforts() -> None:
     assert configuration.models[0].display_name == "GPT-5.6 Terra"
     assert configuration.models[0].supported_efforts == ("none", "low", "medium")
     assert configuration.models[1].default_effort == "high"
+    assert "persistent" not in configuration.models[1].supported_efforts
+    with pytest.raises(ValueError, match="unsupported Codex reasoning effort"):
+        await inference.select_model_configuration(model="gpt-5.6-sol", effort="persistent")
     assert transport.sent[-1] == {
         "id": 2,
         "method": "model/list",
