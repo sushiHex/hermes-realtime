@@ -805,9 +805,11 @@ class ConversationSessionWorker:
         self._interruption_foreground_turn_id = None
         self._interruption_authority = None
 
-    async def _cancel_foreground_for_echo_promotion(self, turn_id: str) -> bool:
+    async def _cancel_foreground_for_echo_promotion(
+        self, turn_id: str, *, finish_word: bool = True
+    ) -> bool:
         try:
-            cancelled = await self._actions.cancel_foreground_if(turn_id)
+            cancelled = await self._actions.cancel_foreground_if(turn_id, finish_word=finish_word)
             self._raise_if_closed()
             self._interruption_committed = cancelled
             return cancelled
@@ -828,7 +830,9 @@ class ConversationSessionWorker:
         turn_id = self._interruption_foreground_turn_id
         if turn_id is None:
             return
-        cancelled = await self._cancel_foreground_for_echo_promotion(turn_id)
+        cancelled = await self._cancel_foreground_for_echo_promotion(
+            turn_id, finish_word=not (transcript.final and _is_playback_stop_word(transcript.text))
+        )
         if not cancelled:
             if not self._actions._foreground_settled_naturally(self._interruption_authority):
                 self._playback_candidate_authority_revoked = True
@@ -858,7 +862,7 @@ class ConversationSessionWorker:
         # capture's onset; the capture's own barge-in has usually already cancelled it.
         turn_id = self._actions.foreground_turn_id
         if self._actions.foreground_active and turn_id is not None:
-            cancelled = await self._actions.cancel_foreground_if(turn_id)
+            cancelled = await self._actions.cancel_foreground_if(turn_id, finish_word=False)
             self._raise_if_closed()
             observer = self._observer
             if cancelled and observer is not None:
