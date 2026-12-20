@@ -8,19 +8,17 @@ This project is experimental alpha software. It has not received an independent 
 
 ## Reporting a vulnerability
 
-Use GitHub's **Report a vulnerability** form on the repository's Security tab. This creates a private security advisory visible to the maintainer.
+[Report a vulnerability privately](https://github.com/sushiHex/hermes-realtime/security/advisories/new) to the maintainer. Do not open a public issue for an undisclosed vulnerability.
 
-Please include:
+Include the following details.
 
-- affected version or commit;
-- the boundary or component involved;
-- minimal reproduction steps;
-- the security impact;
-- any suggested mitigation.
+- Affected version or commit
+- The boundary or component involved
+- Minimal reproduction steps
+- The security impact
+- Any suggested mitigation
 
 Do not include live credentials, bearer material, private audio, transcripts, personal data, or unrelated logs. Replace sensitive values with `[REDACTED]`.
-
-Do not open a public issue for an undisclosed vulnerability.
 
 ## Response process
 

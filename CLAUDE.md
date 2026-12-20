@@ -1,7 +1,6 @@
-# Claude Code project instructions
+# Claude Code
 
 @AGENTS.md
 
-Verify the Git remote and revision before editing or delegating. Include both in the handoff.
-Follow `AGENTS.md` for project policy and its linked guides for handoff and tracking.
-Read the owning issue or PR for the current decision and its evidence.
+Follow the [shared session rules](AGENTS.md#canonical-session-rules) before editing or delegating.
+Include the verified repository and full revision in every handoff.

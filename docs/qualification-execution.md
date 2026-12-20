@@ -1,6 +1,6 @@
 # Slice 0 qualification execution protocol
 
-[Collaborator guide](README.md) · [Evidence contract](evidence-capture.md)
+[Project hub](../README.md#documentation) · [Evidence contract](evidence-capture.md)
 
 ## Decision and authority
 
