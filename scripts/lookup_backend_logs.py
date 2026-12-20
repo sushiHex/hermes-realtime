@@ -65,14 +65,22 @@ _CODEX_OUTPUT_REFUSALS = frozenset({
 })
 
 
-def _codex_output_refusal_category(raw: bytes) -> str:
+_CODEX_REFUSALS = {
+    b"[codex-output-refusal] ": ("codex_output_refusal_", _CODEX_OUTPUT_REFUSALS),
+    b"[codex-start-refusal] ": ("codex_start_refusal_", frozenset({
+        "shape", "type", "empty", "length", "private_reference", "unavailable",
+    })),
+}
+
+
+def _codex_refusal_category(raw: bytes, allowed: frozenset[str]) -> str:
     value = json.loads(raw, object_pairs_hook=_unique_fields)
     if (type(value) is not dict or set(value) != {"version", "refusal"}
             or type(value["version"]) is not int or value["version"] != 1
             or type(value["refusal"]) is not str
-            or value["refusal"] not in _CODEX_OUTPUT_REFUSALS):
-        raise ValueError("invalid Codex output refusal diagnostic")
-    return "codex_output_refusal_" + value["refusal"]
+            or value["refusal"] not in allowed):
+        raise ValueError("invalid Codex refusal diagnostic")
+    return str(value["refusal"])
 
 
 def _codex_turn_route(raw: bytes) -> dict[str, Any]:
@@ -201,12 +209,13 @@ class CappedCapture:
                 item["count"] = min(1000000, item["count"] + 1)
                 item["last_ns"] = now
                 return
-        codex_prefix = b"[codex-output-refusal] "
-        if raw.startswith(codex_prefix):
+        for prefix, (label, reasons) in _CODEX_REFUSALS.items():
+            if not raw.startswith(prefix):
+                continue
             try:
-                name = _codex_output_refusal_category(raw[len(codex_prefix):])
+                name = label + _codex_refusal_category(raw[len(prefix):], reasons)
             except (ValueError, TypeError, RecursionError):
-                name = "codex_output_refusal_invalid"
+                name = label + "invalid"
             item = self.categories.setdefault(name, {"count": 0, "first_ns": now, "last_ns": now})
             item["count"] = min(1000000, item["count"] + 1)
             item["last_ns"] = now

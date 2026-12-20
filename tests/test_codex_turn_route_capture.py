@@ -47,3 +47,25 @@ def test_duplicate_route_fields_are_not_reinterpreted(tmp_path):
     raw = json.dumps(route()).replace('"version": 1', '"version": 1, "version": 1')
     capture.feed(b"[codex-turn-route] " + raw.encode() + b"\n")
     assert set(capture.finish()["categories"]) == {"codex_turn_route_invalid"}
+
+
+def test_start_refusal_survives_log_cap_without_echoing_arguments(tmp_path):
+    capture = CappedCapture(tmp_path / "raw", limit=1)
+    prefix = b"[codex-start-refusal] "
+    for reason in ("shape", "type", "empty", "length", "private_reference", "unavailable"):
+        capture.feed(prefix + json.dumps({"version": 1, "refusal": reason}).encode() + b"\n")
+    for bad in (
+        b'{"version":true,"refusal":"length"}',
+        b'{"version":1,"refusal":"length","extra":"private"}',
+        b'{"version":1,"refusal":"private"}',
+        b'{"version":1,"refusal":"private","refusal":"length"}',
+        b'{"version":1,"refusal":"reply_length"}',
+    ):
+        capture.feed(prefix + bad + b"\n")
+    facts = capture.finish()
+    assert {k: v["count"] for k, v in facts["categories"].items()} == {
+        "codex_start_refusal_shape": 1, "codex_start_refusal_type": 1,
+        "codex_start_refusal_empty": 1, "codex_start_refusal_length": 1,
+        "codex_start_refusal_private_reference": 1, "codex_start_refusal_unavailable": 1,
+        "codex_start_refusal_invalid": 5,
+    }
