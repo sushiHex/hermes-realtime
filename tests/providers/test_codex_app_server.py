@@ -4432,6 +4432,7 @@ async def test_codex_turn_selects_one_search_or_work_route_at_first_admission(
     ],
 )
 async def test_codex_invalid_dynamic_semantics_fail_before_handler(
+    capsys,
     tool: str,
     arguments: dict[str, object],
 ) -> None:
@@ -4454,6 +4455,12 @@ async def test_codex_invalid_dynamic_semantics_fail_before_handler(
     assert handler.starts == []
     assert handler.cancels == []
     assert handler.exact_cancels == []
+    if tool == "start_work":
+        lines = capsys.readouterr().err.splitlines()
+        route, = [json.loads(line.removeprefix("[codex-turn-route] ")) for line in lines
+                  if line.startswith("[codex-turn-route] ")]
+        assert route["hostProposals"] == 0
+        assert route["selection"] == "none"
     await inference.close()
 
 
@@ -5375,3 +5382,52 @@ def _tool_specs(rows):
     assert rows[0]["type"] == "namespace" and rows[0]["name"] == "hermes"
     assert rows[0]["description"] == "Host"
     return rows[0]["tools"]
+
+
+@pytest.mark.parametrize(("arguments", "reason"), [
+    ({"extra": "private"}, "shape"),
+    ({"objective": 42}, "type"),
+    ({"objective": "  "}, "empty"),
+    ({"objective": "x" * 322}, "length"),
+    ({"objective": "inspect deleg_private"}, "private_reference"),
+])
+def test_start_work_refusal_is_content_free(arguments, reason, capsys):
+    inference = CodexAppServerStreamingInference(model="gpt-5.6-terra", effort="low")
+    handler = FakeWorkToolHandler()
+    inference.bind_work_tools(handler)
+    item = {"namespace": "hermes", "tool": "start_work", "arguments": arguments}
+    with pytest.raises(RuntimeError, match="Codex start_work"):
+        inference._dynamic_semantics(item)
+    assert capsys.readouterr().out.splitlines() == [
+        f'[codex-start-refusal] {{"refusal":"{reason}","version":1}}'
+    ]
+    assert not handler.starts
+    item["arguments"] = {"objective": "x" * 321}
+    assert inference._dynamic_semantics(item)[0] == "start_work"
+    assert not capsys.readouterr().out
+
+
+def test_start_refusal_is_not_repeated_by_the_matching_request(capsys):
+    from hermes_realtime.providers.codex_app_server import _TurnRouting
+
+    inference = CodexAppServerStreamingInference(model="gpt-5.6-terra", effort="low")
+    inference.bind_work_tools(FakeWorkToolHandler())
+    identity = ("thread", "turn")
+    inference._turn_routing[identity] = _TurnRouting()
+    item = {"namespace": "hermes", "tool": "start_work", "arguments": {"objective": "x" * 322}}
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="objective is invalid") as error:
+            inference._dynamic_semantics(item, turn_identity=identity)
+        inference._mark_turn_failure(identity, error.value)
+    assert len(capsys.readouterr().out.splitlines()) == 1
+
+
+def test_unavailable_start_handler_reports_no_objective(capsys):
+    inference = CodexAppServerStreamingInference(model="gpt-5.6-terra", effort="low")
+    with pytest.raises(RuntimeError, match="work tools are unavailable"):
+        inference._dynamic_semantics({
+            "namespace": "hermes", "tool": "start_work", "arguments": {"objective": "private"},
+        })
+    assert capsys.readouterr().out.splitlines() == [
+        '[codex-start-refusal] {"refusal":"unavailable","version":1}'
+    ]
