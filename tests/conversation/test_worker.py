@@ -358,8 +358,10 @@ def action_executor_probe() -> tuple[
     async def cancel_foreground_if(
         self: ConversationUpdateExecutor,
         turn_id: str,
+        *,
+        finish_word: bool = True,
     ) -> bool:
-        del self
+        del self, finish_word
         if foreground.active_turn_id != turn_id or not foreground.foreground_active:
             return False
         foreground.foreground_active = False
@@ -2352,8 +2354,10 @@ async def test_cancelled_echo_promotion_resets_reusable_binding_state() -> None:
     async def blocked_cancel_if(
         self: ConversationUpdateExecutor,
         turn_id: str,
+        *,
+        finish_word: bool = True,
     ) -> bool:
-        del self, turn_id
+        del self, turn_id, finish_word
         cancellation_started.set()
         await release_cancellation.wait()
         return True
@@ -2427,8 +2431,10 @@ async def test_cancelled_speech_start_cannot_admit_stale_transcript() -> None:
     async def blocked_cancel_if(
         self: ConversationUpdateExecutor,
         turn_id: str,
+        *,
+        finish_word: bool = True,
     ) -> bool:
-        del self, turn_id
+        del self, turn_id, finish_word
         cancellation_started.set()
         await release_cancellation.wait()
         return True
@@ -2467,8 +2473,10 @@ async def test_failed_barge_in_cancellation_cannot_admit_transcript() -> None:
     async def failing_cancel_if(
         self: ConversationUpdateExecutor,
         turn_id: str,
+        *,
+        finish_word: bool = True,
     ) -> bool:
-        del self, turn_id
+        del self, turn_id, finish_word
         raise RuntimeError("foreground cancellation failed")
 
     executor.cancel_foreground_if = MethodType(  # type: ignore[method-assign]
@@ -3943,9 +3951,11 @@ async def test_capture_keeps_only_naturally_settled_exact_speech_authority(
             await speech.respond("successor_speech", Transcript("Synthetic next", final=True))
 
     if not echo:
-        async def settle_before_cancel(self, turn_id):
+        async def settle_before_cancel(self, turn_id, *, finish_word=True):
             await settle()
-            return await ConversationUpdateExecutor.cancel_foreground_if(self, turn_id)
+            return await ConversationUpdateExecutor.cancel_foreground_if(
+                self, turn_id, finish_word=finish_word
+            )
         executor.cancel_foreground_if = MethodType(settle_before_cancel, executor)
     transcriber = CapturingPartialThenFinalTranscriber()
     worker = ConversationSessionWorker(

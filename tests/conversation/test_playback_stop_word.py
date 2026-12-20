@@ -634,12 +634,13 @@ async def _start_speaking(stack: _Stack) -> None:
     assert len(stack.inference.requests) == 1
 
 
-async def _assert_stopped_without_a_turn(stack: _Stack, task: object) -> None:
+async def _assert_stopped_without_a_turn(
+    stack: _Stack, task: object, *, finishes_word: bool = False
+) -> None:
     # Bounded: speech that was not silenced would hold its gated playback forever.
     await asyncio.wait_for(stack.worker.wait_for_responses(), timeout=2)
-    # Speech stopped exactly as a barge-in stops it.
     assert stack.executor.foreground_active is False
-    assert len(stack.playback.barge_in_turn_ids) == 1
+    assert len(stack.playback.barge_in_turn_ids) == int(finishes_word)
     # No model turn, so no cancel selection; the task was never touched.
     assert len(stack.inference.requests) == 1
     assert stack.context.snapshot().active_tasks == (task,)
@@ -677,7 +678,7 @@ async def test_spoken_stop_during_playback_leaves_a_running_task_running(
         await _start_speaking(stack)
 
         await stack.speak()
-        await _assert_stopped_without_a_turn(stack, task)
+        await _assert_stopped_without_a_turn(stack, task, finishes_word=bool(partials))
         await _assert_next_spoken_utterance_is_a_turn(stack, task)
 
 
@@ -715,7 +716,7 @@ async def test_consumed_stop_word_does_not_resume_the_interrupted_reply(
         assert stack.playback.played == [first, second]
 
         await stack.speak()
-        await _assert_stopped_without_a_turn(stack, task)
+        await _assert_stopped_without_a_turn(stack, task, finishes_word=bool(partials))
 
         # Nothing replayed the unheard suffix, and the stop word closed its resume window.
         assert stack.playback.played == [first, second]
