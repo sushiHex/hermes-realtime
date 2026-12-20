@@ -10,6 +10,9 @@ measured. The last four tables record debts and are meant to shrink (ADR 0007).
 # of the prefix as text to write: a helper called from ten places counts once, where it prints.
 # Line numbers are deliberately absent, so moving code does not change the table.
 EMIT_SITES: dict[str, dict[str, int]] = {
+    "codex-catalog-refusal": {
+        "src/hermes_realtime/providers/codex_app_server.py": 1,
+    },
     "codex-dynamic-shape": {
         "src/hermes_realtime/providers/codex_app_server.py": 1,
     },

@@ -733,6 +733,13 @@ class _RetryBoundary:
     advisories: int = 0
 
 
+def _refuse_catalog_entry(reason: str) -> NoReturn:
+    try:
+        raise RuntimeError(reason)
+    finally:
+        print('[codex-catalog-refusal] {"refusal":"invalid_entry","version":1}', flush=True)
+
+
 class CodexAppServerStreamingInference:
     """Stream speakable segments from a persistent subscription-authenticated server."""
 
@@ -1030,7 +1037,7 @@ class CodexAppServerStreamingInference:
     @staticmethod
     def _parse_model_option(value: object) -> CodexModelOption:
         if type(value) is not dict:
-            raise RuntimeError("Codex model catalog entry is invalid")
+            _refuse_catalog_entry("Codex model catalog entry is invalid")
         model = value.get("model")
         display_name = value.get("displayName")
         description = value.get("description")
@@ -1051,24 +1058,28 @@ class CodexAppServerStreamingInference:
             or type(default_effort) is not str
             or default_effort not in _REASONING_EFFORTS
             or type(efforts) is not list
-            or not 1 <= len(efforts) <= len(_REASONING_EFFORTS)
+            or not 1 <= len(efforts) <= 32
         ):
-            raise RuntimeError("Codex model catalog entry is invalid")
-        supported: list[str] = []
+            _refuse_catalog_entry("Codex model catalog entry is invalid")
+        advertised: list[str] = []
         for option in efforts:
             if type(option) is not dict:
-                raise RuntimeError("Codex model effort option is invalid")
+                _refuse_catalog_entry("Codex model effort option is invalid")
             effort = option.get("reasoningEffort")
-            if type(effort) is not str or effort not in _REASONING_EFFORTS:
-                raise RuntimeError("Codex model effort option is invalid")
-            supported.append(effort)
+            if type(effort) is not str or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", effort):
+                _refuse_catalog_entry("Codex model effort option is invalid")
+            advertised.append(effort)
+        if len(set(advertised)) != len(advertised):
+            _refuse_catalog_entry("Codex model effort options are invalid")
+        # New provider options must neither disable the picker nor become selectable.
+        supported = [name for name in advertised if name in _REASONING_EFFORTS]
         # Codex 0.145 omits `none` from model/list even though these GPT-5.6
         # models accept it. Keep the exception explicit and runtime-probed;
         # older models remain strictly catalog-defined.
         if model in _VERIFIED_NONE_EFFORT_MODELS and "none" not in supported:
             supported.insert(0, "none")
-        if len(set(supported)) != len(supported) or default_effort not in supported:
-            raise RuntimeError("Codex model effort options are invalid")
+        if default_effort not in supported:
+            _refuse_catalog_entry("Codex model effort options are invalid")
         return CodexModelOption(
             model=model,
             display_name=display_name,
@@ -3467,9 +3478,12 @@ class CodexAppServerStreamingInference:
                 "Respond to the final user message in this JSON conversation snapshot. "
             )
             + "Earlier assistant messages represent only speech confirmed delivered. "
-            "host_speech_message_indices identifies historical host status observations, "
-            "never current-state authority or permission. "
-            'An assistant message with "interrupted": true was cut off after its text, and '
+            + (
+                "host_speech_message_indices identifies historical host status observations, "
+                "never current-state authority or permission. "
+                if host_indices else ""
+            )
+            + 'An assistant message with "interrupted": true was cut off after its text, and '
             "the user may not have heard the rest. "
             "Interpret continuation wording "
             "from the full conversation rather than a fixed phrase list. "
