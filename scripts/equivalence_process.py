@@ -112,16 +112,22 @@ _ROLLOVER_FIELDS: tuple[tuple[str, frozenset[str]], ...] = (
 )
 
 
-def _valid_rollover_state(value: Any) -> bool:
+_RETRY_INTERVALS = ((0.1, "lt100ms"), (0.5, "lt500ms"), (2, "lt2s"), (5, "lt5s"), (30, "lt30s"))
+_RETRY_BUCKETS = frozenset({"na", "ge30s", *(tag for _, tag in _RETRY_INTERVALS)})
+_RETRY_FIELDS = (*_ROLLOVER_FIELDS, ("elapsed", _RETRY_BUCKETS))
+
+
+def _valid_rollover_state(value: Any, *, retry: bool = False) -> bool:
     """Accept only ``unavailable`` or every declared field, in order, from its closed set."""
     if type(value) is not str:
         return False
     if value == "unavailable":
         return True
     parts = value.split(",")
-    if len(parts) != len(_ROLLOVER_FIELDS):
+    fields = _RETRY_FIELDS if retry else _ROLLOVER_FIELDS
+    if len(parts) != len(fields):
         return False
-    for part, (name, allowed) in zip(parts, _ROLLOVER_FIELDS, strict=True):
+    for part, (name, allowed) in zip(parts, fields, strict=True):
         key, separator, token = part.partition("=")
         if key != name or separator != "=" or token not in allowed:
             return False
@@ -169,7 +175,7 @@ def _owned_close_diagnostic(
         if (close_boundary == "rollover_settlement.timed_out"
                 and type(rollover_first) is str and _valid_rollover_state(rollover_first)):
             value["rolloverFirst"] = rollover_first
-            if type(rollover_retry) is str and _valid_rollover_state(rollover_retry):
+            if type(rollover_retry) is str and _valid_rollover_state(rollover_retry, retry=True):
                 value["rolloverRetry"] = rollover_retry
     return value
 
@@ -199,7 +205,8 @@ def _valid_owned_close_diagnostic(value: Any) -> bool:
                 value["closeBoundary"] == "rollover_settlement.timed_out"
                 and _valid_rollover_state(value["rolloverFirst"])
             ))
-            and ("rolloverRetry" not in value or _valid_rollover_state(value["rolloverRetry"])))
+            and ("rolloverRetry" not in value
+                 or _valid_rollover_state(value["rolloverRetry"], retry=True)))
 
 
 def _bind_owned_close_diagnostic(error: BaseException, value: dict[str, str] | None) -> None:

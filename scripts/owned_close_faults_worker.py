@@ -8,6 +8,7 @@ import sys
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from hermes_realtime.production_observation import (
@@ -17,6 +18,7 @@ from hermes_realtime.production_observation import (
 )
 from scripts.equivalence_process import (
     _LAUNCHER_COMPONENTS,
+    _RETRY_INTERVALS,
     _ROLLOVER_FRAMES,
     _ROLLOVER_MAX_AHEAD,
     _ROLLOVER_RESULTS,
@@ -94,6 +96,19 @@ def _rollover_state(running: Any) -> str:
         return _runtime_rollover_state(providers[-1])
     except BaseException:
         return "unavailable"
+
+
+def _retry_snapshot(running: Any, first_at: float | None) -> str:
+    """Bound the interval between snapshots, including cleanup, not SQL latency."""
+    state = _rollover_state(running)
+    if state == "unavailable":
+        return state
+    bucket = "na"
+    if first_at is not None:
+        with suppress(BaseException):
+            elapsed = monotonic() - first_at
+            bucket = next((tag for limit, tag in _RETRY_INTERVALS if elapsed < limit), "ge30s")
+    return f"{state},elapsed={bucket}"
 
 
 def _thread_frame(owner: Any, owner_type: type[Any]) -> str:
@@ -223,6 +238,7 @@ class _CloseFault:
 
     async def drive(self, composition: Any, running: Any) -> None:
         tasks: list[asyncio.Task[None]] = []
+        first_at: float | None = None
         phase = "close_first"
         try:
             if self.retry:
@@ -302,6 +318,8 @@ class _CloseFault:
             if self.close_boundary == "launcher.failed":
                 self.launcher_remaining = _remaining_launcher_components(running)
             if self.close_boundary == "rollover_settlement.timed_out":
+                with suppress(BaseException):
+                    first_at = monotonic()
                 self.rollover_first = _rollover_state(running)
             self._failed(phase, error)
             raise
@@ -318,7 +336,7 @@ class _CloseFault:
                         # After the retry returns or raises: a real close-stage
                         # interval past the first snapshot, so progress shows (#634).
                         if self.close_boundary == "rollover_settlement.timed_out":
-                            self.rollover_retry = _rollover_state(running)
+                            self.rollover_retry = _retry_snapshot(running, first_at)
             except BaseException as error:
                 self._failed("close_cleanup", error)
                 raise

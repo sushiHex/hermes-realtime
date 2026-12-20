@@ -231,7 +231,12 @@ def _rollover_composition(records, calls, runtime, on_retry):
 
 
 @pytest.mark.asyncio
-async def test_first_and_retry_rollover_state_reach_the_parent_message(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("elapsed", "bucket"), [
+    (0.05, "lt100ms"), (0.25, "lt500ms"), (0.5, "lt2s"), (2, "lt5s"), (5, "lt30s"), (30, "ge30s"),
+])
+async def test_first_and_retry_rollover_state_reach_the_parent_message(
+    tmp_path, monkeypatch, elapsed, bucket,
+):
     from hermes_realtime.evidence.models import StoreDisposition
     from scripts.equivalence_process import _archived_failure_message
     from scripts.equivalence_worker import _failure_observation
@@ -269,6 +274,8 @@ async def test_first_and_retry_rollover_state_reach_the_parent_message(tmp_path,
 
     from scripts import owned_close_faults_worker as worker
 
+    times = iter((10.0, 10.0 + elapsed))
+    monkeypatch.setattr(worker, "monotonic", lambda: next(times))
     real_state = worker._rollover_state
 
     def recording_state(value):
@@ -300,6 +307,7 @@ async def test_first_and_retry_rollover_state_reach_the_parent_message(tmp_path,
         "ahead=out,death=none,writer_frame=wait,spool_frame=na"
     )
     assert states == [first, retry]
+    retry += f",elapsed={bucket}"
     value = _failure_observation("owned_close_faults", cleanup, 120)
     assert value["diagnostic"] == {
         "stage": "ordinary_consented.close_first", "exceptionClass": "RuntimeError",
@@ -312,10 +320,16 @@ async def test_first_and_retry_rollover_state_reach_the_parent_message(tmp_path,
         f" [rollover first: {first}] [rollover retry: {retry}]"
     )
     assert "private" not in message
+    for key, bad in (("rolloverRetry", retry.replace(bucket, "private")),
+                     ("rolloverFirst", retry)):
+        malformed = {**value, "diagnostic": {**value["diagnostic"], key: bad}}
+        assert _archived_failure_message("owned_close_faults", malformed).endswith(
+            "malformed diagnostics"
+        )
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("broken", ["snapshot", "validator", "binder"])
+@pytest.mark.parametrize("broken", ["snapshot", "validator", "binder", "clock"])
 async def test_a_failing_rollover_diagnostic_never_changes_the_raised_error(
     tmp_path, monkeypatch, broken,
 ):
@@ -333,6 +347,8 @@ async def test_a_failing_rollover_diagnostic_never_changes_the_raised_error(
     if broken == "snapshot":
         # Reading the runtime itself fails: the snapshot degrades to unavailable.
         del runtime._writer
+    elif broken == "clock":
+        monkeypatch.setattr(worker, "monotonic", explode)
     elif broken == "validator":
         monkeypatch.setattr(worker, "_valid_rollover_state", explode)
         monkeypatch.setattr(process, "_valid_rollover_state", explode)
