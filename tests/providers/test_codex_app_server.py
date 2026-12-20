@@ -4432,6 +4432,7 @@ async def test_codex_turn_selects_one_search_or_work_route_at_first_admission(
     ],
 )
 async def test_codex_invalid_dynamic_semantics_fail_before_handler(
+    capsys,
     tool: str,
     arguments: dict[str, object],
 ) -> None:
@@ -4454,6 +4455,12 @@ async def test_codex_invalid_dynamic_semantics_fail_before_handler(
     assert handler.starts == []
     assert handler.cancels == []
     assert handler.exact_cancels == []
+    if tool == "start_work":
+        lines = capsys.readouterr().err.splitlines()
+        route, = [json.loads(line.removeprefix("[codex-turn-route] ")) for line in lines
+                  if line.startswith("[codex-turn-route] ")]
+        assert route["hostProposals"] == 0
+        assert route["selection"] == "none"
     await inference.close()
 
 

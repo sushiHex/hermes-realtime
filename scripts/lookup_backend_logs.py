@@ -65,14 +65,34 @@ _CODEX_OUTPUT_REFUSALS = frozenset({
 })
 
 
-def _codex_output_refusal_category(raw: bytes) -> str:
+_PROPOSAL_MARKERS = {
+    b"[task-proposal] ": ("task_proposal_", "count", "category", frozenset({
+        "binding_changed", "binding_closed", "media_changed", "stale_readback_completion",
+        "readback_not_exact", "cancel_readback_not_exact", "intervening_speech",
+        "intervening_input", "cancel_confirmation_not_clean", "cancel_target_ineligible",
+        "stale_confirmation_input", "expired", "use_confirmation_card",
+        "spoken_confirmation_not_ready", "cancel_unfrozen_confirmation", "automatic_unavailable",
+        "invalid_cancel_question", "no_binding", "pending_proposal", "identity_capacity",
+        "cancel_offered", "invalid_proposal", "offered", "automatic_selected", "binding_refused",
+        "cancel_consumed", "automatic_consumed", "consumed", "declined",
+    })),
+    b"[codex-output-refusal] ": (
+        "codex_output_refusal_", "version", "refusal", _CODEX_OUTPUT_REFUSALS,
+    ),
+    b"[codex-start-refusal] ": ("codex_start_refusal_", "version", "refusal", frozenset({
+        "shape", "type", "empty", "length", "private_reference", "unavailable",
+    })),
+}
+
+
+def _marker_category(raw: bytes, unit: str, field: str, allowed: frozenset[str]) -> str:
     value = json.loads(raw, object_pairs_hook=_unique_fields)
-    if (type(value) is not dict or set(value) != {"version", "refusal"}
-            or type(value["version"]) is not int or value["version"] != 1
-            or type(value["refusal"]) is not str
-            or value["refusal"] not in _CODEX_OUTPUT_REFUSALS):
-        raise ValueError("invalid Codex output refusal diagnostic")
-    return "codex_output_refusal_" + value["refusal"]
+    if (type(value) is not dict or set(value) != {unit, field}
+            or type(value[unit]) is not int or value[unit] != 1
+            or type(value[field]) is not str
+            or value[field] not in allowed):
+        raise ValueError("invalid category diagnostic")
+    return str(value[field])
 
 
 def _codex_turn_route(raw: bytes) -> dict[str, Any]:
@@ -201,12 +221,13 @@ class CappedCapture:
                 item["count"] = min(1000000, item["count"] + 1)
                 item["last_ns"] = now
                 return
-        codex_prefix = b"[codex-output-refusal] "
-        if raw.startswith(codex_prefix):
+        for prefix, (label, unit, field, reasons) in _PROPOSAL_MARKERS.items():
+            if not raw.startswith(prefix):
+                continue
             try:
-                name = _codex_output_refusal_category(raw[len(codex_prefix):])
+                name = label + _marker_category(raw[len(prefix):], unit, field, reasons)
             except (ValueError, TypeError, RecursionError):
-                name = "codex_output_refusal_invalid"
+                name = label + "invalid"
             item = self.categories.setdefault(name, {"count": 0, "first_ns": now, "last_ns": now})
             item["count"] = min(1000000, item["count"] + 1)
             item["last_ns"] = now

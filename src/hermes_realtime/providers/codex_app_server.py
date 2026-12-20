@@ -21,7 +21,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn, Protocol, cast
+from typing import TYPE_CHECKING, Literal, NoReturn, Protocol, cast
 
 from hermes_realtime import __version__, json_limits
 from hermes_realtime.conversation.context import ConversationContextSnapshot
@@ -731,6 +731,19 @@ class _RetryBoundary:
     item_activity: bool = False
     terminal: bool = False
     advisories: int = 0
+
+
+def _report_start_refusal(
+    reason: Literal["shape", "type", "empty", "length", "private_reference", "unavailable"],
+    *, report: bool,
+) -> None:
+    if report:
+        print(
+            "[codex-start-refusal] " + json.dumps(
+                {"refusal": reason, "version": 1}, separators=(",", ":"),
+            ),
+            flush=True,
+        )
 
 
 def _refuse_catalog_entry(reason: str) -> NoReturn:
@@ -2736,25 +2749,16 @@ class CodexAppServerStreamingInference:
         self, value: Mapping[str, object], *, turn_identity: _TurnIdentity | None = None,
     ) -> tuple[str, str, dict[str, object], str]:
         tool = self._exact_string(value.get("tool"), "dynamic tool name")
+        # A rejected lifecycle item can be followed by the matching server request.
+        routing = self._turn_routing.get(turn_identity) if turn_identity is not None else None
+        report = (routing is None or not routing.failure.is_set()) and (
+            turn_identity is None or turn_identity[0] not in self._pending_thread_routing_errors
+        )
         if tool not in _DYNAMIC_TOOL_NAMES:
-            routing = self._turn_routing.get(turn_identity) if turn_identity is not None else None
-            self._refuse_model_control(
-                "Codex dynamic tool is not allowlisted",
-                report=(routing is None or not routing.failure.is_set()) and (
-                    turn_identity is None
-                    or turn_identity[0] not in self._pending_thread_routing_errors
-                ),
-            )
+            self._refuse_model_control("Codex dynamic tool is not allowlisted", report=report)
         namespace = value.get("namespace")
         if type(namespace) is not str or namespace != "hermes":
-            routing = self._turn_routing.get(turn_identity) if turn_identity is not None else None
-            self._refuse_model_control(
-                "Codex dynamic tool namespace is prohibited",
-                report=(routing is None or not routing.failure.is_set()) and (
-                    turn_identity is None
-                    or turn_identity[0] not in self._pending_thread_routing_errors
-                ),
-            )
+            self._refuse_model_control("Codex dynamic tool namespace is prohibited", report=report)
         arguments = self._exact_mapping(value.get("arguments"), "dynamic tool arguments")
         if tool == "search_knowledge":
             if set(arguments) != {"query"}:
@@ -2772,18 +2776,25 @@ class CodexAppServerStreamingInference:
                 raise RuntimeError("Codex knowledge search is unavailable")
         elif tool == "start_work":
             if set(arguments) != {"objective"}:
+                _report_start_refusal("shape", report=report)
                 raise RuntimeError("Codex start_work arguments are invalid")
             objective = arguments.get("objective")
             handler = self._work_tool_handler
             if handler is None:
+                _report_start_refusal("unavailable", report=report)
                 raise RuntimeError("Codex work tools are unavailable")
             maximum = min(handler.max_objective_chars, MAX_TASK_PROPOSAL_OBJECTIVE_CHARS)
-            if (
-                type(objective) is not str
-                or not objective.strip()
-                or len(objective) > maximum
-                or _PRIVATE_AUTHORITY.search(objective) is not None
-            ):
+            if type(objective) is not str:
+                _report_start_refusal("type", report=report)
+                raise RuntimeError("Codex start_work objective is invalid")
+            if not objective.strip():
+                _report_start_refusal("empty", report=report)
+                raise RuntimeError("Codex start_work objective is invalid")
+            if len(objective) > maximum:
+                _report_start_refusal("length", report=report)
+                raise RuntimeError("Codex start_work objective is invalid")
+            if _PRIVATE_AUTHORITY.search(objective) is not None:
+                _report_start_refusal("private_reference", report=report)
                 raise RuntimeError("Codex start_work objective is invalid")
         elif tool == "cancel_work" and turn_identity is not None and (
             self._advertised_cancel_choices.get(turn_identity[0])

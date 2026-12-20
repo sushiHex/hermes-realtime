@@ -1098,9 +1098,10 @@ async def test_spoken_decline_then_confirm_stops_only_the_named_run(choice: int)
     proposals.bind("participant", 1)
     synth = SegmentSynthesizer()
     nomination = HostCancelRequest(target=f"choice_{choice}")
+    inference = Nominations(nomination, "Okay.", nomination, "The earlier run found three records.")
     speech = StreamingSpeechLoop(
         context=runtime.context, foreground=ForegroundTurnCoordinator(),
-        inference=Nominations(nomination, "Okay.", nomination),
+        inference=inference,
         synthesizer=synth, playback=RecordingPlayback(), ledger=DeliveredSpeechLedger(),
         task_cancellation=runtime.surface, task_proposals=proposals,
     )
@@ -1142,9 +1143,23 @@ async def test_spoken_decline_then_confirm_stops_only_the_named_run(choice: int)
             assert runtime.surface.natural_cancel_target() == tasks[other]
             assert runtime.stub.runs[runs[other]].status == "running"
             assert not runtime.stub.runs[runs[other]].terminal_ready.is_set()
+            finding = f"The {names[other]} run found three records."
+            runtime.stub.terminal_text = finding
             runtime.stub.complete(run_id=runs[other], status="completed")
             finished = await runtime.controller.next_completion()
             assert (finished.task_id, finished.status) == (tasks[other], "completed")
+
+            recall = f"What did {names[other]} find?"
+            await _say(speech, proposals, recall, "recall")
+            request = inference.calls[-1]
+            assert request.messages[-1].text == recall
+            assert [
+                (result.task_id, result.objective, result.status, result.text)
+                for result in request.recent_task_results
+                if result.status == "completed"
+            ] == [(tasks[other], f"Inspect {names[other]}", "completed", finding)]
+            assert not proposals.has_pending
+            assert len(runtime.stub.posts) == 2
             assert runtime.stub.stopped_run_ids == [runs[target]]
     finally:
         proposals.close_binding()

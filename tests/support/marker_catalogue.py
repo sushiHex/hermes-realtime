@@ -10,6 +10,9 @@ measured. The last four tables record debts and are meant to shrink (ADR 0007).
 # of the prefix as text to write: a helper called from ten places counts once, where it prints.
 # Line numbers are deliberately absent, so moving code does not change the table.
 EMIT_SITES: dict[str, dict[str, int]] = {
+    "codex-start-refusal": {
+        "src/hermes_realtime/providers/codex_app_server.py": 1,
+    },
     "codex-catalog-refusal": {
         "src/hermes_realtime/providers/codex_app_server.py": 1,
     },
@@ -1165,8 +1168,14 @@ READERS: dict[str, dict[str, int]] = {
         "scripts/real_hermes_api_gate.py": 1,
         "scripts/rehearse_desktop_mvp.py": 1,
     },
+    "task-proposal": {
+        "scripts/lookup_backend_logs.py": 1,
+    },
+    "codex-start-refusal": {
+        "scripts/lookup_backend_logs.py": 1,
+    },
     "codex-output-refusal": {
-        "scripts/lookup_backend_logs.py": 2,
+        "scripts/lookup_backend_logs.py": 1,
     },
     "codex-turn-route": {
         "scripts/lookup_backend_logs.py": 2,
