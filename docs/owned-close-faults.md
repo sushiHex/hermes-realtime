@@ -1,6 +1,6 @@
 # Owned-close fault qualification
 
-[Collaborator guide](README.md) · [Implementation status](implementation-status.md)
+[Project hub](../README.md#documentation) · [Implementation status](implementation-status.md)
 
 The `owned_close_faults` producer qualifies retained close ownership after two
 completed synthetic conversations through the real HTTP, LiveKit, and host

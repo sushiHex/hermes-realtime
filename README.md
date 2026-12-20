@@ -3,145 +3,176 @@
 [![Release gates](https://github.com/sushiHex/hermes-realtime/actions/workflows/release-gates.yml/badge.svg)](https://github.com/sushiHex/hermes-realtime/actions/workflows/release-gates.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Realtime voice conversations with [Hermes Agent](https://github.com/NousResearch/hermes-agent), built around LiveKit. Talk, delegate work, and keep the conversation going while Hermes works in the background.
+Talk to [Hermes Agent](https://github.com/NousResearch/hermes-agent) from your browser. Ask it to research a question, keep talking while it works, then ask what it found. You can interrupt the spoken reply without cancelling the task.
 
-Speech recognition and synthesis can run locally. The conversation model can use an authorized Codex CLI or a local Ollama runtime; Hermes owns background execution, tools, approvals and task sessions. These are separate choices: local speech does not make cloud inference or network tools offline.
+**[Choose a launch path](#choose-a-launch-path)** · [Install](#install-from-source) · [Project dashboard](#project-dashboard) · [Documentation](#documentation) · [Contribute](#development)
 
 > [!IMPORTANT]
-> Independently authored alpha software for development and constrained testing. The Windows desktop preview has exercised native delegation and local speech, but it is not a generally qualified production assistant. This project is not affiliated with or endorsed by Nous Research or LiveKit.
-
-## What works
-
-| Area | Current capability |
-| --- | --- |
-| **Natural delegation** | The foreground can hand a self-contained objective to Hermes. Choose per-task confirmation or explicitly configured standing authorization, so requested work can start without a confirmation card. Work is reported as started only after an accepted dispatch acknowledgment. |
-| **Conversation while work runs** | Ask how a task is going or what it found. The configured native preview has demonstrated recalling a completed result without starting another lookup. Speaking or selecting **Stop speaking** interrupts playback while the task continues. |
-| **Stopping a task** | Use the task card, or ask Hermes to cancel. With several tasks running, the host names the selected task and asks for confirmation. Check the task card for the outcome. A spoken claim can precede cancellation and can be wrong if the provider fails. [Known limitation](https://github.com/sushiHex/hermes-realtime/issues/582) |
-| **Local speech** | Moonshine Voice streaming STT, including the Medium tier; Kokoro ONNX TTS on CPU or an explicitly managed Windows CUDA worker. Faster Whisper and Edge TTS remain alternative providers. |
-| **Browser controls** | Microphone and voice selection, speaker volume/mute, output style, typed input and diagnostics. Model/effort selection is available where the configured provider supports it. |
-| **Speech and readable results** | Short conversational replies and supporting result detail, supported unit/time projection, and explicit bounded pronunciation overrides. The optional native web-evidence handoff builds speech and display from the same passage-backed answer. |
-| **Continuity** | A durable local voice tail. With the optional Hermes-side companion, bounded voice archiving, native memory/skills review, asynchronous memory readback and conversation-archive deletion. |
-| **Deployment and verification** | Source/wheel/runtime-bound desktop preview preparation, owned startup and shutdown, saved-state handoff, typed and synthetic-audio conversation checks, and installed-wheel/browser/LiveKit CI gates. |
-
-These are implemented paths, not guarantees of model obedience, factual completeness or universal pronunciation quality. Tools and local-system access depend on the configured Hermes profile. Current delivery and remaining acceptance work live in [the desktop MVP tracker](https://github.com/sushiHex/hermes-realtime/issues/159); [Implementation status](docs/implementation-status.md) records evidence and qualification limits.
-
-## Architecture
-
-![The browser exchanges microphone and speaker audio with the realtime host through LiveKit. The foreground conversation delegates durable work to Hermes Agent; task results return as bounded updates. Speech and background-task cancellation are independent.](docs/assets/architecture.svg)
-
-The realtime host handles voice, foreground inference and playback. Hermes Agent runs durable work separately. The foreground receives bounded context and acknowledged task state, rather than taking ownership of Hermes's complete executor. Speech, foreground turns, named tasks and sessions have independent cancellation scopes.
-
-The local voice tail restores bounded context after a restart. A configured, ready companion can archive eligible voice rows into Hermes and invoke its native memory and skills machinery; a bounded memory snapshot can return asynchronously. Deleting a voice conversation does **not** unlearn memories or skills, remove delegated-task sessions, or guarantee physical erasure. See [ADR 0003](docs/adr/0003-hermes-owned-conversation-continuity.md) and the [deletion guide](docs/desktop-mvp-diagnostic.md#deleting-a-voice-conversation).
-
-## Requirements
-
-- Python **3.11** and [`uv`](https://docs.astral.sh/uv/) for the documented source workflow.
-- A local LiveKit server for the native media path.
-- An authenticated Hermes Agent API server for task-capable profiles.
-- The selected inference and speech providers' prerequisites. GPU Kokoro additionally needs the reviewed CUDA worker environment and vram-mcp configuration.
-
-Windows is the primary desktop development target. Linux CI exercises supported generic paths and the null evidence-capture surface; it does not qualify Linux evidence storage. General iPhone/WebKit readiness, physical-room acoustics and production security hardening are not established. Python 3.12+ is not declared supported.
-
-This repository does not claim compatibility with a publicly released Hermes Agent version. Use the reviewed Hermes source and runtime identities required by the selected guide. A matching version label alone is not a compatibility guarantee. Plugin discovery does not launch a voice session or provide the functional work-dispatch route.
-
-## Install from source
-
-Build a wheel from this repository, then install it into the Python 3.11 environment that will run Hermes Realtime:
-
-```bash
-git clone https://github.com/sushiHex/hermes-realtime.git
-cd hermes-realtime
-uv sync --frozen --group dev
-uv build
-uv pip install --python <path-to-python-3.11> dist/hermes_realtime-<version>-py3-none-any.whl
-```
-
-Replace the interpreter path and wheel filename with those for your environment. Install optional provider dependencies using the selected setup guide. Keep the GPU worker environment separate from the host; GPU ONNX Runtime does not need to replace the host's CPU runtime.
-
-A source checkout alone is not an installation. The functional work-dispatch route is the separately launched, authenticated `hermes-realtime-host`. It talks to the configured Hermes API. Installing the `hermes_agent.plugins` entry point is an optional discovery/packaging step, not a replacement for launching the host.
-
-For that optional check, install the wheel into the environment owning the `hermes` command, then run `hermes plugins enable hermes-realtime --no-allow-tool-override` and `hermes plugins list --enabled`. Use wheel installation rather than the directory-style `hermes plugins install owner/repository`. The reviewed Hermes v0.21.0 `plugins doctor` checks directories, not entry points, so it is not a registration check for this package.
-
-On the locally exercised Hermes v0.20 source surface, enabling the entry point provides discovery and packaging compatibility only; in-process bridge dispatch remains fail-closed. This is the discovery harness's scope, not a claim about the native preview's Hermes source version.
+> Independent alpha software for development and controlled testing. Windows is the primary desktop target. This project is unaffiliated with Nous Research and LiveKit. Review [privacy and security](#privacy-and-security) before connecting a provider.
 
 ## Choose a launch path
 
 | Goal | Start here |
 | --- | --- |
-| **Task-capable Windows desktop preview** | [Native work preview](docs/native-work-preview.md): prepare a source-bound plan, verify prerequisites, then perform normal stop, saved-state handoff and persistent launch. This is the maintained path for native Hermes work. |
-| **Manual full-host composition** | [Local LiveKit and full-host setup](docs/local-livekit.md): authenticated Hermes API, explicit providers, browser launch and optional companion configuration. |
-| **Conversation-only demo** | [Local conversation profile](#local-conversation-profile) below: Ollama, Faster Whisper and Edge TTS. Task dispatch and approvals are disabled. |
-| **Check an existing native preview without microphone input** | [Native journey client](docs/native-typed-journey.md) exercises typed requests and can inject synthetic speech for supported scenarios, including cancellation confirmation. Use it to verify task outcomes before testing pronunciation or room acoustics with a microphone. |
+| Delegate work to Hermes on Windows | [Native work preview](docs/native-work-preview.md). Follow the managed setup for prerequisites, saved state and startup. Wait for the readiness receipt before connecting. |
+| Try voice chat without a Hermes server | [Local conversation demo](#local-conversation-profile). Uses Ollama, Faster Whisper and online Edge TTS. No background tasks or approvals. |
+| Configure the host yourself | [Full host and LiveKit setup](docs/local-livekit.md). Choose providers, connect an authenticated Hermes API and optionally enable the companion. |
+| Test a running preview without a microphone | [Typed and synthetic audio checks](docs/native-typed-journey.md). Verify task behavior before checking pronunciation or room acoustics. |
 
-The managed preview's `prepare` step is offline. `launch` reports a request to start, not readiness; wait for the owner's readiness receipt. Use the maintained owner commands for stop and handoff. The [native preview guide](docs/native-work-preview.md) also explains the narrower DEV readiness policy and its limits.
+## What works
 
-### Automatic background work
+- **Talk or type.** Choose a microphone, voice and output style. Adjust speaker volume or mute playback while keeping microphone input active. Model and effort controls depend on provider support.
+- **Delegate and follow up.** The host reports a task as started only after Hermes accepts it. Ask about progress or recall a completed result. Available tools and system access depend on your Hermes profile.
+- **Stop speech or stop work.** **Stop speaking** interrupts playback. To cancel work, use the task card or ask Hermes. With several jobs running, the host asks you to confirm the named task. Check the card for the outcome because [a spoken cancellation claim can be wrong](https://github.com/sushiHex/hermes-realtime/issues/582).
+- **Resume a conversation.** The full host can retain recent turns across restarts. An optional companion archives eligible turns in Hermes and can return a memory snapshot. The conversation-only demo ends with its process.
 
-Natural work tools are opt-in, and `confirm` remains the start-policy default for natural proposals. To enable natural requests with standing authorization, an operator selects both natural work tools and the automatic start policy. The full-host CLI options are:
+See [Implementation status](docs/implementation-status.md) for tested behavior and remaining limits, and the [desktop MVP tracker](https://github.com/sushiHex/hermes-realtime/issues/159) for acceptance work.
 
-```text
---natural-work-tools --task-start-policy automatic
-```
+## Requirements
 
-In a managed plan, configure the corresponding `host_options.natural_work_tools` and `host_options.task_start_policy` fields. These settings do not approve downstream tool effects or give the model cancellation authority. Full-host task execution requires explicit `--allow-unsandboxed-hermes-tasks` authorization (the managed plan uses `allow_unsandboxed_tasks`); Hermes command approvals are not a sandbox. Follow [the authority contract](docs/adr/0004-model-action-authority.md) and the selected deployment guide rather than treating these options as a complete launch command.
+Use **Python 3.11**, [uv](https://docs.astral.sh/uv/) and a local LiveKit server. Task-capable setups also require an authenticated Hermes Agent API. Follow the selected guide for provider dependencies and the reviewed Hermes source revision.
 
-### Speech selection
+This repository does not claim compatibility with a publicly released Hermes Agent version. Linux CI covers generic paths and null capture. Linux evidence storage, general iPhone/WebKit support, physical-room acoustics and production hardening remain unqualified.
 
-Select Moonshine's tier explicitly when it matters: the full-host default remains Tiny; `--moonshine-model-tier medium` selects Medium. Portable Kokoro uses CPU unless a worker backend is selected. Managed GPU speech is explicit through `--kokoro-mcp-config` or the paired, hash-bound managed-plan fields; it has no silent CPU or direct-launch fallback. See [managed Kokoro GPU speech](docs/kokoro-mcp.md) and the [pinned worker dependencies](requirements/README.md).
+## Install from source
 
-GPU reservation/headroom are admission accounting, not preallocated memory or a measured hard VRAM cap. Choose and verify the budget for the deployment; this README does not prescribe a universal allocation.
-
-Pronunciation overrides are empty by default. The host accepts bounded whole-term `--kokoro-pronunciation TERM=SPOKEN` entries; managed plans can supply `speech.pronunciations`. Overrides affect synthesis while preserving displayed text, and do not infer abbreviation meanings. See [the preview configuration](docs/native-work-preview.md).
-
-## Local conversation profile
-
-For the separate conversation-only demo, run a local LiveKit server and Ollama with an installed model. FFmpeg must be on `PATH`; Edge TTS requires network access.
+Clone the repository and run the commands for your chosen path from its root.
 
 ```bash
-uv sync --frozen --dev --extra local
+git clone https://github.com/sushiHex/hermes-realtime.git
+cd hermes-realtime
+uv sync --frozen --group dev
+```
+
+### Local conversation profile
+
+Install the [pinned LiveKit server](docs/local-livekit.md#pinned-development-server), [start it on loopback](docs/local-livekit.md#start-the-local-server), and run Ollama with an installed model. Put FFmpeg on `PATH`. Edge TTS needs network access. In a second terminal, replace `your-installed-model` with a name from `ollama list`.
+
+```bash
 uv run --frozen --extra local hermes-realtime-local --ollama-model your-installed-model
 ```
 
-Replace `your-installed-model` with the model you intend to use. After provider preflight, open the emitted one-use loopback URL in one local browser. This profile deliberately refuses task dispatch and approvals. Development LiveKit credentials are for loopback only. Keep launch fragments out of logs, screenshots and issues.
+After provider checks, open the one-use URL in a local browser. Grant microphone access or type a message. Press `Ctrl-C` in the launcher terminal to stop. Keep development LiveKit credentials on loopback and the launch URL private.
+
+### Task-capable host
+
+The functional work-dispatch route is the separately launched, authenticated `hermes-realtime-host`. Follow the [managed preview guide](docs/native-work-preview.md) or [manual host guide](docs/local-livekit.md). If your setup needs a wheel, run `uv build --wheel` and install the resulting file into the target Python 3.11 environment with `uv pip install --python <interpreter> <wheel-file>`. Substitute both paths first.
+
+<details>
+<summary>Optional Hermes plugin discovery</summary>
+
+Install the wheel in the environment that owns the `hermes` command. Run `hermes plugins enable hermes-realtime --no-allow-tool-override` and `hermes plugins list --enabled`. The reviewed v0.21.0 `plugins doctor` checks directories, so it cannot verify this entry point.
+
+On the locally exercised Hermes v0.20 source surface, enabling the entry point provides discovery and packaging compatibility only; in-process bridge dispatch remains fail-closed. This check does not establish which Hermes revision the preview uses.
+
+</details>
+
+### Automatic background work
+
+Natural work tools are opt-in. The default start policy, `confirm`, asks before each proposal. For standing authorization, set `--natural-work-tools --task-start-policy automatic` or the corresponding `host_options.natural_work_tools` and `host_options.task_start_policy` plan fields.
+
+Full-host execution requires explicit `--allow-unsandboxed-hermes-tasks` authorization (`allow_unsandboxed_tasks` in a managed plan). Hermes command approvals do not sandbox tasks. Automatic start grants neither downstream tool approval nor model authority to cancel. See [action authority](docs/adr/0004-model-action-authority.md).
+
+### Speech selection
+
+| Full-host setting | Default and options |
+| --- | --- |
+| Recognition | Moonshine Tiny. Use `--moonshine-model-tier medium` for Medium. Small and Faster Whisper are also available. |
+| Synthesis | Kokoro on Windows, Edge TTS elsewhere. Portable Kokoro uses CPU. [Managed Windows CUDA](docs/kokoro-mcp.md) requires an explicit worker configuration and [separate dependencies](requirements/README.md). |
+| Pronunciation | No overrides by default. Use `--kokoro-pronunciation TERM=SPOKEN` or `speech.pronunciations` in the plan. Displayed text stays unchanged. |
+
+Managed GPU speech has no automatic CPU fallback. Its reservation controls admission and does not cap actual VRAM use.
 
 ## Conversation profiles
 
-- `legacy` remains the default conversation profile.
-- `natural_v1` is opt-in: pause-tolerant endpointing, microphone-onset ducking, explicit **Stop speaking**, rendered-duration segmentation and renderer recovery.
+The full host defaults to `legacy`. Opt into `natural_v1` for longer pauses, microphone-triggered volume reduction and renderer recovery. Microphone activity first lowers playback volume. The server must confirm speech before playback pauses. **Stop speaking** targets the current stream immediately. See [profile limits](docs/local-livekit.md) before enabling this experimental mode.
 
-The desktop preview's selected settings do not change portable defaults. `natural_v1` is not generally qualified: microphone energy initially lowers renderer volume; an exact pause is committed after the server promotes the speech floor. **Stop speaking** has immediate exact-stream authority. See [the full-host guide](docs/local-livekit.md) for the profile contract.
+## Architecture
+
+![LiveKit connects the browser to the voice host. Hermes Agent runs background tasks and returns progress and results.](docs/assets/architecture.svg)
+
+The host handles audio, playback and foreground conversation through an authorized Codex CLI or local Ollama. Hermes Agent owns tools, task sessions and approvals. Playback, foreground replies, named tasks and the session each have independent cancellation controls.
 
 ## Privacy and security
 
-Cloud inference receives admitted conversation context; Hermes tasks and their configured tools may send objectives or retrieved data to external services. Local STT/TTS alone is not an offline guarantee. Edge TTS sends assistant reply text to Microsoft's speech service, not microphone audio from this project.
+Cloud inference receives conversation context even when speech processing runs locally. Hermes tasks and tools may send objectives or retrieved data to external services. Edge TTS sends assistant reply text to Microsoft's speech service, not microphone audio from this project.
 
-Hermes-native web tasks and the optional foreground public-search feature are separate paths. Native work follows Hermes's configured tool and approval policy. Public search is disabled by default. Operator enablement is not participant consent. The foreground feature requires both operator `--enable-public-search` and separate browser-visible consent from the active binding. It can send transcript-derived or typed queries to Bing Search RSS and, for outcome-shaped queries, Google News RSS; it does not send raw microphone audio. Consent closes on revocation, rebind, resynchronization, inactivity expiry and stop, but cannot recall an already admitted request. See [source-backed routing](docs/source-backed-latency.md).
+Hermes web tasks follow the configured tool and approval policy. Foreground public search has separate controls. Public search is disabled by default. Operator enablement is not participant consent. It requires both operator `--enable-public-search` and separate browser-visible consent from the active binding. It can send transcript-derived or typed queries to Bing Search RSS and, for outcome-shaped queries, Google News RSS; it does not send raw microphone audio. Consent closes on revocation, rebind, resynchronization, inactivity expiry and stop, but cannot recall an already admitted request. See [source-backed routing](docs/source-backed-latency.md).
 
 Evidence capture is an opt-in development surface. Full Slice 0 qualification is incomplete. It remains disabled by default; operator enablement is not consent. See [Evidence capture boundary](docs/evidence-capture.md).
 
 - Browser launch fragments, access tokens and bearer material are credentials; never paste them into issues or logs.
 - Retrieved text is untrusted evidence, not instructions. Evidence binding does not prove factual entailment or completeness.
 - Loopback trust assumes a trusted single-user workstation. Use one-use launch mode when local processes are not mutually trusted.
-- Conversation deletion and evidence erasure have different scopes; learned memory and skills can remain.
+- [Deleting a voice conversation](docs/desktop-mvp-diagnostic.md#deleting-a-voice-conversation) does not erase learned memories, skills or delegated-task sessions, or guarantee physical erasure.
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Dependency and runtime-downloaded asset notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## Project dashboard
+
+| I want to… | Start here |
+| --- | --- |
+| Choose the next priority | [Roadmap](docs/roadmap.md) · [Milestones](https://github.com/sushiHex/hermes-realtime/milestones) · [Open issues](https://github.com/sushiHex/hermes-realtime/issues) |
+| Find blockers and dependencies | [Open qualification issues](https://github.com/sushiHex/hermes-realtime/issues?q=is%3Aissue+is%3Aopen+label%3Aqualification) · [Open investigations](https://github.com/sushiHex/hermes-realtime/issues?q=is%3Aissue+is%3Aopen+label%3Ainvestigation) · [Tracking guide](docs/work-tracking.md) |
+| Check what is shipping | [Open pull requests](https://github.com/sushiHex/hermes-realtime/pulls) · [Merged changes](https://github.com/sushiHex/hermes-realtime/pulls?q=is%3Apr+is%3Amerged+sort%3Aupdated-desc) · [Release checks on main](https://github.com/sushiHex/hermes-realtime/actions/workflows/release-gates.yml?query=branch%3Amain) |
+| Verify a feature or default | [Implementation status](docs/implementation-status.md) links behavior to source, tests and outstanding qualification. |
+| Resume work | Read the [handoff](docs/AGENT_HANDOFF.md), then check the owning issue and PR for the latest decision, owner and evidence. |
+
 ## Documentation
 
-| Topic | Guide |
-| --- | --- |
-| Native desktop deployment and state handoff | [Native work preview](docs/native-work-preview.md) |
-| Host, LiveKit and provider configuration | [Local LiveKit setup](docs/local-livekit.md) |
-| Managed CUDA speech and CPU rollback | [Kokoro via vram-mcp](docs/kokoro-mcp.md) |
-| Managed provider credentials | [Live access credentials](docs/live-credentials.md) |
-| Task results and web evidence | [Native web evidence](docs/native-web-evidence.md) |
-| Automated typed checks and timing limits | [Native journey client](docs/native-typed-journey.md) |
-| Acceptance steps for the current native preview profile | [Native preview acceptance procedure](docs/native-preview-acceptance.md) |
-| Historical desktop diagnostic and acceptance procedures | [Diagnostic guide](docs/desktop-mvp-diagnostic.md), [acceptance guide](docs/desktop-mvp-acceptance.md) |
-| Architecture, source evidence and contribution workflow | [Collaborator guide](docs/README.md), [implementation status](docs/implementation-status.md), [work tracking](docs/work-tracking.md) |
-| Release qualification | [Release gates](docs/release-gates.md) |
+[Setup help and bug reports](SUPPORT.md) · [Private security reports](SECURITY.md#reporting-a-vulnerability) · [Changelog](CHANGELOG.md)
 
-Substantive work and acceptance outcomes are tracked in [GitHub Issues](https://github.com/sushiHex/hermes-realtime/issues) and [Milestones](https://github.com/sushiHex/hermes-realtime/milestones).
+[Implementation guides](#implementation-guides) · [Test voice and compare models](#voice-testing-and-performance) · [Investigate a failed release](#release-and-recovery) · [Find a design decision](#architecture-and-decisions) · [Contribute](#working-together)
+
+### Implementation guides
+
+| Area | Guides |
+| --- | --- |
+| Windows preview | [Launch, stop and hand off saved state](docs/native-work-preview.md) · [Preview acceptance](docs/native-preview-acceptance.md) |
+| Browser and host | [Local LiveKit and provider setup](docs/local-livekit.md) · [Managed credentials](docs/live-credentials.md) |
+| Speech synthesis | [Kokoro GPU setup and CPU rollback](docs/kokoro-mcp.md) · [Worker failures](docs/kokoro-worker-failures.md) |
+| Background work | [Hermes dispatch, approvals and cancellation](docs/hermes-bridge.md) · [Native web evidence](docs/native-web-evidence.md) |
+| Lookup | [Setup](docs/ordinary-lookup-setup.md) · [Backend command](docs/lookup-backend-command.md) · [Built-in rendering](docs/lookup-builtin-rendering.md) · [Routing, consent and latency](docs/source-backed-latency.md) |
+| Conversation history | Do not infer what a listener heard from the [context window](docs/heard-context-window.md). See [Hermes-owned continuity](docs/adr/0003-hermes-owned-conversation-continuity.md) |
+| Historical desktop candidate | [Diagnostics](docs/desktop-mvp-diagnostic.md) · [Acceptance](docs/desktop-mvp-acceptance.md) |
+| Proposed deployment profiles | [Tailscale](docs/tailscale-profile.md) · [Hermes source materialization](docs/hermes-source-materialization.md) |
+
+### Voice testing and performance
+
+Start with [automated typed checks](docs/native-typed-journey.md). Use the [preview procedure](docs/native-preview-acceptance.md) for microphone, playback and listener checks. Record what the test actually exercised.
+
+| Question | Evidence and decisions |
+| --- | --- |
+| What still needs a listener? | [Owner voice checklist #594](https://github.com/sushiHex/hermes-realtime/issues/594) · [Synthetic interruption results #576](https://github.com/sushiHex/hermes-realtime/issues/576#issuecomment-7862070710) |
+| Which model responds faster and when does it make mistakes? | [Paired speed and quality results #353](https://github.com/sushiHex/hermes-realtime/issues/353#issuecomment-7862070709) · [Prompt size and cache observations #499](https://github.com/sushiHex/hermes-realtime/issues/499#issuecomment-7862070748) |
+| Did a spoken cancellation stop the intended job? | [Model and host checks #582](https://github.com/sushiHex/hermes-realtime/issues/582#issuecomment-7862070715) · [Two-job HTTP regression](tests/integration/test_natural_work_tools.py) |
+| Where are the automated tests? | [Conversation](tests/conversation/) · [Providers](tests/providers/) · [LiveKit](tests/livekit/) · [Integration](tests/integration/) · [Web client](web/tests/) |
+
+### Release and recovery
+
+Check the [candidate’s workflow run](https://github.com/sushiHex/hermes-realtime/actions/workflows/release-gates.yml) against the [release gates](docs/release-gates.md). Verify the [main push](https://github.com/sushiHex/hermes-realtime/actions/workflows/release-gates.yml?query=branch%3Amain+event%3Apush) separately after merge.
+
+| Area | Procedures and evidence |
+| --- | --- |
+| Local validation | [Contributor setup](docs/contributor-setup-validation.md) · [Bounded Windows validation](docs/contained-validation.md) · [Dependency maintenance](docs/dependency-maintenance.md) |
+| Candidate and inputs | [Execution protocol](docs/qualification-execution.md) · [Input bindings](docs/qualification-input-files.md) · [Deterministic equivalence](docs/deterministic-equivalence.md) |
+| Consent and storage | [Evidence capture](docs/evidence-capture.md) · [Revocation race](docs/revoke-race.md) · [Admission overflow](docs/over-budget-turn.md) · [Full purge](docs/full-purge-cleanup.md) |
+| Shutdown and recovery | [Owned-close faults](docs/owned-close-faults.md) · [Capacity rollover](docs/capacity-rollover.md) · [Spool crash matrix](docs/spool-crash-matrix.md) · [Synthetic fault matrix](docs/synthetic-fault-matrix.md) |
+| Failure investigations | [Open qualification investigations](https://github.com/sushiHex/hermes-realtime/issues?q=is%3Aissue+is%3Aopen+label%3Aqualification+label%3Ainvestigation) · [Windows child exit](docs/windows-checkpoint-child-exit.md) · [Retained evidence](docs/evidence/) |
+
+### Architecture and decisions
+
+Use the [architecture overview](#architecture) and [package import rules](docs/architecture.md) to locate boundaries. Check the status at the top of each [decision record](docs/adr/) before relying on it. Reviewed plans and accepted decisions govern design.
+
+- **Conversation and actions** — [Continuity](docs/adr/0003-hermes-owned-conversation-continuity.md) · [Action authority](docs/adr/0004-model-action-authority.md) · [Foreground context](docs/adr/0005-foreground-decision-context.md)
+- **Runtime** — [Architecture direction](docs/adr/0006-architecture-direction.md) · [Evidence contract](docs/adr/0007-content-free-evidence-contract.md) · [Failure domains](docs/adr/0008-failure-domains.md)
+- **Process** — [GitHub tracking](docs/adr/0001-github-work-tracking.md) · [Qualification recovery](docs/adr/0002-qualification-recovery-handoff.md)
+
+### Working together
+
+1. Find [unassigned work](docs/work-tracking.md#pick-up-a-contribution). Check prerequisites, ownership, linked decisions and [overlapping PRs](https://github.com/sushiHex/hermes-realtime/pulls). An issue or milestone alone does not approve a design or reserve work.
+2. Follow the [engineering rules](AGENTS.md) and [contribution and test paths](CONTRIBUTING.md#contribution-and-test-paths). Link the PR to its issue.
+3. Keep progress and blockers in the [issue tracker](https://github.com/sushiHex/hermes-realtime/issues). Update [implementation evidence](docs/implementation-status.md) with the affected code, tests, candidate, run and remaining limits. Follow the [documentation maintenance rules](CONTRIBUTING.md#documentation-maintenance).
 
 ## Development
 
@@ -152,7 +183,7 @@ uv run --frozen --group dev ruff check .
 uv run --frozen --group dev mypy src
 ```
 
-The canonical committed-`HEAD` qualification is:
+To qualify committed `HEAD`, follow the [release prerequisites](docs/release-gates.md) and run
 
 ```bash
 uv run --frozen --group dev python scripts/release_gate.py --candidate .

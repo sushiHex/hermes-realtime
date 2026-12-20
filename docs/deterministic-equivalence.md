@@ -1,6 +1,6 @@
 # Deterministic equivalence
 
-[Collaborator guide](README.md) · [Qualification status](implementation-status.md#qualification-producer-status)
+[Project hub](../README.md#documentation) · [Qualification status](implementation-status.md#qualification-producer-status)
 
 The source-only `deterministic_equivalence` producer compares conversation behavior
 across capture states using the archived candidate's real host, HTTP ingress,

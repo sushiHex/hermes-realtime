@@ -1,6 +1,6 @@
 # Packaged spool crash recovery
 
-[Collaborator guide](README.md) · [Qualification status](implementation-status.md#qualification-producer-status)
+[Project hub](../README.md#documentation) · [Qualification status](implementation-status.md#qualification-producer-status)
 
 The `spool_crash_matrix` producer exercises the 41 governed storage checkpoints
 in both prescribed exit modes: child `os._exit(197)` and parent

@@ -58,8 +58,7 @@ governed by their own terms, and requests carry no project credentials.
 
 `ddgs>=9.5,<10` (locked at `9.14.4`, MIT) is a **required** dependency, so it and its closure —
 `click`, `fake-useragent`, `httpx` with the `brotli`, `http2`, and `socks` extras, `lxml`, and
-`primp` — install with every default install. Their licenses remain their own and are pinned by
-`uv.lock`.
+`primp` — install with every default install. The [lockfile](uv.lock) pins package versions. Each dependency retains its own license.
 
 `ddgs` is **not** used by the production lookup above. `DdgsCurrentFactLookup` is the base class
 that `PublicRssCurrentFactLookup` overrides, and it is instantiated only through
@@ -73,7 +72,7 @@ Optional extras are installed from `uv.lock`; they are not bundled into the Herm
 
 - `edge-tts==7.2.8` declares LGPL-3.0;
 - `phonemizer==3.4.0` declares GPL-3.0-or-later;
-- `moonshine-voice==0.1.0` and `kokoro-onnx==0.6.1` ship MIT license files;
+- `moonshine-voice==0.1.5` and `kokoro-onnx==0.6.1` ship MIT license files;
 - the locked npm and Python dependency closures should be re-audited when lockfiles change.
 
 Installing an optional extra creates a combined runtime environment with those dependencies; it does not relicense Hermes Realtime's source.
@@ -95,7 +94,7 @@ Upstream identifies `kokoro-onnx` as MIT and the Kokoro model as Apache-2.0. The
 
 ### Moonshine v2 English streaming models
 
-The public host selects English `TINY_STREAMING`, `SMALL_STREAMING`, or `MEDIUM_STREAMING` through `moonshine-voice==0.1.0`. Upstream's license states that all streaming speech-to-text models are MIT. The upstream package obtains a download manifest and validates expected size plus CRC32C; Hermes Realtime does **not** independently pin SHA-256 digests for those downloaded files. Reproducible or high-assurance deployments must pre-provision and independently verify the selected model cache rather than treating an upstream manifest fetch as release provenance.
+The public host selects English `TINY_STREAMING`, `SMALL_STREAMING`, or `MEDIUM_STREAMING` through `moonshine-voice==0.1.5`. Upstream's license states that all streaming speech-to-text models are MIT. The upstream package obtains a download manifest and validates expected size plus CRC32C; Hermes Realtime does **not** independently pin SHA-256 digests for those downloaded files. Reproducible or high-assurance deployments must pre-provision and independently verify the selected model cache rather than treating an upstream manifest fetch as release provenance.
 
 ### Faster Whisper
 
