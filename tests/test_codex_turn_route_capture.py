@@ -69,3 +69,24 @@ def test_start_refusal_survives_log_cap_without_echoing_arguments(tmp_path):
         "codex_start_refusal_private_reference": 1, "codex_start_refusal_unavailable": 1,
         "codex_start_refusal_invalid": 5,
     }
+
+
+def test_host_proposal_counts_are_closed_and_separate(tmp_path):
+    capture = CappedCapture(tmp_path / "raw", limit=1)
+    for payload in (
+        '{"category":"pending_proposal","count":1}',
+        '{"category":"automatic_selected","count":1}',
+        '{"category":"private","count":1}',
+        '{"category":"offered","count":true}',
+        '{"category":"offered","count":2}',
+        '{"category":"offered","count":1,"extra":"private"}',
+        '{"category":"private","category":"offered","count":1}',
+        '{"refusal":"offered","version":1}',
+    ):
+        capture.feed(b"[task-proposal] " + payload.encode() + b"\n")
+    facts = capture.finish()
+    assert {k: v["count"] for k, v in facts["categories"].items()} == {
+        "task_proposal_pending_proposal": 1,
+        "task_proposal_automatic_selected": 1,
+        "task_proposal_invalid": 6,
+    }

@@ -81,7 +81,8 @@ satisfies `status`, `recall`, or `conversation` (`journey_turn_tokenless`).
 For a missed dispatch, inspect the stopped preview's result receipt under
 `child_output_metadata.host.categories`. The `codex_start_refusal_*` counts
 record rejected start arguments or an unavailable handler without the objective.
-A rejected proposal can show `selection=none` and zero host proposals. Counts
+The separate `task_proposal_*` counts show host decisions. Selection and
+consumption do not prove dispatch. A rejected proposal can show `selection=none` and zero host proposals. Counts
 span the entire host run. Isolate the scenario before attributing a refusal to
 one request. An absent count does not establish why a task failed to start.
 

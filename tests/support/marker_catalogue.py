@@ -1168,6 +1168,9 @@ READERS: dict[str, dict[str, int]] = {
         "scripts/real_hermes_api_gate.py": 1,
         "scripts/rehearse_desktop_mvp.py": 1,
     },
+    "task-proposal": {
+        "scripts/lookup_backend_logs.py": 1,
+    },
     "codex-start-refusal": {
         "scripts/lookup_backend_logs.py": 1,
     },
