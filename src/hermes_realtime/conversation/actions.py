@@ -599,7 +599,7 @@ class ConversationUpdateExecutor:
             and self._speech._interruption_settled_naturally(authority)
         )
 
-    async def cancel_foreground_if(self, turn_id: str) -> bool:
+    async def cancel_foreground_if(self, turn_id: str, *, finish_word: bool = True) -> bool:
         """Cancel foreground only if ``turn_id`` still owns it."""
 
         if not self._started:
@@ -607,7 +607,7 @@ class ConversationUpdateExecutor:
         if self._closed:
             raise RuntimeError("conversation update executor is closed")
         self._raise_terminal_error()
-        cancelled = await self._speech.cancel_if_active(turn_id)
+        cancelled = await self._speech.cancel_if_active(turn_id, finish_word=finish_word)
         if type(cancelled) is not bool:
             raise TypeError("speech conditional cancellation result must be an exact boolean")
         return cancelled

@@ -6,6 +6,7 @@ medium-streaming model directory and install the local project extra to opt in.
 
 import asyncio
 import hashlib
+import json
 import os
 import wave
 from collections.abc import AsyncIterator, Mapping
@@ -74,6 +75,7 @@ class _Synthesizer:
 @pytest.mark.asyncio
 async def test_native_stop_silences_playback_without_requiring_a_partial(
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     model_dir = os.getenv(MODEL_ENV)
     if not model_dir:
@@ -197,6 +199,14 @@ async def test_native_stop_silences_playback_without_requiring_a_partial(
         assert interrupt_targets == [True]
         assert silenced == ["playback_silenced"]
         assert [kind for kind, _ in source.events].count("clear") == 1
+        stops = [
+            json.loads(line.removeprefix("[speech-stop] "))
+            for line in capsys.readouterr().out.splitlines()
+            if line.startswith("[speech-stop] ")
+        ]
+        assert [(stop["mode"], stop["tail_ms"], stop["faded"]) for stop in stops] == [
+            ("hard", 0, True)
+        ]
         assert response.cancelled()
         assert not speech.foreground_active
         assert len(context.snapshot().messages) == 1
