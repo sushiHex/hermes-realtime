@@ -733,23 +733,17 @@ class _RetryBoundary:
     advisories: int = 0
 
 
-def _refuse_start_work(
+def _report_start_refusal(
     reason: Literal["shape", "type", "empty", "length", "private_reference", "unavailable"],
     *, report: bool,
-) -> NoReturn:
-    try:
-        if reason == "unavailable":
-            raise RuntimeError("Codex work tools are unavailable")
-        field = "arguments" if reason == "shape" else "objective"
-        raise RuntimeError(f"Codex start_work {field} is invalid")
-    finally:
-        if report:
-            print(
-                "[codex-start-refusal] " + json.dumps(
-                    {"refusal": reason, "version": 1}, separators=(",", ":"),
-                ),
-                flush=True,
-            )
+) -> None:
+    if report:
+        print(
+            "[codex-start-refusal] " + json.dumps(
+                {"refusal": reason, "version": 1}, separators=(",", ":"),
+            ),
+            flush=True,
+        )
 
 
 def _refuse_catalog_entry(reason: str) -> NoReturn:
@@ -2782,20 +2776,26 @@ class CodexAppServerStreamingInference:
                 raise RuntimeError("Codex knowledge search is unavailable")
         elif tool == "start_work":
             if set(arguments) != {"objective"}:
-                _refuse_start_work("shape", report=report)
+                _report_start_refusal("shape", report=report)
+                raise RuntimeError("Codex start_work arguments are invalid")
             objective = arguments.get("objective")
             handler = self._work_tool_handler
             if handler is None:
-                _refuse_start_work("unavailable", report=report)
+                _report_start_refusal("unavailable", report=report)
+                raise RuntimeError("Codex work tools are unavailable")
             maximum = min(handler.max_objective_chars, MAX_TASK_PROPOSAL_OBJECTIVE_CHARS)
             if type(objective) is not str:
-                _refuse_start_work("type", report=report)
+                _report_start_refusal("type", report=report)
+                raise RuntimeError("Codex start_work objective is invalid")
             if not objective.strip():
-                _refuse_start_work("empty", report=report)
+                _report_start_refusal("empty", report=report)
+                raise RuntimeError("Codex start_work objective is invalid")
             if len(objective) > maximum:
-                _refuse_start_work("length", report=report)
+                _report_start_refusal("length", report=report)
+                raise RuntimeError("Codex start_work objective is invalid")
             if _PRIVATE_AUTHORITY.search(objective) is not None:
-                _refuse_start_work("private_reference", report=report)
+                _report_start_refusal("private_reference", report=report)
+                raise RuntimeError("Codex start_work objective is invalid")
         elif tool == "cancel_work" and turn_identity is not None and (
             self._advertised_cancel_choices.get(turn_identity[0])
         ):

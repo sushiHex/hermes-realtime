@@ -77,7 +77,11 @@ _SEARCH = {"query": _QUERY}
 
 # Every refusal the decoder can produce: reason -> (line printed, selections, setup).
 # Setup is (objective bound or None for no work handler, direct lookup configured).
-_Row = tuple[str, tuple[dict[str, object], ...], tuple[int | None, bool]]
+def _start_line(category: str) -> str:
+    return f'[codex-start-refusal] {{"refusal":"{category}","version":1}}\n'
+
+
+_Row = tuple[str | tuple[str, ...], tuple[dict[str, object], ...], tuple[int | None, bool]]
 _REFUSALS: dict[str, _Row] = {
     "Codex dynamic tool name must be an exact string": (_NO_LINE, (
         _selection(7, _START), _selection(None, _START), _selection(["start_work"], _START),
@@ -122,15 +126,19 @@ _REFUSALS: dict[str, _Row] = {
     "Codex knowledge search is unavailable": (_NO_LINE, (
         _selection("search_knowledge", _SEARCH),
     ), (_BOUND, False)),
-    "Codex start_work arguments are invalid": (_NO_LINE, (
+    "Codex start_work arguments are invalid": (_start_line("shape"), (
         _selection("start_work", {}),
         _selection("start_work", {"query": _QUERY}),
         _selection("start_work", {"objective": _OBJECTIVE, "task_id": "task_1"}),
     ), (_BOUND, True)),
-    "Codex work tools are unavailable": (_NO_LINE, (
+    "Codex work tools are unavailable": (_start_line("unavailable"), (
         _selection("start_work", _START),
     ), (None, True)),
-    "Codex start_work objective is invalid": (_NO_LINE, (
+    "Codex start_work objective is invalid": (tuple(
+        _start_line(category) for category in (
+            "type", "type", "type", "empty", "empty", "length", "private_reference",
+        )
+    ), (
         _selection("start_work", {"objective": 7}),
         _selection("start_work", {"objective": None}),
         _selection("start_work", {"objective": _Text(_OBJECTIVE)}),
@@ -150,7 +158,10 @@ _REFUSALS: dict[str, _Row] = {
     ), (_BOUND, True)),
 }
 _CASES = [
-    pytest.param(reason, line, selection, setup, id=f"{reason.removeprefix('Codex ')}-{index}")
+    pytest.param(
+        reason, line if isinstance(line, str) else line[index], selection, setup,
+        id=f"{reason.removeprefix('Codex ')}-{index}",
+    )
     for reason, (line, selections, setup) in _REFUSALS.items()
     for index, selection in enumerate(selections)
 ]
@@ -333,3 +344,19 @@ async def test_a_second_selection_in_one_turn_is_answered_with_a_rejection(
         assert call.response_ready.is_set()
     assert capsys.readouterr().out == line
     await inference.close()
+
+
+def test_start_refusal_is_not_repeated_by_the_matching_request(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from hermes_realtime.providers.codex_app_server import _TurnRouting
+
+    inference = _inference()
+    identity = ("thread", "turn")
+    inference._turn_routing[identity] = _TurnRouting()
+    item = _selection("start_work", {"objective": "x" * (_BOUND + 1)})
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="objective is invalid") as error:
+            inference._dynamic_semantics(item, turn_identity=identity)
+        inference._mark_turn_failure(identity, error.value)
+    assert capsys.readouterr().out == _start_line("length")
