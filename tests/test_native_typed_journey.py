@@ -3376,6 +3376,10 @@ def test_a_failed_warmup_fails_the_step_even_when_readiness_arrives_without_it(
 # Stop clip is injected over it on the same microphone track. Controlled synthetic path only.
 
 BARGE_STEP = {"label": "stop", "kind": "speak_barge"}
+BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE = {
+    "stopUserPartialObservedMs", "stopFromWordEndMs", "stopSuppressionToPromotionMs",
+    "stopPromotionToInterruptMs",
+}
 TARGET_PAIR = {"turnId": "target_turn", "turnGeneration": 1}
 FRESH_PAIR = {"turnId": "fresh_turn", "turnGeneration": 1}
 OTHER_PAIR = {"turnId": "other_turn", "turnGeneration": 1}
@@ -3534,7 +3538,9 @@ def test_barge_receipt_is_metadata_only(tmp_path, monkeypatch):
     raw = json.dumps(journey.speak_receipt).lower()
     for private in ("ocean", "stop.", "target_turn", "story"):
         assert private not in raw
-    assert all(type(value) in {bool, int, str} for value in journey.speak_receipt.values())
+    assert all(journey.speak_receipt[key] is None for key in BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE)
+    assert all(type(value) in {bool, int, str} for key, value in journey.speak_receipt.items()
+               if key not in BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE)
 
 
 def test_barge_measures_stop_latency_from_injection_end_on_the_client_clock(
@@ -3546,6 +3552,108 @@ def test_barge_measures_stop_latency_from_injection_end_on_the_client_clock(
     assert receipt["stopLatencyMs"] == 500  # last audio two polls (2 x 250 ms) after the end
     assert receipt["postStopAudioMs"] == 60
     assert receipt["quiescenceObserved"] is True
+
+
+def test_barge_stage_offsets_use_the_audio_meter_clock(tmp_path, monkeypatch):
+    post = barge_post()
+    partial = ("transcript_partial", {"role": "user", "text": "Stop"})
+    post.insert(1, [partial])
+    post[2].insert(0, partial)
+    journey = barge_journey(tmp_path, monkeypatch, post=post, quiesce_audio_polls=2)
+    barge(journey)
+    receipt = journey.speak_receipt
+    assert receipt["stopVadObservedMs"] == 250
+    assert receipt["stopUserPartialObservedMs"] == 500
+    assert receipt["stopInterruptObservedMs"] == 750
+    assert receipt["stopPlaybackSilencedObservedMs"] == 750
+    meter = journey.voice.meter
+    assert receipt["stopCueEndMs"] == round(
+        (meter.entered_at["quiesce"] - meter.entered_at["stop"]) * 1000
+    )
+    assert receipt["stopLatencyMs"] == 500
+
+
+def test_barge_stage_offsets_omit_unattributed_events(tmp_path, monkeypatch):
+    post = barge_post(silenced=False)
+    partial = ("transcript_partial", {"role": "user", "text": "Stop"})
+    pre = barge_pre()
+    pre[0].insert(0, partial)
+    post[0][:0] = [partial, ("playback_silenced", {})]
+    post.append([partial])
+    journey = barge_journey(tmp_path, monkeypatch, pre=pre, post=post)
+    barge(journey)
+    receipt = journey.speak_receipt
+    assert receipt["userPartialAtLeast3Alnum"] and receipt["playbackSilencedObserved"]
+    assert receipt["stopUserPartialObservedMs"] is None
+    assert receipt["stopPlaybackSilencedObservedMs"] is None
+    assert receipt["stopInterruptObservedMs"] == 500
+
+
+def test_barge_stage_offsets_keep_partial_projected_after_interrupt(tmp_path, monkeypatch):
+    post = barge_post()
+    # The worker can confirm the interruption before publishing its partial, then publish
+    # the final later. Observed offsets retain that order even within the same capture.
+    final = post[1].pop(1)
+    post.extend([
+        [("transcript_partial", {"role": "user", "text": "Stop"})],
+        [final],
+    ])
+    journey = barge_journey(tmp_path, monkeypatch, post=post)
+    barge(journey)
+    receipt = journey.speak_receipt
+    assert receipt["stopInterruptObservedMs"] == receipt["stopPlaybackSilencedObservedMs"] == 500
+    assert receipt["stopUserPartialObservedMs"] == 750
+
+
+@pytest.mark.parametrize(("audio_frame", "tail_ms"), [("loud", 0), ("quiet", 250)])
+def test_barge_word_end_uses_submission_completion_and_audio_before_clip_end(
+    tmp_path, monkeypatch, audio_frame, tail_ms,
+):
+    import scripts.native_typed_journey as client
+
+    target, words, _, _, stop_words = client.load_barge_fixtures()
+    loud = b"\x00\x10" * 480
+    quiet = b"\x01\x00" * 480
+    monkeypatch.setattr(client, "load_barge_fixtures", lambda: (
+        target, words, (loud, quiet, quiet), (0, 2), stop_words,
+    ))
+    journey = barge_journey(tmp_path, monkeypatch)
+    meter = journey.voice.meter
+    clock = meter._clock
+    elapsed = 0.0
+    meter._clock = lambda: clock() + elapsed
+
+    class Source(FakeAudioSource):
+        async def capture_frame(self, frame):
+            nonlocal elapsed
+            if meter.window == "stop":
+                if audio_frame == "loud" and frame.data == loud:
+                    meter.observe(fake_frame(8000))
+                elapsed += 0.25
+                if audio_frame == "quiet" and frame.data == quiet:
+                    meter.observe(fake_frame(8000))
+            await super().capture_frame(frame)
+
+    journey.rtc.AudioSource = Source
+    barge(journey)
+    receipt = journey.speak_receipt
+    assert receipt["stopWordEndMs"] == 250
+    assert receipt["stopFromWordEndMs"] == tail_ms
+    assert receipt["stopCueEndMs"] == 500
+    assert receipt["stopLatencyMs"] == 0
+
+
+@pytest.mark.parametrize("suppressed", [False, True])
+def test_barge_uses_separate_server_time_deltas(tmp_path, monkeypatch, suppressed):
+    post = barge_post()
+    if suppressed:
+        post[0].insert(0, ("echo_suppressed", {}))
+    journey = barge_journey(tmp_path, monkeypatch, post=post)
+    barge(journey)
+    receipt = journey.speak_receipt
+    assert receipt["stopSuppressionToPromotionMs"] == (1 if suppressed else None)
+    assert receipt["stopPromotionToInterruptMs"] == 3
+    assert receipt["stopInterruptObservedMs"] - receipt["stopVadObservedMs"] == 250
 
 
 def test_barge_declared_thresholds_are_the_reviewed_values():
@@ -3966,7 +4074,9 @@ def test_barge_flags_a_user_partial_with_three_alphanumerics_and_keeps_no_text(
     receipt = journey.speak_receipt
     assert receipt["userPartialCount"] == 1 and receipt["userPartialAtLeast3Alnum"] is True
     assert "secret" not in json.dumps(receipt).lower()
-    assert all(type(value) in {bool, int, str} for value in receipt.values())
+    assert all(receipt[key] is None for key in BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE)
+    assert all(type(value) in {bool, int, str} for key, value in receipt.items()
+               if key not in BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE)
 
 
 def test_barge_diagnostics_never_change_the_verdict(tmp_path, monkeypatch):

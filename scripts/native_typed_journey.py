@@ -280,19 +280,33 @@ class SpeakTrace:
         return any(row["completed"] or row["interrupted"] for row in self.pairs.values())
 
 
+_BARGE_STAGE_KEYS = (
+    "stopVadObservedMs", "stopUserPartialObservedMs", "stopInterruptObservedMs",
+    "stopPlaybackSilencedObservedMs",
+)
+
+
 class BargeTrace(SpeakTrace):
     """SpeakTrace plus a Stop injected over TARGET, the first reply's exact pair.
 
     Events at or before the injection's browser-event cursor are the first utterance; later
-    ones are attributed to the Stop and to TARGET's exact pair only. Booleans and counts only.
+    ones are attributed to the Stop and to TARGET's exact pair only. Stage offsets use the
+    audio meter's client clock at event consumption, including polling delay.
     """
 
     def __init__(self, prior: frozenset[tuple[str, int]], expected: tuple[str, ...],
-                 incarnation: int, stop_words: tuple[str, ...]) -> None:
+                 incarnation: int, stop_words: tuple[str, ...], clock: Callable[[], float]) -> None:
         super().__init__(prior, expected, incarnation)
         self.stop_words = stop_words
         self.target: tuple[str, int] | None = None
         self.inj_seq: int | None = None
+        self._clock = clock
+        self.injection_start: float | None = None
+        self.stage_offsets: dict[str, int | None] = dict.fromkeys(_BARGE_STAGE_KEYS)
+        self._suppression_clock: float | None = None
+        self._promotion_clock: float | None = None
+        self.suppression_to_promotion_ms: float | None = None
+        self.promotion_to_interrupt_ms: float | None = None
         self.stop_started = 0
         self.stop_finals = 0
         self.stop_matches = False
@@ -309,8 +323,16 @@ class BargeTrace(SpeakTrace):
         self.counts = dict.fromkeys(_BARGE_COUNT_KEYS, 0)
         self.partial_alnum = False
 
-    def mark_injection(self, cursor: int) -> None:
+    def mark_injection(self, cursor: int, start: float) -> None:
         self.inj_seq = cursor
+        self.injection_start = start
+
+    def _mark_stage(self, key: str) -> None:
+        if self.injection_start is None or self.stage_offsets[key] is not None:
+            return
+        elapsed = self._clock() - self.injection_start
+        if 0 <= elapsed < float("inf"):
+            self.stage_offsets[key] = round(elapsed * 1000)
 
     def target_row(self) -> dict[str, Any]:
         assert self.target is not None
@@ -324,7 +346,8 @@ class BargeTrace(SpeakTrace):
     def fresh_pairs(self) -> int:
         return len(self.pairs) - (0 if self.target is None else 1)
 
-    def observe(self, kind: str, data: dict, seq: int, pair: tuple[str, int] | None) -> None:
+    def observe(self, kind: str, data: dict, seq: int, pair: tuple[str, int] | None,
+                *, server_clock: float | None = None) -> None:
         if self.inj_seq is None or seq <= self.inj_seq or self.target is None:
             super().observe(kind, data, seq, pair)
             return
@@ -332,14 +355,29 @@ class BargeTrace(SpeakTrace):
         counted = _BARGE_KIND_COUNTS.get(kind)
         if counted is not None:
             self.counts[counted] += 1
+        if (kind == "echo_suppressed" and not self.stop_started and self.stop_final_seq is None
+                and self._suppression_clock is None):
+            self._suppression_clock = server_clock
         if kind == "voice_activity_started":
             self.stop_started += 1
+            if self.stop_started == 1 and self.stop_final_seq is None:
+                self._mark_stage("stopVadObservedMs")
+                self._promotion_clock = server_clock
+                if (server_clock is not None and self._suppression_clock is not None
+                        and server_clock >= self._suppression_clock):
+                    self.suppression_to_promotion_ms = server_clock - self._suppression_clock
         elif kind == "transcript_partial" and data.get("role") == "user":
             self.counts["userPartialCount"] += 1
             text = data.get("text")
             # Evaluated in memory; the text itself is never stored.
             if type(text) is str and sum(char.isalnum() for char in text) >= 3:
                 self.partial_alnum = True
+                # The first Stop onset must precede this partial, and its final closes
+                # the partial window. Interrupt and partial projections can arrive in
+                # either order.
+                if (self.stage_offsets["stopVadObservedMs"] is not None
+                        and self.stop_started == 1 and self.stop_final_seq is None):
+                    self._mark_stage("stopUserPartialObservedMs")
         elif kind == "transcript_final" and data.get("role") == "user":
             self.stop_finals += 1
             if self.stop_finals == 1:
@@ -360,12 +398,22 @@ class BargeTrace(SpeakTrace):
             elif (type(turn) is str and turn == target[0]
                     and type(generation) is int and generation == target[1]):
                 self.counts["interruptTargetCount"] += 1
+                if (not self.interrupt_requested and self.stop_started == 1
+                        and server_clock is not None and self._promotion_clock is not None
+                        and server_clock >= self._promotion_clock):
+                    self.promotion_to_interrupt_ms = server_clock - self._promotion_clock
                 self.interrupt_requested = True
+                self._mark_stage("stopInterruptObservedMs")
             else:
                 self.counts["interruptOtherCount"] += 1
                 self.foreign_interrupt = True
         elif kind == "playback_silenced":
             self.silenced = True
+            # This advisory has no pair. Only retain a timing after a target-bound
+            # interrupt and before any competing interrupt or fresh foreground evidence.
+            if (self.stage_offsets["stopInterruptObservedMs"] is not None
+                    and not self.foreign_interrupt and self.fresh_pairs() == 0):
+                self._mark_stage("stopPlaybackSilencedObservedMs")
         elif kind in _SPEAK_LIFECYCLE:
             if pair is not None and pair != target:
                 # Any other pair active while TARGET is still non-terminal overlaps it.
@@ -628,6 +676,14 @@ class ConfirmCancelTrace(SpeakTrace):
         return "target" if readbacks[0] == want else "other"
 
 
+def _loud_pcm(pcm: bytes) -> bool:
+    samples = array.array("h")
+    samples.frombytes(pcm)
+    return bool(samples) and (
+        sum(sample * sample for sample in samples) >= len(samples) * _SPEAK_RMS_THRESHOLD**2
+    )
+
+
 class WorkerAudioMeter:
     """Count non-silent PCM from exactly one remote identity. No audio is retained or written."""
 
@@ -690,12 +746,8 @@ class WorkerAudioMeter:
                 await stream.aclose()
 
     def observe(self, frame: Any) -> None:
-        samples = array.array("h")
-        samples.frombytes(bytes(frame.data))
-        count = len(samples)
-        if count == 0 or frame.sample_rate <= 0 or frame.samples_per_channel <= 0:
-            return
-        if math.sqrt(sum(sample * sample for sample in samples) / count) < _SPEAK_RMS_THRESHOLD:
+        if (frame.sample_rate <= 0 or frame.samples_per_channel <= 0
+                or not _loud_pcm(bytes(frame.data))):
             return
         row = self.windows.setdefault(self.window, [0, 0.0])
         row[0] += 1
@@ -757,8 +809,9 @@ class SyntheticVoice:
                 "journey_speak_media")
 
     async def stream(self, frames: tuple[bytes, ...],
-                     marks: dict[int, Any] | None = None) -> None:
-        """Feed frames paced in real time. ``marks[i]`` runs just before frame ``i``."""
+                     marks: dict[int, Any] | None = None, *,
+                     after_capture: dict[int, Callable[[], None]] | None = None) -> None:
+        """Feed paced frames, with marks before submission and after capture returns."""
         require(self.source is not None, "journey_speak_media")
         # Exactly one PCM producer at a time: the warm-up must have settled first.
         require(self._idle_task is None and not self._streaming, "journey_speak_producer")
@@ -775,6 +828,8 @@ class SyntheticVoice:
                     data=pcm, sample_rate=_SPEAK_RATE, num_channels=1,
                     samples_per_channel=_SPEAK_FRAME_SAMPLES,
                 ))
+                if after_capture is not None and index in after_capture:
+                    after_capture[index]()
             await self.source.wait_for_playout()
         finally:
             self._streaming = False
@@ -1159,7 +1214,10 @@ class EventTracker:
                 self.open_turns.discard(pair)
             if valid_pair:
                 self._observe_turn(kind, data, seq, pair)
-            if self.speak is not None:
+            if isinstance(self.speak, BargeTrace):
+                self.speak.observe(kind, data, seq, pair if valid_pair else None,
+                                   server_clock=event.monotonic_ms)
+            elif self.speak is not None:
                 self.speak.observe(kind, data, seq, pair if valid_pair else None)
             if self.current is None:
                 if valid_pair:
@@ -1541,8 +1599,9 @@ class Journey:
         voice.meter.advance("input")
 
     async def _stream_bounded(self, voice: SyntheticVoice, frames: tuple[bytes, ...],
-                              marks: dict[int, Any] | None = None) -> None:
-        streaming = asyncio.ensure_future(voice.stream(frames, marks))
+                              marks: dict[int, Any] | None = None, *,
+                              after_capture: dict[int, Callable[[], None]] | None = None) -> None:
+        streaming = asyncio.ensure_future(voice.stream(frames, marks, after_capture=after_capture))
         try:
             # Real-time pace plus a fixed margin: a capture that never returns cannot
             # hold the step (or its cleanup) open.
@@ -1603,6 +1662,8 @@ class Journey:
         target_frames, target_words, stop_frames, (stop_first, stop_end), stop_words = (
             load_barge_fixtures()
         )
+        last_loud = next((index for index in range(stop_end - 1, stop_first - 1, -1)
+                          if _loud_pcm(stop_frames[index])), None)
         receipt = self.speak_receipt = {
             "label": step["label"], "kind": "speak_barge", "mediaRequests": 0,
             "voiceActivityOrdered": False, "finalsCount": 0, "transcriptMatches": False,
@@ -1614,13 +1675,19 @@ class Journey:
             "quiescenceObserved": False, "quiescenceInconclusive": False,
             "freshReplyObserved": False, "stopLatencyMs": None, "quietTailMs": None,
             "userPartialAtLeast3Alnum": False, "snapshotError": False,
+            "stopCueEndMs": None, **dict.fromkeys(_BARGE_STAGE_KEYS),
+            "stopWordEndMs": None, "stopFromWordEndMs": None,
+            "stopSuppressionToPromotionMs": None, "stopPromotionToInterruptMs": None,
             **dict.fromkeys(_BARGE_COUNT_KEYS, 0),
         }
+        meter = voice.meter
+        word_end: float | None = None
         trace, before_tasks, before_runs = await self._mic_quiet_start(
             voice,
-            lambda prior, incarnation: BargeTrace(prior, target_words, incarnation, stop_words),
+            lambda prior, incarnation: BargeTrace(
+                prior, target_words, incarnation, stop_words, meter.now
+            ),
         )
-        meter = voice.meter
 
         def snapshot() -> None:
             """Whatever evidence exists, as pure bounded metadata: no I/O, no await, and no
@@ -1643,9 +1710,20 @@ class Journey:
                     freshReplyObserved=trace.fresh_token,
                     userPartialAtLeast3Alnum=trace.partial_alnum, **trace.counts,
                 )
+                receipt.update(trace.stage_offsets)
+                receipt["stopSuppressionToPromotionMs"] = trace.suppression_to_promotion_ms
+                receipt["stopPromotionToInterruptMs"] = trace.promotion_to_interrupt_ms
+                if (word_end is not None and trace.injection_start is not None
+                        and word_end >= trace.injection_start):
+                    receipt["stopWordEndMs"] = round((word_end - trace.injection_start) * 1000)
+                    last = meter.last_by_window.get("quiesce", meter.last_by_window.get("stop"))
+                    if last is not None:
+                        receipt["stopFromWordEndMs"] = max(0, round((last - word_end) * 1000))
                 if "quiesce" in meter.entered_at:
                     receipt["postStopAudioMs"] = meter.window_totals("quiesce")[1]
                     start = meter.entered_at["quiesce"]
+                    if trace.injection_start is not None and start >= trace.injection_start:
+                        receipt["stopCueEndMs"] = round((start - trace.injection_start) * 1000)
                     last = meter.last_by_window.get("quiesce")
                     tail_start = start if last is None else max(start, last)
                     receipt["stopLatencyMs"] = int(round((tail_start - start) * 1000))
@@ -1693,17 +1771,22 @@ class Journey:
                 # clip's leading silence. Abort before any Stop speech is sent.
                 require(not trace.target_terminal(), "journey_barge_target_terminal")
                 exclusive()  # and still exactly the first utterance, after every lead-in poll
-                trace.mark_injection(tracker.cursor)
                 receipt["targetAudioMsBeforeStop"] = meter.window_totals("response")[1]
                 receipt["stopInjected"] = True
                 meter.advance("stop")
+                trace.mark_injection(tracker.cursor, meter.entered_at["stop"])
 
             def inject_end() -> None:
                 meter.advance("quiesce")
                 voice.sync(trace)
 
+            def capture_word_end() -> None:
+                nonlocal word_end
+                word_end = meter.now()
+
             await self._stream_bounded(
-                voice, stop_frames, {stop_first: inject_start, stop_end: inject_end}
+                voice, stop_frames, {stop_first: inject_start, stop_end: inject_end},
+                after_capture={} if last_loud is None else {last_loud: capture_word_end},
             )
             injection_end = meter.entered_at["quiesce"]
             horizon = (_BARGE_BUDGET_MS + _BARGE_QUIET_MS) / 1000

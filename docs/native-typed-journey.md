@@ -264,11 +264,22 @@ is observable, quiescence is inconclusive (`journey_barge_quiescence_inconclusiv
 does not pass. Audio after a fresh token is not counted against TARGET. These thresholds are
 declared constants, never tuned to pass.
 
-The receipt keeps booleans, counts and client-local milliseconds (`targetAudioMsBeforeStop`,
+The receipt keeps booleans, counts and timing measurements (`targetAudioMsBeforeStop`,
 `stopInjected`, `stopRecognized`, `targetInterrupted`, `targetCompleted`,
 `interruptEventObserved`, `playbackSilencedObserved`, `postStopAudioMs`, `quiescenceObserved`, `quiescenceInconclusive`,
 `freshReplyObserved`, `stopLatencyMs`). `stopLatencyMs` is the time from the end of the injected
-Stop speech to the last non-silent worker frame observed in the quiescence window (0 if none).
+Stop **clip**, including its recorded quiet tail, to the last non-silent worker frame
+observed in the quiescence window (0 if none). This remains the legacy gate.
+
+For responsiveness use `stopFromWordEndMs`. It starts when the client finishes submitting
+the last loud input frame (RMS at least 300) and ends at the last loud worker frame during
+injection or quiescence. An earlier last frame gives zero. Missing observations give null.
+`stopWordEndMs`, `stopCueEndMs` and the four `stop*ObservedMs` offsets share the client
+injection start. The server reports separate elapsed intervals in
+`stopSuppressionToPromotionMs` and `stopPromotionToInterruptMs`. Never subtract across
+clocks. Interruption includes cancellation settlement, and a partial can be published
+after that event even when it prompted the interruption.
+
 Every window edge is a client observation: events are seen through 50 ms polls and injected
 audio through a 200 ms `AudioSource` queue, so these are coarse bounds, not perceived speed,
 and no per-pair PCM lineage is inferred from poll timestamps.
@@ -465,3 +476,24 @@ echo cancellation. It does not prove source-attributed microphone qualification 
 naturalness of the conversation.
 
 Offline checks: `uv run pytest -q tests/test_native_typed_journey.py`.
+
+### Compare voice runs
+
+Keep the same build configuration, provider, voice, fixtures and scenario order. Use
+fresh receipts and include every attempt, including refusals. Group scripted-model
+and configured-provider runs separately. From the checkout, pass explicit receipt paths.
+
+```sh
+python -m scripts.voice_scorecard barge1.json barge2.json recall.json
+```
+
+The offline summary trusts local receipts. It reports completion and recognition counts
+and measures completed journeys only. Check sample sizes against attempts. Missing
+timing is excluded. With fewer than 20 observations nearest-rank p95 is the maximum.
+Compare like turn types for first playable audio. A single full announcement checks
+delivery only. Review answer accuracy separately.
+
+Pair this summary with the [configured routing evaluation](release-gates.md#required-automated-checks)
+and the conversation quality corpus in `scripts/evaluate_conversation_quality.py`.
+Report first-turn misses and unintended proposals separately. A later clarification
+can explain a miss but cannot change the original score. Keep the release criteria unchanged.
