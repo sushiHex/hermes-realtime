@@ -668,17 +668,19 @@ _NEXT = (((), "What were you saying?"), ((), "Stop."))
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "partials", [(), ("Stop",)], ids=["no-partial", "streaming-partial"]
+    ("partials", "finishes_word"),
+    [((), False), (("Stop",), False), (("Stop.",), False), (("Stop the",), True)],
+    ids=["no-partial", "streaming-partial", "punctuated", "longer-phrase"],
 )
 async def test_spoken_stop_during_playback_leaves_a_running_task_running(
-    partials: tuple[str, ...],
+    partials: tuple[str, ...], finishes_word: bool,
 ) -> None:
     async with _stack((partials, "Stop."), *_NEXT) as stack:
         task = await _start_task(stack)
         await _start_speaking(stack)
 
         await stack.speak()
-        await _assert_stopped_without_a_turn(stack, task, finishes_word=bool(partials))
+        await _assert_stopped_without_a_turn(stack, task, finishes_word=finishes_word)
         await _assert_next_spoken_utterance_is_a_turn(stack, task)
 
 
@@ -716,7 +718,7 @@ async def test_consumed_stop_word_does_not_resume_the_interrupted_reply(
         assert stack.playback.played == [first, second]
 
         await stack.speak()
-        await _assert_stopped_without_a_turn(stack, task, finishes_word=bool(partials))
+        await _assert_stopped_without_a_turn(stack, task)
 
         # Nothing replayed the unheard suffix, and the stop word closed its resume window.
         assert stack.playback.played == [first, second]
