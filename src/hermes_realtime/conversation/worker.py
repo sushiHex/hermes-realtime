@@ -831,7 +831,7 @@ class ConversationSessionWorker:
         if turn_id is None:
             return
         cancelled = await self._cancel_foreground_for_echo_promotion(
-            turn_id, finish_word=not (transcript.final and _is_playback_stop_word(transcript.text))
+            turn_id, finish_word=not _is_playback_stop_word(transcript.text)
         )
         if not cancelled:
             if not self._actions._foreground_settled_naturally(self._interruption_authority):
