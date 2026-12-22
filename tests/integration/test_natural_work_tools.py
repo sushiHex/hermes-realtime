@@ -1168,6 +1168,48 @@ async def test_spoken_decline_then_confirm_stops_only_the_named_run(choice: int)
 
 
 @pytest.mark.asyncio
+async def test_spoken_confirmation_after_target_completion_does_not_cancel_survivor() -> None:
+    runtime = await _runtime()
+    proposals = ConversationTaskProposals(
+        surface=runtime.surface, observer=lambda *_: None, speech_projection=lambda text: text,
+    )
+    proposals.bind("participant", 1)
+    synth = SegmentSynthesizer()
+    inference = Nominations(HostCancelRequest(target="choice_1"), "Alpha already finished.")
+    speech = StreamingSpeechLoop(
+        context=runtime.context, foreground=ForegroundTurnCoordinator(),
+        inference=inference,
+        synthesizer=synth, playback=RecordingPlayback(), ledger=DeliveredSpeechLedger(),
+        task_cancellation=runtime.surface, task_proposals=proposals,
+    )
+    try:
+        target = await runtime.surface.start_work(objective="Inspect alpha", invocation_id="alpha")
+        survivor = await runtime.surface.start_work(objective="Inspect beta", invocation_id="beta")
+        assert target.accepted and survivor.accepted
+        await _say(speech, proposals, "Stop alpha.", "ask")
+        assert synth.texts == ["Stop background task. Inspect alpha?"]
+        assert proposals.has_pending
+
+        runtime.stub.complete(run_id=_API_RUN_ID, status="completed")
+        finished = await asyncio.wait_for(runtime.controller.next_completion(), timeout=10)
+        assert (finished.task_id, finished.status) == (target.task_id, "completed")
+
+        await _say(speech, proposals, "yes", "answer")
+        assert not proposals.has_pending
+        assert synth.texts == ["Stop background task. Inspect alpha?", "Alpha already finished."]
+        assert runtime.surface.natural_cancel_target() == survivor.task_id
+        assert runtime.surface.task_status() == TaskStatusSnapshot(active=1)
+        assert runtime.stub.runs[_SECOND_API_RUN_ID].status == "running"
+        assert runtime.cancel_attempts == []
+        assert runtime.stub.stopped_run_ids == []
+        assert len(runtime.stub.posts) == 2
+    finally:
+        proposals.close_binding()
+        await speech.close()
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_exact_cancel_of_second_task_preserves_first_task_authority() -> None:
     runtime = await _runtime()
     try:
