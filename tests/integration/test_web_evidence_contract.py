@@ -261,7 +261,7 @@ async def test_host_gates_completed_native_output_on_exact_attestation(fault, ca
                 assert update.payload.status is WorkTerminalStatus.FAILED
                 assert update.payload.summary is None
                 assert update.payload.reason == (
-                    "The web search did not find enough source text to support an answer."
+                    "No answer could be verified from the available web sources."
                     if fault == "refused" else
                     "The task result could not be verified, so it was withheld."
                 )

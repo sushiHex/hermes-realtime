@@ -19,7 +19,7 @@ from tests.integration.test_hermes_api_session import (
     _dispatch_request,
 )
 
-_REFUSAL = "The task finished, but its result could not be used."
+_REFUSAL = "That task ended without a readable result, so I can't confirm what was done."
 _MARKER = "[hermes-result-refusal] "
 _RUN_ID = "run_0123456789abcdef"
 

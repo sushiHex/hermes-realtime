@@ -34,7 +34,10 @@ _MAX_SPOKEN_COMPLETION_CHARS = 240
 _MAX_CONVERSATION_COMPLETION_DETAIL_CHARS = 3200
 _NO_DISPLAYABLE_RESULT = "No displayable result was returned."
 _PRIVATE_REFERENCE = "private reference"
-UNUSABLE_RESULT_SUMMARY = "The task finished, but its result could not be used."
+# Hermes reported the run complete, but nothing says whether the work itself was done.
+UNUSABLE_RESULT_SUMMARY = (
+    "That task ended without a readable result, so I can't confirm what was done."
+)
 UNUSABLE_RESULT_REASON = "The task did not finish, and its details could not be displayed."
 
 
