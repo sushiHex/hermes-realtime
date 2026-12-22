@@ -310,8 +310,13 @@ such choices profile-specific; text projection alone does not qualify pronunciat
 
 ### Reading one project
 
+This is for tests only. Use only synthetic or public data that is approved to be sent to the
+model provider, and no private projects: the model receives every line the worker reads.
+
 Background work can answer questions about one project from a fixed copy of its committed
-text. It gets no file system access. Build the copy and review the printed `left_out` list:
+text. The three project tools serve the copy loaded at startup and open no files afterwards.
+That says nothing about other enabled tools, which keep their own access. Build the copy and
+review the printed `left_out` list:
 
 ```powershell
 python scripts/project_snapshot.py build --repository "<absolute-path>" --commit <full-commit-id> --name "<short-name>" --output "<absolute-new-file>"
@@ -323,8 +328,10 @@ to `{"path": "<absolute-new-file>", "sha256": "<printed-sha256>"}`. Staging adds
 
 Symbolic links, submodules, binary files, files over 1 MiB and files whose name marks a login
 or secret file are left out. Only names are checked: a secret inside an ordinary file is
-copied, so choose the repository with that in mind. The worker reads that commit until you pin
-a new copy. If the copy is missing or changed, the plugin does not load.
+copied, so choose the repository with that in mind. Every result labels project text as
+untrusted data; the label is a warning to the model, not a barrier. The worker reads that
+commit until you pin a new copy. If the copy is missing or changed, the plugin registers
+nothing and does not load.
 
 ## Commands
 
