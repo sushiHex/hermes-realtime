@@ -14,6 +14,23 @@ Changing acceptance criteria or release gates requires the owner's authorization
 3. **Define the outcome.** State what changes for the user, which decision the test informs
    and when to stop. Record risk and the smallest sufficient proof in the issue or PR.
 
+## How we run a wave
+
+Make Hermes effortless to talk to, interrupt and trust with work. Prefer the smallest
+general change that improves what users hear or can do. Invest in infrastructure when
+it removes a measured obstacle or protects correctness, privacy or release safety.
+
+- **Resume from evidence.** After a reset, check the latest issue and PR updates against
+  the actual build. Recover the last result, open risk and next decision before repeating
+  work. For voice work, start with the [working targets](https://github.com/sushiHex/hermes-realtime/issues/594#issuecomment-7933977049)
+  and [comparison procedure](docs/native-typed-journey.md#compare-voice-runs).
+- **Recommend four focused tasks** toward one user-visible milestone. Rank by impact
+  and dependency. Give each an owner, observable result and stopping condition.
+  Keep one-off requests scoped to the requested outcome.
+- **Keep the owner informed.** Report meaningful progress and escalate blockers early
+  with evidence, options and a recommendation. Ask for a decision only when it changes
+  what can safely proceed.
+
 ## Engineering rules
 
 - Independently implement this runtime for upstream Hermes Agent. Never copy implementation
@@ -48,8 +65,10 @@ A presentation conditional alone does not change authority. Local checks never r
 
 ### 2. Review one coherent change
 
-Delegate independent work with clear boundaries. Assign one integration owner and one operator
-for shared hardware and cleanup. Review the complete candidate and evidence together.
+Use lower-cost agents for bounded independent work. Keep integration with the lead
+session. In Codex-led waves, involve the Claude companion when available to challenge
+assumptions early, unblock work and review consequential changes. Assign one operator for
+shared hardware and cleanup. Review the complete candidate and evidence together.
 Follow up on changed behavior and unresolved findings. Reopen wider review only for a new
 consequential risk or scope change.
 
@@ -70,10 +89,13 @@ consequential risk or scope change.
 
 ### 4. Report outcomes and stop expanding scope
 
+Rate the last wave out of 10 against its promised user outcome. Explain the score with
+measured results, misses and uncertainty.
 Test counts and reviews support delivery claims but cannot replace proof of behavior.
 Separate diagnosis, delivered behavior and release health. Cite the candidate, run, limits,
 blocker and next decision or owner. Name the next observable milestone and one adjustment
-for the next round. Stop at the agreed condition. After a failed candidate, require evidence
+for the next round. Record that adjustment in the owning issue or PR and carry it
+into the next plan. Stop at the agreed condition. After a failed candidate, require evidence
 for a different intervention before iterating. Track unrelated improvements separately.
 
 ## Working environment

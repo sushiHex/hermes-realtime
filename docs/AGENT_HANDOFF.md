@@ -12,7 +12,12 @@ learned and how that was established, so the next one does not re-derive it or r
 refuted reading. Nothing here confers authority: a finding recorded below is still bound by
 the evidence its issue carries.
 
-## Continue this session
+## Resume after a reset
+
+Follow [the shared wave rules](../AGENTS.md#how-we-run-a-wave). Start from the latest
+issue and PR evidence. Use the dated notes below only when their findings still apply.
+
+## Historical session notes
 
 **2026-09-19/20 — dependency policy, the recovery seam, and the upstream continuity audit
 (base `ec7170e1` through `141b3772`).**
