@@ -308,6 +308,24 @@ they do not infer abbreviation meanings or provide phoneme overrides. For exampl
 an operator can explicitly map `A P I` to `API` without expanding its meaning. Keep
 such choices profile-specific; text projection alone does not qualify pronunciation.
 
+### Reading one project
+
+Background work can answer questions about one project from a fixed copy of its committed
+text. It gets no file system access. Build the copy and review the printed `left_out` list:
+
+```powershell
+python scripts/project_snapshot.py build --repository "<absolute-path>" --commit <full-commit-id> --name "<short-name>" --output "<absolute-new-file>"
+```
+
+Then set `project_snapshot` in the source profile's `plugins.entries.hermes-realtime.settings`
+to `{"path": "<absolute-new-file>", "sha256": "<printed-sha256>"}`. Staging adds the
+`hermes-realtime-project` toolset, and validation refuses the setting or the toolset alone.
+
+Symbolic links, submodules, binary files, files over 1 MiB and files whose name marks a login
+or secret file are left out. Only names are checked: a secret inside an ordinary file is
+copied, so choose the repository with that in mind. The worker reads that commit until you pin
+a new copy. If the copy is missing or changed, the plugin does not load.
+
 ## Commands
 
 Setup order, each step using the section named:
