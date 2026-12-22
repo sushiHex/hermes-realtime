@@ -70,7 +70,7 @@ _WEB_REFUSAL_NOTICES = MappingProxyType({
     "deadline": "Presenting the web sources took too long. Please try again.",
     "final_response": "The task's final answer was incomplete, so it was withheld.",
     "input_bound": "The web sources were too large to present, so the result was withheld.",
-    "insufficient": "The web search did not find enough source text to support an answer.",
+    "insufficient": "No answer could be verified from the available web sources.",
     "internal": "The task result could not be checked, so it was withheld.",
     "presentation_failed": "The web sources could not be presented. Please try again.",
     "route": "The web presentation model does not match the task's model, "
