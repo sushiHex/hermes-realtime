@@ -290,10 +290,11 @@ def test_repository_configuration_attributes_and_hooks_run_nothing(
     for hook in ("post-checkout", "reference-transaction", "post-index-change"):
         (hooks / hook).write_text(f"#!/bin/sh\n{command}\n", encoding="utf-8")
         (hooks / hook).chmod(0o755)
-    revision = commit(repository, {
-        ".gitattributes": b"* filter=run diff=run text eol=crlf ident\n",
-        "file.txt": b"$Id$ line\n",
-    })
+    attributes = b"* filter=run diff=run text eol=crlf ident\n"
+    revision = commit(repository, {".gitattributes": attributes, "file.txt": b"$Id$ line\n"})
+    # Git takes attributes from the working tree and from the repository's own info folder.
+    (repository / ".gitattributes").write_bytes(attributes)
+    (repository / ".git" / "info" / "attributes").write_bytes(attributes)
     for key in (
         "core.fsmonitor", "core.pager", "pager.ls-tree", "pager.cat-file", "core.sshCommand",
         "core.editor", "core.askPass", "alias.ls-tree", "alias.cat-file", "alias.rev-parse",
@@ -317,6 +318,12 @@ def test_repository_configuration_attributes_and_hooks_run_nothing(
     texts = {row["path"]: row["text"] for row in json.loads(output.read_bytes())["files"]}
     assert texts["file.txt"] == "$Id$ line\n"
     assert not ran.exists() and not (tmp_path / "trace").exists()
+    # The same content does change, and the command does run, once git applies the attributes.
+    filtered = subprocess.run(
+        ["git", "-C", str(repository), "cat-file", "--textconv", f"{revision}:file.txt"],
+        capture_output=True, timeout=60, env=_ENVIRONMENT,
+    )
+    assert filtered.stdout != b"$Id$ line\n" and ran.exists()
 
 
 def test_a_replacement_object_cannot_stand_in_for_committed_content(repository, output):
@@ -433,5 +440,8 @@ def test_a_git_found_only_in_the_current_folder_is_refused(
     repository, output, monkeypatch, capsys,
 ):
     monkeypatch.setattr(project_snapshot.shutil, "which", lambda _: os.path.join(".", "git.exe"))
+    monkeypatch.setattr(
+        project_snapshot.subprocess, "run", lambda *_, **__: pytest.fail("git was started"),
+    )
     assert build(repository, "a" * 40, output) == 1
     assert refused(capsys, output) == "git_unavailable"

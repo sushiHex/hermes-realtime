@@ -73,7 +73,7 @@ def register(configured, *, handle=True):
 
 def caller(tools):
     def call(name, **arguments):
-        # Hermes passes its own keywords beside the arguments (model_tools.py:1551-1556).
+        # Hermes passes its own keywords beside the arguments (model_tools.py:1554-1559).
         raw = tools[name].handler(arguments, task_id="t", session_id="s", user_task=None)
         assert type(raw) is str and len(raw) <= project_reading.MAX_RESULT_CHARS
         result = json.loads(raw)
@@ -141,7 +141,7 @@ def test_three_tools_share_one_toolset_with_short_factual_descriptions(tmp_path)
         parameters = tool.schema["parameters"]
         assert parameters["type"] == "object" and parameters["additionalProperties"] is False
         # Hermes resolves these argument names on disk after every tool call and appends any
-        # AGENTS.md or CLAUDE.md it finds (agent/subdirectory_hints.py:42 of the pinned source).
+        # AGENTS.md or CLAUDE.md it finds (agent/subdirectory_hints.py:41 of the pinned source).
         assert not {"path", "file_path", "workdir"} & set(parameters["properties"])
 
 
@@ -238,9 +238,9 @@ def test_builder_and_reader_agree_on_limits():
 
 
 def test_our_bound_is_below_every_hermes_limit():
-    # Pinned source: tools/budget_config.py:148-167 scales both limits to the model's window, and
+    # Pinned source: tools/budget_config.py:159-167 scales both limits to the model's window, and
     # agent/model_metadata.py:413 refuses a window under 64,000 tokens. A larger result is
-    # replaced by a 1,500 character preview (tools/tool_result_storage.py:311).
+    # replaced by a 1,500 character preview (tools/tool_result_storage.py:344).
     window = 64_000 * 4
     bound = project_reading.MAX_RESULT_CHARS
     assert bound < window * 0.15 and bound * 4 < window * 0.30
@@ -283,22 +283,29 @@ def test_no_handler_touches_the_file_system_after_registration(tmp_path, monkeyp
     call = caller(register({"project_snapshot": setting(path, document())}))
     path.unlink()
 
-    def forbidden(*_, **__):
-        raise AssertionError("a handler touched the file system")
+    touched = []
 
-    for owner, names in (
-        (builtins, ("open",)), (io, ("open", "open_code", "FileIO")),
-        (os, ("open", "stat", "lstat", "scandir", "listdir", "readlink", "access", "getcwd")),
-        (subprocess, ("run", "Popen")),
-    ):
-        for name in names:
-            monkeypatch.setattr(owner, name, forbidden)
-    answers = [call("project_read", file=file) for file in OUTSIDE]
-    listed = call("project_list")
-    found = call("project_search", text="hello", ignore_case=True, prefix="../")
-    read = call("project_read", file="README.md")
-    monkeypatch.undo()
+    def forbid(name):
+        def forbidden(*_, **__):
+            touched.append(name)
+            raise OSError("a handler touched the file system")
+        return forbidden
 
+    # Scoped, so that a failure is reported with the real functions back in place.
+    with monkeypatch.context() as patched:
+        for owner, names in (
+            (builtins, ("open",)), (io, ("open", "open_code", "FileIO")),
+            (os, ("open", "stat", "lstat", "scandir", "listdir", "readlink", "access", "getcwd")),
+            (subprocess, ("run", "Popen")),
+        ):
+            for name in names:
+                patched.setattr(owner, name, forbid(name))
+        answers = [call("project_read", file=file) for file in OUTSIDE]
+        listed = call("project_list")
+        found = call("project_search", text="hello", ignore_case=True, prefix="../")
+        read = call("project_read", file="README.md")
+
+    assert touched == []
     assert answers == [{"error": "not in this project copy"}] * len(OUTSIDE)
     assert listed["files"] == sorted(FILES)
     assert found["total_matches"] == 0 and found["searched_files"] == 0
