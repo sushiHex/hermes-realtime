@@ -64,7 +64,9 @@ def register(context: object) -> None:
         _runtime = HermesPluginRuntime(context)
         from .integration.native_web_evidence import register_web_evidence
         from .integration.tool_catalog import register_tool_catalog
+        from .integration.tool_guard import register_tool_guard
 
+        register_tool_guard(context)
         register_tool_catalog(context)
         register_web_evidence(context)
         try:
