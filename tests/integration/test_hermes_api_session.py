@@ -371,6 +371,11 @@ async def test_api_session_requests_a_bounded_priority_background_run(objective:
             "Never interpret an unavailable tool, failed command, or empty output"
             in instructions
         )
+        # A plain-text "I couldn't do that" is discarded by the host's envelope check (#594).
+        assert (
+            "Use these elements for every final answer, including when the work was not done."
+            in instructions
+        )
         assert "at most 1800 characters" in instructions
         assert "Use everyday answer-first wording in voice" in instructions
         assert "Keep all material limits and requested detail" in instructions
