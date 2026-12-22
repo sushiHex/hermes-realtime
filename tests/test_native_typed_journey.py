@@ -3141,7 +3141,8 @@ def test_readiness_that_needs_pcm_arrives_after_the_silence_feed_starts(tmp_path
     seen = []
     original = client.SyntheticVoice.stream
 
-    async def stream(self, *args):
+    async def stream(self, *args, after_capture=None):
+        assert after_capture is None
         # The warm-up has settled and only silence has been captured so far.
         seen.append((self._idle_task, [bytes(f.data) for f in self.source.frames]))
         await original(self, *args)
@@ -3378,7 +3379,7 @@ def test_a_failed_warmup_fails_the_step_even_when_readiness_arrives_without_it(
 BARGE_STEP = {"label": "stop", "kind": "speak_barge"}
 BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE = {
     "stopUserPartialObservedMs", "stopFromWordEndMs", "stopSuppressionToPromotionMs",
-    "stopPromotionToInterruptMs",
+    "stopPromotionToSpeechEndMs",
 }
 TARGET_PAIR = {"turnId": "target_turn", "turnGeneration": 1}
 FRESH_PAIR = {"turnId": "fresh_turn", "turnGeneration": 1}
@@ -3539,7 +3540,8 @@ def test_barge_receipt_is_metadata_only(tmp_path, monkeypatch):
     for private in ("ocean", "stop.", "target_turn", "story"):
         assert private not in raw
     assert all(journey.speak_receipt[key] is None for key in BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE)
-    assert all(type(value) in {bool, int, str} for key, value in journey.speak_receipt.items()
+    assert all(type(value) in {bool, int, str, float}
+               for key, value in journey.speak_receipt.items()
                if key not in BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE)
 
 
@@ -3647,13 +3649,22 @@ def test_barge_word_end_uses_submission_completion_and_audio_before_clip_end(
 def test_barge_uses_separate_server_time_deltas(tmp_path, monkeypatch, suppressed):
     post = barge_post()
     if suppressed:
-        post[0].insert(0, ("echo_suppressed", {}))
+        post[0][:0] = [("echo_suppressed", {}), ("echo_suppressed", {})]
     journey = barge_journey(tmp_path, monkeypatch, post=post)
     barge(journey)
     receipt = journey.speak_receipt
     assert receipt["stopSuppressionToPromotionMs"] == (1 if suppressed else None)
     assert receipt["stopPromotionToInterruptMs"] == 3
     assert receipt["stopInterruptObservedMs"] - receipt["stopVadObservedMs"] == 250
+
+
+def test_barge_marks_speech_end_independently_of_interrupt(tmp_path, monkeypatch):
+    post = barge_post()
+    post[0].append(("speech_ended", {}))
+    journey = barge_journey(tmp_path, monkeypatch, post=post)
+    barge(journey)
+    assert journey.speak_receipt["stopPromotionToSpeechEndMs"] == 1
+    assert journey.speak_receipt["stopPromotionToInterruptMs"] == 4
 
 
 def test_barge_declared_thresholds_are_the_reviewed_values():
@@ -4075,7 +4086,7 @@ def test_barge_flags_a_user_partial_with_three_alphanumerics_and_keeps_no_text(
     assert receipt["userPartialCount"] == 1 and receipt["userPartialAtLeast3Alnum"] is True
     assert "secret" not in json.dumps(receipt).lower()
     assert all(receipt[key] is None for key in BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE)
-    assert all(type(value) in {bool, int, str} for key, value in receipt.items()
+    assert all(type(value) in {bool, int, str, float} for key, value in receipt.items()
                if key not in BARGE_TIMINGS_ABSENT_WITHOUT_EVIDENCE)
 
 

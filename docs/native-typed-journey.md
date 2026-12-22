@@ -276,7 +276,7 @@ the last loud input frame (RMS at least 300) and ends at the last loud worker fr
 injection or quiescence. An earlier last frame gives zero. Missing observations give null.
 `stopWordEndMs`, `stopCueEndMs` and the four `stop*ObservedMs` offsets share the client
 injection start. The server reports separate elapsed intervals in
-`stopSuppressionToPromotionMs` and `stopPromotionToInterruptMs`. Never subtract across
+`stopSuppressionToPromotionMs`, `stopPromotionToSpeechEndMs` and `stopPromotionToInterruptMs`. Never subtract across
 clocks. Interruption includes cancellation settlement, and a partial can be published
 after that event even when it prompted the interruption.
 
@@ -488,7 +488,7 @@ python -m scripts.voice_scorecard barge1.json barge2.json recall.json
 ```
 
 The offline summary trusts local receipts. It reports completion and recognition counts
-and measures completed journeys only. Check sample sizes against attempts. Missing
+and keeps refused stop timings separate from completed journeys. Check sample sizes against attempts. Missing
 timing is excluded. With fewer than 20 observations nearest-rank p95 is the maximum.
 Compare like turn types for first playable audio. A single full announcement checks
 delivery only. Review answer accuracy separately.

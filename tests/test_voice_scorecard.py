@@ -27,3 +27,17 @@ def test_recall_and_cancellation_are_distinct():
     assert report["singleFullAnnouncements"] == 1
     assert report["confirmCancelCompleted"] == 1
     assert report["stopFromWordEndMs"] is None
+
+
+def test_ordinary_speech_and_refused_stops_are_visible():
+    base = {"version": 1, "executed": True}
+    stop = {"kind": "speak_barge", "stopFromWordEndMs": 3000}
+    report = summarize([
+        dict(base, outcome="completed", speak={"transcriptMatches": True}),
+        dict(base, outcome="refused", speak=stop, failure="journey_barge_audio_continued"),
+        dict(base, outcome="refused", failure="private text"),
+    ])
+    assert report["refusals"] == {"audioContinued": 1, "other": 1}
+    assert report["refusedStopFromWordEndMs"]["median"] == 3000
+    assert report["bargeCompleted"] == 0
+    assert report["confirmCancelCompleted"] == 0

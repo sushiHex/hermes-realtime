@@ -307,6 +307,7 @@ class BargeTrace(SpeakTrace):
         self._promotion_clock: float | None = None
         self.suppression_to_promotion_ms: float | None = None
         self.promotion_to_interrupt_ms: float | None = None
+        self.promotion_to_end_ms: float | None = None
         self.stop_started = 0
         self.stop_finals = 0
         self.stop_matches = False
@@ -356,8 +357,12 @@ class BargeTrace(SpeakTrace):
         if counted is not None:
             self.counts[counted] += 1
         if (kind == "echo_suppressed" and not self.stop_started and self.stop_final_seq is None
-                and self._suppression_clock is None):
+                and self._promotion_clock is None):
             self._suppression_clock = server_clock
+        if (kind == "speech_ended" and self.stop_started == 1
+                and self.promotion_to_end_ms is None and self._promotion_clock is not None
+                and server_clock is not None and server_clock >= self._promotion_clock):
+            self.promotion_to_end_ms = server_clock - self._promotion_clock
         if kind == "voice_activity_started":
             self.stop_started += 1
             if self.stop_started == 1 and self.stop_final_seq is None:
@@ -1678,6 +1683,7 @@ class Journey:
             "stopCueEndMs": None, **dict.fromkeys(_BARGE_STAGE_KEYS),
             "stopWordEndMs": None, "stopFromWordEndMs": None,
             "stopSuppressionToPromotionMs": None, "stopPromotionToInterruptMs": None,
+            "stopPromotionToSpeechEndMs": None,
             **dict.fromkeys(_BARGE_COUNT_KEYS, 0),
         }
         meter = voice.meter
@@ -1713,6 +1719,7 @@ class Journey:
                 receipt.update(trace.stage_offsets)
                 receipt["stopSuppressionToPromotionMs"] = trace.suppression_to_promotion_ms
                 receipt["stopPromotionToInterruptMs"] = trace.promotion_to_interrupt_ms
+                receipt["stopPromotionToSpeechEndMs"] = trace.promotion_to_end_ms
                 if (word_end is not None and trace.injection_start is not None
                         and word_end >= trace.injection_start):
                     receipt["stopWordEndMs"] = round((word_end - trace.injection_start) * 1000)
