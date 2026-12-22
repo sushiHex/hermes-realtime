@@ -65,8 +65,8 @@ A presentation conditional alone does not change authority. Local checks never r
 
 ### 2. Review one coherent change
 
-Use lower-cost agents for bounded independent checks. Keep integration with the lead
-session. In Codex-led waves, involve the Claude companion (Fable) when available to challenge
+Use lower-cost agents for bounded independent work. Keep integration with the lead
+session. In Codex-led waves, involve the Claude companion when available to challenge
 assumptions early, unblock work and review consequential changes. Assign one operator for
 shared hardware and cleanup. Review the complete candidate and evidence together.
 Follow up on changed behavior and unresolved findings. Reopen wider review only for a new
@@ -90,7 +90,8 @@ consequential risk or scope change.
 ### 4. Report outcomes and stop expanding scope
 
 Rate the last wave out of 10 against its promised user outcome. Explain the score with
-measured results, misses and uncertainty. Use tests and reviews to support claims about behavior.
+measured results, misses and uncertainty.
+Test counts and reviews support delivery claims but cannot replace proof of behavior.
 Separate diagnosis, delivered behavior and release health. Cite the candidate, run, limits,
 blocker and next decision or owner. Name the next observable milestone and one adjustment
 for the next round. Record that adjustment in the owning issue or PR and carry it
