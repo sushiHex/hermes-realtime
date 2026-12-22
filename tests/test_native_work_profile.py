@@ -49,10 +49,9 @@ def test_native_profile_enables_only_existing_status_and_preserves_approvals(ser
             "tools": {"include": ["vram_status"], "resources": False, "prompts": False},
         }
     }
-    assert (
-        config["plugins"]["entries"]["hermes-realtime"]["settings"]["background_capabilities"]
-        is True
-    )
+    assert config["plugins"]["entries"]["hermes-realtime"]["settings"] == {
+        "background_capabilities": True, "read_only_tools": True,
+    }
     assert validate_native_work_profile(config, server)["lookup_policy"] is None
 
 
@@ -125,10 +124,30 @@ def test_explicit_web_presentation_preserves_native_capabilities(server, monkeyp
     config = build_native_work_profile(original, server)
     assert original == before
     staged = config["plugins"]["entries"]["hermes-realtime"]["settings"]
-    assert staged == settings | {"background_capabilities": True}
+    assert staged == settings | {"background_capabilities": True, "read_only_tools": True}
     assert config["approvals"] == original["approvals"]
     assert config["platform_toolsets"]["api_server"] == ["web", "mcp-vram"]
     assert validate_native_work_profile(config, server)["lookup_policy"] is None
+
+
+@pytest.mark.parametrize("value", ["absent", False, None, 1, "true"])
+def test_profile_without_the_read_only_tool_guard_is_refused(server, value):
+    config = build_native_work_profile(base_config(), server)
+    settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
+    if value == "absent":
+        del settings["read_only_tools"]
+    else:
+        settings["read_only_tools"] = value
+    with pytest.raises(ValueError, match="native plugin capability refused"):
+        validate_native_work_profile(config, server)
+
+
+def test_staging_turns_the_read_only_tool_guard_on_whatever_the_source_says(server):
+    original = base_config()
+    original["plugins"]["entries"]["hermes-realtime"]["settings"] = {"read_only_tools": False}
+    config = build_native_work_profile(original, server)
+    settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
+    assert settings["read_only_tools"] is True
 
 
 _SECRET = "synthetic-memory-secret-value"

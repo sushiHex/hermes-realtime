@@ -3079,6 +3079,8 @@ def test_shipped_native_examples_satisfy_the_offline_validators(tmp_path):
         (_EXAMPLES / "native-profile-config.example.yaml").read_bytes()
     )
     preview_cutover._validate_native_model_binding(config, plan)
+    settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
+    assert settings == {"background_capabilities": True, "read_only_tools": True}
     launcher = tmp_path / "status.exe"
     launcher.write_bytes(b"synthetic launcher fixture")
     state = tmp_path / "state"

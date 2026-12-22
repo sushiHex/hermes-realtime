@@ -97,7 +97,9 @@ def build_native_work_profile(base: dict[str, Any], server: StatusServer) -> dic
     plugins["enabled"] = ["hermes-realtime"]
     entry = plugins.setdefault("entries", {}).setdefault("hermes-realtime", {})
     plugins["entries"] = {"hermes-realtime": entry}
-    entry.setdefault("settings", {})["background_capabilities"] = True
+    settings = entry.setdefault("settings", {})
+    settings["background_capabilities"] = True
+    settings["read_only_tools"] = True
     validate_native_work_profile(config, server)
     return config
 
@@ -119,6 +121,7 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
         or set(entries) != {"hermes-realtime"}
         or entry.get("allow_tool_override") is not False
         or entry.get("settings", {}).get("background_capabilities") is not True
+        or entry.get("settings", {}).get("read_only_tools") is not True
     ):
         raise ValueError("native plugin capability refused")
     web_evidence_selected(config)

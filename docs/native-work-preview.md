@@ -53,6 +53,12 @@ optional live-Codex `key_cmd` route is described in
 the public [vram-mcp](https://github.com/sushiHex/vram-mcp) server; the staged
 profile exposes only its `vram_status` tool.
 
+Staging also sets the plugin's `read_only_tools` setting to `true`, and preflight refuses
+a profile without it. The plugin then blocks every Hermes tool call in that gateway
+except web search, web extract, `vram_status` and Hermes's two tool-list helpers.
+Nothing can approve a blocked call. The block also covers the memory and skill tools, so
+Hermes's background reviews in that gateway cannot save anything.
+
 **Codex CLI.** `executables.codex` is the absolute path to an installed Codex CLI
 executable. Release qualification verifies `rust-v0.145.0`, whose Windows package
 (`codex-package-x86_64-pc-windows-msvc.tar.gz`) it admits by archive SHA-256

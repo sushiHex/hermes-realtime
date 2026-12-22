@@ -7,7 +7,7 @@
     "entries": {
       "hermes-realtime": {
         "allow_tool_override": false,
-        "settings": {"background_capabilities": true}
+        "settings": {"background_capabilities": true, "read_only_tools": true}
       }
     }
   }
