@@ -2180,6 +2180,7 @@ def test_codex_process_boundary_disables_tools_and_scrubs_api_overrides() -> Non
     assert command[1:3] == ("app-server", "--stdio")
     assert "--strict-config" in command
     assert command.count('features.code_mode.direct_only_tool_namespaces=["hermes"]') == 1
+    assert command[-6:-4] == ("-c", "include_environment_context=false")
     assert command[-4:-2] == ("-c", 'web_search="disabled"')
     assert command[-2:] == ("-c", "mcp_servers={}")
     assert {

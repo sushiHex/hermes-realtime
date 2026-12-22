@@ -274,6 +274,8 @@ def _codex_app_server_command(executable: str) -> tuple[str, ...]:
     # Keep host tools direct when model metadata selects code_mode_only.
     # Scope the exception to Hermes; native execution remains disabled.
     command.extend(("-c", 'features.code_mode.direct_only_tool_namespaces=["hermes"]'))
+    # The provider's scratch directory is not a project supplied by the user.
+    command.extend(("-c", "include_environment_context=false"))
     command.extend(("-c", 'web_search="disabled"', "-c", "mcp_servers={}"))
     return tuple(command)
 
