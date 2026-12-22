@@ -225,3 +225,83 @@ def test_profile_refuses_capability_or_source_drift(server, change):
         server.command.write_bytes(b"changed")
     with pytest.raises(ValueError):
         validate_native_work_profile(config, server)
+
+
+_PROJECT = ["web", "mcp-vram", "hermes-realtime-project"]
+
+
+def project_config(tmp_path):
+    config = base_config()
+    config["plugins"]["entries"]["hermes-realtime"]["settings"] = {
+        "project_snapshot": {"path": str(tmp_path / "copy.json"), "sha256": "a" * 64},
+    }
+    return config
+
+
+def test_a_project_snapshot_setting_selects_the_only_additional_toolset_shape(server, tmp_path):
+    original = project_config(tmp_path)
+    before = copy.deepcopy(original)
+    config = build_native_work_profile(original, server)
+    assert original == before
+    assert config["platform_toolsets"]["api_server"] == _PROJECT
+    settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
+    assert settings["project_snapshot"] == {
+        "path": str(tmp_path / "copy.json"), "sha256": "a" * 64,
+    }
+    manifest = validate_native_work_profile(config, server)
+    assert manifest["toolsets"] == _PROJECT
+    assert str(tmp_path) not in repr(manifest)
+
+    plain = build_native_work_profile(base_config(), server)
+    assert validate_native_work_profile(plain, server)["toolsets"] == ["web", "mcp-vram"]
+
+
+@pytest.mark.parametrize("toolsets", [
+    ["web", "mcp-vram"], ["web", "hermes-realtime-project"], ["hermes-realtime-project"],
+    ["mcp-vram", "web", "hermes-realtime-project"], ["web", "hermes-realtime-project", "mcp-vram"],
+    [*_PROJECT, "terminal"], [*_PROJECT, "file"], [*_PROJECT, "hermes-realtime-project"],
+    ["web", "mcp-vram", "Hermes-Realtime-Project"], tuple(_PROJECT), None,
+])
+def test_the_project_setting_requires_its_exact_toolset_shape(server, tmp_path, toolsets):
+    config = build_native_work_profile(project_config(tmp_path), server)
+    config["platform_toolsets"]["api_server"] = toolsets
+    with pytest.raises(ValueError, match="native platform capability refused"):
+        validate_native_work_profile(config, server)
+
+
+def test_the_project_toolset_without_its_setting_is_refused(server):
+    config = build_native_work_profile(base_config(), server)
+    config["platform_toolsets"]["api_server"] = list(_PROJECT)
+    with pytest.raises(ValueError, match="native platform capability refused"):
+        validate_native_work_profile(config, server)
+
+
+@pytest.mark.parametrize("change", [
+    None, [], "copy.json", {}, {"path": "copy.json"}, {"path": None}, {"path": ""},
+    {"sha256": "A" * 64}, {"sha256": "a" * 63}, {"sha256": "a" * 64 + "\n"}, {"sha256": None},
+    {"extra": 1}, "missing path", "missing sha256",
+])
+def test_an_invalid_project_snapshot_setting_is_refused_without_its_path(server, tmp_path, change):
+    config = build_native_work_profile(project_config(tmp_path), server)
+    settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
+    valid = settings["project_snapshot"]
+    if type(change) is dict and change:
+        settings["project_snapshot"] = valid | change
+    elif type(change) is str and change.startswith("missing "):
+        del valid[change.split()[1]]
+    else:
+        settings["project_snapshot"] = change
+    with pytest.raises(ValueError, match="native project snapshot refused") as refused:
+        validate_native_work_profile(config, server)
+    assert str(tmp_path) not in str(refused.value)
+
+
+def test_the_legacy_plugin_settings_location_cannot_carry_a_project_snapshot(server, tmp_path):
+    # Hermes reads ``config`` when ``settings`` lacks the key (hermes_cli/plugins.py:1518).
+    config = build_native_work_profile(base_config(), server)
+    entry = config["plugins"]["entries"]["hermes-realtime"]
+    entry["config"] = {
+        "project_snapshot": {"path": str(tmp_path / "copy.json"), "sha256": "a" * 64},
+    }
+    with pytest.raises(ValueError, match="native project snapshot refused"):
+        validate_native_work_profile(config, server)

@@ -41,6 +41,32 @@ class NativeProfileRefusal(ValueError):
     """A fixed, content-free category the preview retains as refusal evidence."""
 
 
+def _background_toolsets(config: dict[str, Any]) -> list[str]:
+    """The only accepted toolsets: the project ones exactly when a copy is configured.
+
+    Hermes enables a registered plugin toolset that the platform list omits, so the setting
+    without its toolset would hand the worker tools this profile does not declare.
+    """
+    entry = config.get("plugins", {}).get("entries", {}).get("hermes-realtime", {})
+    settings = entry.get("settings", {})
+    # Hermes also reads a plugin setting from the entry's former ``config`` location.
+    if "project_snapshot" in (entry.get("config") or {}):
+        raise ValueError("native project snapshot refused")
+    if "project_snapshot" not in settings:
+        return ["web", "mcp-vram"]
+    snapshot = settings["project_snapshot"]
+    if (
+        type(snapshot) is not dict
+        or set(snapshot) != {"path", "sha256"}
+        or type(snapshot["path"]) is not str
+        or not Path(snapshot["path"]).is_absolute()
+        or type(snapshot["sha256"]) is not str
+        or re.fullmatch(r"[0-9a-f]{64}", snapshot["sha256"]) is None
+    ):
+        raise ValueError("native project snapshot refused")
+    return ["web", "mcp-vram", "hermes-realtime-project"]
+
+
 def memory_provider_inspection(config: dict[str, Any]) -> str:
     """Refuse an external memory provider; report the config-only result by category.
 
@@ -92,7 +118,7 @@ def build_native_work_profile(base: dict[str, Any], server: StatusServer) -> dic
     """Copy trusted profile settings, replacing its explicit capability selection."""
     config = copy.deepcopy(base)
     config["mcp_servers"] = {"vram": _server_config(server)}
-    config.setdefault("platform_toolsets", {})["api_server"] = ["web", "mcp-vram"]
+    config.setdefault("platform_toolsets", {})["api_server"] = _background_toolsets(config)
     plugins = config.setdefault("plugins", {})
     plugins["enabled"] = ["hermes-realtime"]
     entry = plugins.setdefault("entries", {}).setdefault("hermes-realtime", {})
@@ -106,7 +132,8 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
     """Fail closed on capability drift; return only non-secret staging metadata."""
     if config.get("mcp_servers") != {"vram": _server_config(server)}:
         raise ValueError("native status capability refused")
-    if config.get("platform_toolsets", {}).get("api_server") != ["web", "mcp-vram"]:
+    toolsets = _background_toolsets(config)
+    if config.get("platform_toolsets", {}).get("api_server") != toolsets:
         raise ValueError("native platform capability refused")
     approvals = config.get("approvals", {})
     if approvals.get("mode") != "manual" or approvals.get("unattended_mode") != "deny":
@@ -127,7 +154,7 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
         "version": 1,
         "mode": "native-work/v1",
         "lookup_policy": None,
-        "toolsets": ["web", "mcp-vram"],
+        "toolsets": toolsets,
         "monitoring_tools": ["mcp__vram__vram_status"],
         "monitoring_scope": "gpu_and_ollama_residency",
         "launcher_sha256": server.sha256,
