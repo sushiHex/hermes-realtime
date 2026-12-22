@@ -130,6 +130,90 @@ def test_plugin_entry_point_registers_the_reader(monkeypatch):
     assert calls == [context]
 
 
+class PluginContext:
+    """Record every registration, in the shape of the pinned v0.20+ plugin context."""
+
+    subagent_lifecycle = property(lambda _: None)
+
+    def __init__(self, configured, clash=None):
+        self.configured, self.clash, self.registered = configured, clash, []
+
+    def get_config(self, key, default=None):
+        return self.configured.get(key, default)
+
+    def register_tool(self, *, name, **_):
+        if name == self.clash:
+            return None
+        self.registered.append(name)
+        return object()
+
+    def register_platform_handler(self, platform, factory):
+        self.registered.append(f"{platform}:{factory.__name__}")
+
+    def register_middleware(self, name, _):
+        self.registered.append(name)
+
+    def on_unload(self, _):
+        self.registered.append("on_unload")
+
+
+@pytest.fixture
+def plugin(monkeypatch):
+    from hermes_realtime import hermes_plugin
+
+    monkeypatch.setattr(hermes_plugin, "_runtime", None)
+    for name in ("HERMES_REALTIME_COMPANION_PORT", "HERMES_REALTIME_COMPANION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    return hermes_plugin
+
+
+def full_configuration(pin):
+    return {
+        "background_capabilities": True, "web_evidence": True,
+        "presentation": {
+            "provider": "synthetic", "base_url": "https://example.invalid/v1",
+            "model": "synthetic-model", "api_key_env": "SYNTHETIC_KEY",
+        },
+        "project_snapshot": pin,
+    }
+
+
+@pytest.mark.parametrize(("change", "category"), [
+    ({"sha256": "0" * 64}, "project-snapshot-hash-refused"),
+    ({"path": str(ROOT / "no-such-copy.json")}, "project-snapshot-unreadable"),
+    ({"extra": 1}, "project-snapshot-setting-refused"),
+])
+def test_a_wrong_pin_registers_nothing_and_the_restored_pin_starts_cleanly(
+    plugin, tmp_path, change, category,
+):
+    # The pinned loader removes tools and middleware when register() raises, but it never tracks
+    # a platform handler (hermes_cli/plugins.py:3152), so the tool catalog would go on answering
+    # for a plugin that is not loaded. Nothing at all may be registered before the pin is good.
+    pin = setting(tmp_path / "copy.json", document())
+    refused = PluginContext(full_configuration(pin | change))
+    with pytest.raises(RuntimeError, match=f"^{category}$"):
+        plugin.register(refused)
+    assert refused.registered == []
+    with pytest.raises(RuntimeError, match="has not been registered"):
+        plugin.get_runtime()
+
+    restored = PluginContext(full_configuration(pin))
+    plugin.register(restored)
+    assert sorted(restored.registered) == [
+        "api_server:install", "api_server:install_tool_catalog", "llm_execution", "on_unload",
+        "project_list", "project_read", "project_search", "tool_execution",
+    ]
+    assert plugin.get_runtime() is not None
+
+
+def test_a_tool_name_clash_leaves_only_tools_which_the_loader_removes(plugin, tmp_path):
+    pin = setting(tmp_path / "copy.json", document())
+    context = PluginContext(full_configuration(pin), clash="project_read")
+    with pytest.raises(RuntimeError, match="^project-snapshot-tools-unregistered$"):
+        plugin.register(context)
+    assert context.registered == ["project_list", "project_search"]
+
+
 def test_three_tools_share_one_toolset_with_short_factual_descriptions(tmp_path):
     tools = register({"project_snapshot": setting(tmp_path / "copy.json", document())})
     assert set(tools) == {"project_list", "project_search", "project_read"}
