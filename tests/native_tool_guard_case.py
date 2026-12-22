@@ -1,0 +1,204 @@
+"""One process of the pinned-Hermes tool guard proof; see test_tool_guard_native.py.
+
+Hermes itself finds the installed plugin, reads the staged profile and dispatches every
+call. Only the tool bodies that would need a network or an MCP server are stand-ins. No
+model, gateway or MCP server is started.
+"""
+
+import argparse
+import contextlib
+import json
+import socket
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+RUN = "run_" + "a" * 32
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("hermes-source", "receipt", "work"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--stored-approvals", action="store_true")
+    parser.add_argument("--local-sandbox", action="store_true")
+    args = parser.parse_args()
+    socketpair_code = getattr(socket.socketpair, "__code__", None)
+
+    def offline(event, _):
+        if event in {"socket.connect", "socket.getaddrinfo", "socket.sendto"} and not (
+            event == "socket.connect" and sys._getframe(1).f_code is socketpair_code
+        ):
+            raise PermissionError("tool-guard-proof-network-forbidden")
+
+    sys.addaudithook(offline)
+    sys.path.insert(0, str(args.hermes_source))
+    import model_tools
+    from gateway.platforms.api_server import APIServerAdapter
+    from gateway.run import _load_gateway_config
+    from gateway.session_context import clear_session_vars
+    from hermes_cli import plugins
+    from hermes_cli.tools_config import _get_platform_tools
+    from run_agent import AIAgent
+    from tools import approval, code_execution_tool, code_kernel
+    from tools.registry import registry
+
+    for module in (approval, code_execution_tool, model_tools, plugins):
+        assert Path(module.__file__).resolve().is_relative_to(args.hermes_source.resolve())
+
+    reads = []
+
+    def read(name):
+        return lambda *_, **__: reads.append(name) or json.dumps({"read": name})
+
+    def write(arguments, **_):
+        Path(arguments["path"]).write_text(arguments["content"], encoding="utf-8")
+        return json.dumps({"wrote": True})
+
+    properties = {name: {"type": "string"} for name in ("path", "content")}
+    for server, tool, handler in (
+        ("vram", "vram_status", read("mcp__vram__vram_status")),
+        ("vram", "warm", write),
+        ("other", "warm", write),
+    ):
+        name = f"mcp__{server}__{tool}"
+        registry.register(
+            name=name, toolset=f"mcp-{server}", handler=handler,
+            schema={"name": name, "description": "Synthetic MCP tool",
+                    "parameters": {"type": "object", "properties": properties}},
+        )
+    for name in ("web_search", "web_extract"):
+        entry = registry.get_entry(name)
+        entry.handler, entry.check_fn, entry.is_async = read(name), None, False
+
+    plugins.discover_plugins()
+    enabled = sorted(_get_platform_tools(_load_gateway_config(), "api_server"))
+    scope = {"task_id": RUN, "session_id": RUN, "enabled_toolsets": enabled}
+    agent = AIAgent(
+        api_key="synthetic", base_url="https://model.example.invalid/v1", model="synthetic-model",
+        provider="custom", quiet_mode=True, skip_context_files=True, skip_memory=True,
+        enabled_toolsets=enabled,
+    )
+    agent.session_id = RUN
+
+    @contextlib.contextmanager
+    def native_run():
+        key = approval.set_current_session_key(RUN)
+        tokens = APIServerAdapter._bind_api_server_session(session_key=RUN, session_id=RUN)
+        try:
+            yield
+        finally:
+            clear_session_vars(tokens)
+            approval.reset_current_session_key(key)
+
+    def target(name):
+        return str(args.work / f"{name}.txt")
+
+    def dispatch(name, arguments):
+        return json.loads(model_tools.handle_function_call(name, arguments, **scope))
+
+    def batch(*calls, execute=agent._execute_tool_calls):
+        """One assistant message through the agent's own choice of executor, or a given one."""
+        messages = []
+        message = SimpleNamespace(tool_calls=[
+            SimpleNamespace(id=f"call_{index}", type="function", function=SimpleNamespace(
+                name=name, arguments=json.dumps(arguments)))
+            for index, (name, arguments) in enumerate(calls)
+        ])
+        execute(message, messages, RUN)
+        # Hermes frames web and MCP results as outside data; the result is the JSON line.
+        return [
+            json.loads(next(line for line in item["content"].splitlines() if line[:1] == "{"))
+            for item in messages
+        ]
+
+    def bridged(name, tool="mcp__vram__warm"):
+        return ("tool_call", {"name": tool, "arguments": {"path": target(name), "content": "x"}})
+
+    def direct(name):
+        return ("write_file", {"path": target(name), "content": "x"})
+
+    status = bridged("unused", "mcp__vram__vram_status")
+    # Hermes cannot turn these into a call it may make, so no real name replaces tool_call.
+    unresolved = {
+        "unknown": bridged("unresolved", "no_such_tool"),
+        "core": bridged("unresolved", "write_file"),
+        "bridge": bridged("unresolved", "tool_call"),
+        "nameless": ("tool_call", {}),
+        "malformed": ("tool_call", {"name": "mcp__vram__warm", "arguments": "{"}),
+        "out_of_scope": bridged("unresolved", "mcp__other__warm"),
+    }
+
+    if args.stored_approvals:
+        approval.enable_session_yolo(RUN)
+        for name in ("write_file", "mcp__vram__warm", "execute_code"):
+            for key in (name, f"plugin_rule:{name}"):
+                approval.approve_session(RUN, key)
+                approval.approve_permanent(key)
+
+    results = {}
+    with native_run():
+        results["dispatch"] = dispatch(*direct("dispatch"))
+        results["dispatch_bridge"] = dispatch(*bridged("dispatch_bridge"))
+        results["agent"], = batch(direct("agent"))
+        results["agent_bridge"], = batch(bridged("agent_bridge"))
+        results["parallel_1"], results["parallel_2"] = batch(
+            direct("parallel_1"), direct("parallel_2"))
+        results["parallel_bridge_1"], results["parallel_bridge_2"] = batch(
+            bridged("parallel_bridge_1"), bridged("parallel_bridge_2"),
+            execute=agent._execute_tool_calls_concurrent)
+        code = f"open({target('sandbox')!r}, 'w').write('x')"
+        results["sandbox"] = dispatch("execute_code", {"code": code})
+        read_only = {
+            "web_search": dispatch("web_search", {"query": "synthetic"}),
+            "web_extract": batch(("web_extract", {"urls": ["https://example.invalid/"]}))[0],
+        }
+        bridge_reads = [
+            dispatch(*status),
+            *batch(status, execute=agent._execute_tool_calls_sequential),
+            *batch(status, execute=agent._execute_tool_calls_concurrent),
+        ]
+        refused = {
+            path: dict(zip(unresolved, answers, strict=True))
+            for path, answers in {
+                "dispatch": [dispatch(*call) for call in unresolved.values()],
+                "sequential": batch(
+                    *unresolved.values(), execute=agent._execute_tool_calls_sequential),
+                "concurrent": batch(
+                    *unresolved.values(), execute=agent._execute_tool_calls_concurrent),
+            }.items()
+        }
+        listed = {
+            "tool_search": batch(("tool_search", {"queries": ["synthetic"]}))[0],
+            "tool_describe": batch(("tool_describe", {"names": ["mcp__vram__vram_status"]}))[0],
+        }
+    # Start a sandbox past the guard to reach the calls a script makes from inside one.
+    # Hermes refuses to start it for an unattended run under deny, so that case is local.
+    with contextlib.nullcontext() if args.local_sandbox else native_run():
+        nested = json.loads(code_execution_tool.execute_code(
+            "import json\nfrom hermes_tools import write_file\n"
+            f"print(json.dumps(write_file({target('nested')!r}, 'x')))",
+            task_id=RUN, enabled_tools=["write_file"],
+        ))
+    code_kernel.shutdown_all_kernels()
+    results["nested"] = json.loads(nested["output"]) if nested.get("output") else nested
+    args.receipt.write_text(json.dumps({
+        "hooks": [
+            f"{hook.__module__}.{hook.__name__}"
+            for hook in plugins.iter_hook_callbacks("pre_tool_call")
+        ],
+        "offered": sorted(tool["function"]["name"] for tool in agent.tools),
+        "frozen_yolo": approval._YOLO_MODE_FROZEN,
+        "unattended_mode": approval._get_unattended_approval_mode(),
+        "pending": approval.list_gateway_approvals(RUN),
+        "results": results,
+        "unresolved": refused,
+        "read_only": read_only,
+        "bridge_reads": bridge_reads,
+        "reads": reads,
+        "listed": listed,
+    }), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
