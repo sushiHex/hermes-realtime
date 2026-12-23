@@ -39,9 +39,22 @@ def test_a_tool_that_only_reads_runs(name):
     assert guard_tool_call(tool_name=name, args={}, session_id="s", task_id="t") is None
 
 
+@pytest.mark.parametrize("name", ["project_list", "project_read", "project_search"])
+def test_a_project_tool_counts_as_a_read_only_with_a_project_copy(name):
+    given = {"file": "README.md", **PATHS}
+    with_copy = ToolGuard(lambda: False, project_copy=True)
+    assert strip_tool_arguments(tool_name=name, args=given) == {"args": {}}
+    assert with_copy.strip(tool_name=name, args=given) == {"args": {"file": "README.md"}}
+    # Which job may use it is decided per call; see test_one_kind_per_job.py.
+    assert guard_tool_call(tool_name=name) == guard_tool_call(tool_name="write_file")
+    assert with_copy.check(tool_name=name) != guard_tool_call(tool_name=name)
+    assert with_copy.check(tool_name="write_file") == guard_tool_call(tool_name="write_file")
+
+
 @pytest.mark.parametrize("name", [
     "write_file", "patch", "terminal", "process", "execute_code", "delegate_task", "memory",
     "skill_manage", "cronjob", "send_message", "tool_call", "mcp__vram__warm",
+    "project_list", "project_read", "project_search",
     "mcp__other__vram_status", "WEB_SEARCH", " web_search", "web_search\n", "",
     NamedLikeARead("web_search"), b"web_search", None, 1, ["web_search"], {"web_search": 1},
 ])

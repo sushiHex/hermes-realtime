@@ -1,9 +1,20 @@
-"""Let background jobs use only the tools known to read, in every Hermes tool call."""
+"""Let background jobs use only the tools known to read, in every Hermes tool call.
+
+With a project copy configured, a job may also use only one of the project and the web. Web
+evidence knows the job, so its middleware decides; this hook, which Hermes asks inside that
+middleware, gives the answer. Answering there would bring back files the guard keeps out:
+Hermes takes over the arguments cleaned by ``strip`` only when the middleware goes on.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+
+from .project_reading import project_copy_configured
+from .tool_catalog import PROJECT_TOOLS, WEB_TOOLS
 
 # Hermes shows tool_search and tool_describe instead of an MCP tool; both only read the
 # tool list. It unwraps their partner tool_call to the real name before the hook. A
@@ -21,6 +32,37 @@ _REFUSAL = (
     "Background jobs may only read, and this tool is not on the read-only list. "
     "Do not retry; tell the user what would need to change."
 )
+UNTIED_CALL = (
+    "Not done: this call could not be tied to one running job, so it may use neither project "
+    "files nor the web. The user can ask again as a new job."
+)
+# Hermes gives the middleware and the hook inside it the same values for one call.
+_IDENTITY = ("tool_name", "session_id", "task_id", "turn_id", "api_request_id", "tool_call_id")
+# The running call and its refusal, or None to let it run. Hermes asks the hook in this context
+# or, when hooks have a timeout, on another thread with a copy of it.
+_decision: ContextVar[tuple[tuple[str, ...] | None, str | None]] = ContextVar(
+    "hermes-realtime-call-decision", default=(None, None))
+
+
+def _identity(call: Mapping[str, object]) -> tuple[str, ...] | None:
+    """What names one tool call, or None when Hermes did not name it."""
+    names = []
+    for key in _IDENTITY:
+        name = call.get(key)
+        if type(name) is not str:
+            return None
+        names.append(name)
+    return tuple(names) if call.get("tool_call_id") else None
+
+
+@contextmanager
+def decided(call: Mapping[str, object], refusal: str | None) -> Iterator[None]:
+    """Let the hook answer this one call, and no other, with ``refusal`` or by letting it run."""
+    token = _decision.set((_identity(call), refusal))
+    try:
+        yield
+    finally:
+        _decision.reset(token)
 
 
 @dataclass(frozen=True)
@@ -28,18 +70,30 @@ class ToolGuard:
     """Both answers to one tool call. ``in_review`` says if a companion review is making it."""
 
     in_review: Callable[[], bool]
+    project_copy: bool = False
+
+    def _only_reads(self, tool_name: object) -> bool:
+        return type(tool_name) is str and (
+            tool_name in _READ_ONLY_TOOLS or self.project_copy and tool_name in PROJECT_TOOLS)
 
     def _is_review_tool_in_a_review(self, tool_name: object) -> bool:
         return type(tool_name) is str and tool_name in _REVIEW_TOOLS and self.in_review()
 
-    def check(self, tool_name: object = None, **_: object) -> dict[str, str] | None:
+    def check(self, tool_name: object = None, **call: object) -> dict[str, str] | None:
         """Answer Hermes's ``pre_tool_call``: None lets the call run, a block refuses it.
 
         Hermes runs the call when a hook raises, and ignores a block without a message. This
-        only compares an exact str with fixed sets and reads the review marker, so there is
-        nothing here that can raise.
+        only compares exact strs and reads the review marker and the decision for this call,
+        so there is nothing here that can raise.
         """
-        if type(tool_name) is str and tool_name in _READ_ONLY_TOOLS:
+        if self._only_reads(tool_name):
+            if self.project_copy and tool_name in WEB_TOOLS | PROJECT_TOOLS:
+                decided_call, refusal = _decision.get()
+                if decided_call is None or decided_call != _identity(
+                        call | {"tool_name": tool_name}):
+                    refusal = UNTIED_CALL
+                if refusal is not None:
+                    return {"action": "block", "message": refusal}
             return None
         if self._is_review_tool_in_a_review(tool_name):
             return None
@@ -62,8 +116,7 @@ class ToolGuard:
         """
         if self._is_review_tool_in_a_review(tool_name):
             return None
-        if (type(tool_name) is not str or tool_name not in _READ_ONLY_TOOLS
-                or type(args) is not dict):
+        if not self._only_reads(tool_name) or type(args) is not dict:
             return {"args": {}}
         return {"args": {key: args[key] for key in args if key not in _PATH_ARGUMENTS}}
 
@@ -81,6 +134,6 @@ def register_tool_guard(context: object, in_review: Callable[[], bool]) -> None:
     register_middleware = getattr(context, "register_middleware", None)
     if not callable(register_hook) or not callable(register_middleware):
         raise RuntimeError("native read-only tools registration unavailable")
-    guard = ToolGuard(in_review)
+    guard = ToolGuard(in_review, project_copy_configured(get_config))
     register_hook("pre_tool_call", guard.check)
     register_middleware("tool_request", guard.strip)

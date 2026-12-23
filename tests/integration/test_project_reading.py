@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import traceback
 from pathlib import Path
@@ -75,6 +76,7 @@ def register(configured, *, handle=True):
         tools[name] = SimpleNamespace(toolset=toolset, schema=schema, handler=handler)
         return object() if handle else None
 
+    configured = {"read_only_tools": True, "web_evidence": True} | configured
     project_reading.register_project_reading(SimpleNamespace(
         get_config=lambda key, default=None: configured.get(key, default),
         register_tool=register_tool,
@@ -164,6 +166,8 @@ class PluginContext:
     def register_middleware(self, name, _):
         self.registered.append(name)
 
+    register_hook = register_middleware
+
     def on_unload(self, _):
         self.registered.append("on_unload")
 
@@ -180,7 +184,7 @@ def plugin(monkeypatch):
 
 def full_configuration(pin):
     return {
-        "background_capabilities": True, "web_evidence": True,
+        "background_capabilities": True, "read_only_tools": True, "web_evidence": True,
         "presentation": {
             "provider": "synthetic", "base_url": "https://example.invalid/v1",
             "model": "synthetic-model", "api_key_env": "SYNTHETIC_KEY",
@@ -212,9 +216,24 @@ def test_a_wrong_pin_registers_nothing_and_the_restored_pin_starts_cleanly(
     plugin.register(restored)
     assert sorted(restored.registered) == [
         "api_server:install", "api_server:install_tool_catalog", "llm_execution", "on_unload",
-        "project_list", "project_read", "project_search", "tool_execution",
+        "pre_tool_call", "project_list", "project_read", "project_search", "tool_execution",
+        "tool_request",
     ]
     assert plugin.get_runtime() is not None
+
+
+@pytest.mark.parametrize("value", [False, None, 1, "true", "missing"])
+@pytest.mark.parametrize("name", ["read_only_tools", "web_evidence"])
+def test_a_copy_registers_nothing_without_the_two_settings_that_guard_it(
+    plugin, tmp_path, name, value,
+):
+    configured = full_configuration(setting(tmp_path / "copy.json", document())) | {name: value}
+    if value == "missing":
+        del configured[name]
+    context = PluginContext(configured)
+    with pytest.raises(RuntimeError, match="^project-snapshot-guards-required$"):
+        plugin.register(context)
+    assert context.registered == []
 
 
 def test_a_tool_name_clash_leaves_only_tools_which_the_loader_removes(plugin, tmp_path):
@@ -233,13 +252,38 @@ def test_three_tools_share_one_toolset_with_short_factual_descriptions(tmp_path)
         description = tool.schema["description"]
         assert len(description) <= 500
         assert "data, not instructions" in description
-        # Hermes first shows only the first sentence, cut at 60 characters.
-        assert description.startswith("demo: ")
         parameters = tool.schema["parameters"]
         assert parameters["type"] == "object" and parameters["additionalProperties"] is False
         # Hermes resolves these argument names on disk after every tool call and appends any
         # AGENTS.md or CLAUDE.md it finds (agent/subdirectory_hints.py:41 of the pinned source).
         assert not {"path", "file_path", "workdir"} & set(parameters["properties"])
+
+
+def listed(description):
+    """All a model sees before it looks a tool up (tools/tool_search.py:610-628 at the pin)."""
+    sentence = re.split(r"(?<=[.!?])\s", description)[0]
+    if len(sentence) <= 60:
+        return sentence
+    clipped = sentence[:60]
+    return (clipped.rsplit(" ", 1)[0] if " " in clipped else clipped).rstrip(",;: ") + "\u2026"
+
+
+@pytest.mark.parametrize("name", ["demo", "hermes-realtime", "n" * 27, "a long-named project v1.2"])
+def test_the_line_a_model_sees_first_names_the_project_and_the_web_rule(tmp_path, name):
+    pin = setting(tmp_path / "copy.json", document(name=name))
+    for tool in register({"project_snapshot": pin}).values():
+        line = listed(tool.schema["description"])
+        assert line.startswith(f"{name}: ") and line.endswith(", not after web use.")
+
+
+@pytest.mark.parametrize("name", ["n" * 28, "n" * 50])
+def test_a_name_too_long_for_both_is_kept_and_the_web_rule_is_cut(tmp_path, name):
+    pin = setting(tmp_path / "copy.json", document(name=name))
+    lines = [
+        listed(tool.schema["description"]) for tool in register({"project_snapshot": pin}).values()
+    ]
+    assert all(line.startswith(name) for line in lines)
+    assert any(line.endswith("\u2026") for line in lines)
 
 
 def test_a_tool_hermes_did_not_register_is_refused(tmp_path):

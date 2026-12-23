@@ -961,7 +961,8 @@ def load_scenario(path: Path) -> list[dict[str, Any]]:
             )
             if "tool" in step:
                 require(
-                    step["tool"] in {"web_search", "web_extract", "mcp__vram__vram_status"},
+                    step["tool"] in {"web_search", "web_extract", "mcp__vram__vram_status",
+                                     "project_list", "project_search", "project_read"},
                     "journey_expected_tool",
                 )
             tasks.add(label)

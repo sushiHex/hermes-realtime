@@ -15,7 +15,10 @@ from urllib.parse import quote, urlsplit
 
 IDENTITY = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 RUN_ID = re.compile(r"run_[0-9a-f]{32}\Z")
-KNOWN = {"web_search", "web_extract", "mcp__vram__vram_status", "tool_search", "tool_describe"}
+KNOWN = {
+    "web_search", "web_extract", "mcp__vram__vram_status", "tool_search", "tool_describe",
+    "project_list", "project_search", "project_read",
+}
 ROW_CAP = 512
 TEXT_CAP = 256 * 1024
 TOTAL_CAP = 2 * 1024 * 1024
