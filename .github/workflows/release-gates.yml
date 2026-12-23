@@ -78,26 +78,26 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         continue-on-error: true
         with:
-          path: ${{ runner.temp }}/livekit_1.13.4_windows_amd64.zip
-          key: livekit-windows-amd64-1.13.4-sha256-a326e025de516e93dfb3719bcd28e5a4ac16f21bcf1ef562499403ca98cc65fe
+          path: ${{ runner.temp }}/livekit_1.14.1_windows_amd64.zip
+          key: livekit-windows-amd64-1.14.1-sha256-e97e314cde8907ed0a99aebca43f569f9e1ddb0a04e995c37bd04c4acf202734
       - name: Install pinned local LiveKit server
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $archive = Join-Path $env:RUNNER_TEMP 'livekit_1.13.4_windows_amd64.zip'
+          $archive = Join-Path $env:RUNNER_TEMP 'livekit_1.14.1_windows_amd64.zip'
           if (Test-Path -LiteralPath $archive -PathType Leaf) {
             $source = 'restored'
             $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            $expected = 'a326e025de516e93dfb3719bcd28e5a4ac16f21bcf1ef562499403ca98cc65fe'
+            $expected = 'e97e314cde8907ed0a99aebca43f569f9e1ddb0a04e995c37bd04c4acf202734'
           } else {
             $source = 'downloaded'
             # Bounded retry (about 4 min) for transient release-download 5xx outages; the checksum stays the authority.
             $PSDefaultParameterValues = @{ 'Invoke-WebRequest:MaximumRetryCount' = 8; 'Invoke-WebRequest:RetryIntervalSec' = 30 }
             # scripts/qualification_livekit_files.py reads the pin from the next four statements as written.
-            $archive = Join-Path $env:RUNNER_TEMP 'livekit_1.13.4_windows_amd64.zip'
-            Invoke-WebRequest 'https://github.com/livekit/livekit/releases/download/v1.13.4/livekit_1.13.4_windows_amd64.zip' -OutFile $archive
+            $archive = Join-Path $env:RUNNER_TEMP 'livekit_1.14.1_windows_amd64.zip'
+            Invoke-WebRequest 'https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_windows_amd64.zip' -OutFile $archive
             $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            $expected = 'a326e025de516e93dfb3719bcd28e5a4ac16f21bcf1ef562499403ca98cc65fe'
+            $expected = 'e97e314cde8907ed0a99aebca43f569f9e1ddb0a04e995c37bd04c4acf202734'
           }
           # One comparison admits the archive from either source; a mismatch never downloads a replacement.
           if ($actual -ne $expected) { throw "LiveKit checksum mismatch ($source): $actual" }
@@ -440,26 +440,26 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         continue-on-error: true
         with:
-          path: ${{ runner.temp }}/livekit_1.13.4_windows_amd64.zip
-          key: livekit-windows-amd64-1.13.4-sha256-a326e025de516e93dfb3719bcd28e5a4ac16f21bcf1ef562499403ca98cc65fe
+          path: ${{ runner.temp }}/livekit_1.14.1_windows_amd64.zip
+          key: livekit-windows-amd64-1.14.1-sha256-e97e314cde8907ed0a99aebca43f569f9e1ddb0a04e995c37bd04c4acf202734
       - name: Install pinned local LiveKit server
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $archive = Join-Path $env:RUNNER_TEMP 'livekit_1.13.4_windows_amd64.zip'
+          $archive = Join-Path $env:RUNNER_TEMP 'livekit_1.14.1_windows_amd64.zip'
           if (Test-Path -LiteralPath $archive -PathType Leaf) {
             $source = 'restored'
             $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            $expected = 'a326e025de516e93dfb3719bcd28e5a4ac16f21bcf1ef562499403ca98cc65fe'
+            $expected = 'e97e314cde8907ed0a99aebca43f569f9e1ddb0a04e995c37bd04c4acf202734'
           } else {
             $source = 'downloaded'
             # Bounded retry (about 4 min) for transient release-download 5xx outages; the checksum stays the authority.
             $PSDefaultParameterValues = @{ 'Invoke-WebRequest:MaximumRetryCount' = 8; 'Invoke-WebRequest:RetryIntervalSec' = 30 }
             # scripts/qualification_livekit_files.py reads the pin from the next four statements as written.
-            $archive = Join-Path $env:RUNNER_TEMP 'livekit_1.13.4_windows_amd64.zip'
-            Invoke-WebRequest 'https://github.com/livekit/livekit/releases/download/v1.13.4/livekit_1.13.4_windows_amd64.zip' -OutFile $archive
+            $archive = Join-Path $env:RUNNER_TEMP 'livekit_1.14.1_windows_amd64.zip'
+            Invoke-WebRequest 'https://github.com/livekit/livekit/releases/download/v1.14.1/livekit_1.14.1_windows_amd64.zip' -OutFile $archive
             $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-            $expected = 'a326e025de516e93dfb3719bcd28e5a4ac16f21bcf1ef562499403ca98cc65fe'
+            $expected = 'e97e314cde8907ed0a99aebca43f569f9e1ddb0a04e995c37bd04c4acf202734'
           }
           # One comparison admits the archive from either source; a mismatch never downloads a replacement.
           if ($actual -ne $expected) { throw "LiveKit checksum mismatch ($source): $actual" }

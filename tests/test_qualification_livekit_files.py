@@ -28,6 +28,7 @@ def _inputs_for_policy(
     executable_sha256: str,
 ):
     from scripts.candidate_source_archive_oracle import capture_candidate_source_archive
+    from scripts.local_livekit import VERSION
     from scripts.qualification_build_inputs import bind_build_inputs
 
     candidate_helpers = run_path(str(Path.cwd() / "tests/test_qualification_candidate_files.py"))
@@ -39,6 +40,7 @@ def _inputs_for_policy(
         repository / "tests/integration/test_browser_self_acceptance.py",
         repository / "scripts/real_natural_work_gate.py",
     )
+    asset = f"livekit_{VERSION}_windows_amd64.zip"
     workflow.parent.mkdir(parents=True)
     browser.parent.mkdir(parents=True)
     gate.parent.mkdir(parents=True, exist_ok=True)
@@ -48,9 +50,9 @@ def _inputs_for_policy(
                 "name: release-gates",
                 "- name: Install pinned local LiveKit server",
                 "  run: |",
-                "    $archive = Join-Path $env:RUNNER_TEMP 'livekit_1.13.4_windows_amd64.zip'",
+                f"    $archive = Join-Path $env:RUNNER_TEMP '{asset}'",
                 "    Invoke-WebRequest 'https://github.com/livekit/livekit/releases/download/"
-                "v1.13.4/livekit_1.13.4_windows_amd64.zip' -OutFile $archive",
+                f"v{VERSION}/{asset}' -OutFile $archive",
                 "    $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()",
                 f"    $expected = '{archive_sha256}'",
                 "",

@@ -140,7 +140,7 @@ from upstream once a week without the cache, through
 `download_unavailable`. It is not a required check and never runs on a pull
 request.
 
-The `native-livekit` job downloads the documented Windows LiveKit 1.13.4
+The `native-livekit` job downloads the documented Windows LiveKit 1.14.1
 binary, verifies its SHA-256, starts it on `127.0.0.1` in development mode, and
 then runs the native stage: the native local LiveKit, browser LiveKit, local
 launcher and full-host tests. It runs after the same source capture, archive

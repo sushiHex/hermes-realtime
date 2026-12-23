@@ -4,16 +4,16 @@ The first media tracer bullet uses a native LiveKit server on the Hermes host. L
 
 ## Pinned development server
 
-- LiveKit Server: `v1.13.4`
-- Windows asset: `livekit_1.13.4_windows_amd64.zip`
-- SHA-256: `a326e025de516e93dfb3719bcd28e5a4ac16f21bcf1ef562499403ca98cc65fe`
-- Release: <https://github.com/livekit/livekit/releases/tag/v1.13.4>
+- LiveKit Server: `v1.14.1`
+- Windows asset: `livekit_1.14.1_windows_amd64.zip`
+- SHA-256: `e97e314cde8907ed0a99aebca43f569f9e1ddb0a04e995c37bd04c4acf202734`
+- Release: <https://github.com/livekit/livekit/releases/tag/v1.14.1>
 
 Every checkout, worktree and clone shares one copy of the server, installed once per user
 outside all of them:
 
 ```text
-%LOCALAPPDATA%\hermes-realtime\tools\livekit-1.13.4\livekit-server.exe
+%LOCALAPPDATA%\hermes-realtime\tools\livekit-1.14.1\livekit-server.exe
 ```
 
 Install it from the root of any checkout:
@@ -60,7 +60,7 @@ These credentials remain public and predictable. They must never be used for a L
 internet-facing, or production deployment.
 
 On Windows, `--bind 127.0.0.1` restricts the HTTP/WebSocket signaling listener, but LiveKit
-1.13.4 still opens its RTC listeners beyond loopback: TCP 7881 on the wildcard address and
+1.14.1 still opens its RTC listeners beyond loopback: TCP 7881 on the wildcard address and
 UDP 7882 on every interface address. Keep Windows Firewall enabled and do not add inbound
 allow rules for this development process.
 
@@ -86,11 +86,13 @@ from such an address to 127.0.0.1 (`WSAEADDRNOTAVAIL`). Room joins time out.
 So the first run of the shared server shows one Windows Firewall prompt, for its one path.
 Answer it with **Cancel**; do not allow access. Cancel adds two inbound **Block** rules (TCP
 and UDP) for that path on the Private and Public profiles, and because there is only one path,
-that decision holds for every checkout.
+that decision holds for every checkout. The path names the version, so moving the pin
+shows the prompt once more; answer it the same way.
 
-Local media still works under those Block rules. With them in place, the native integration
-tests and the real-Chrome self-acceptance gate pass, and every ICE candidate pair LiveKit selected
-was UDP to port 7882 with both ends on this computer's own adapter addresses (LAN, Tailscale,
+Local media still works under those Block rules. With them in place (measured on LiveKit
+1.13.4), the native integration tests and the real-Chrome self-acceptance gate pass, and every ICE
+candidate pair LiveKit selected was UDP to port 7882 with both ends on this computer's own
+adapter addresses (LAN, Tailscale,
 WSL and link-local, IPv4 and IPv6). The client and the server are the same host, so that
 traffic is not subject to the inbound filter, while the same ports stay blocked to every other
 machine. No allow rule is needed.
@@ -117,7 +119,7 @@ rules too. This lists every remaining LiveKit Allow rule outside the shared path
 by hand:
 
 ```powershell
-$shared = Join-Path $env:LOCALAPPDATA 'hermes-realtime\tools\livekit-1.13.4\livekit-server.exe'
+$shared = Join-Path $env:LOCALAPPDATA 'hermes-realtime\tools\livekit-1.14.1\livekit-server.exe'
 Get-NetFirewallApplicationFilter |
   Where-Object { $_.Program -like '*\livekit-server.exe' -and $_.Program -ne $shared } |
   Where-Object { ($_ | Get-NetFirewallRule).Action -eq 'Allow' } |

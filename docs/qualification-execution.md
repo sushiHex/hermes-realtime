@@ -306,7 +306,7 @@ handles, and require zero active processes after cleanup. Preserve the existing
 bounded process, checkpoint, foreground, and close authorities.
 
 Use loopback-only signaling and the pinned LiveKit credential profile; keep
-credentials out of retained output. The documented Windows LiveKit 1.13.4
+credentials out of retained output. The documented Windows LiveKit 1.14.1
 `--dev --bind 127.0.0.1` path opens RTC listeners on available interfaces;
 see [local LiveKit](local-livekit.md) and the official
 [port roles](https://docs.livekit.io/transport/self-hosting/ports-firewall/).

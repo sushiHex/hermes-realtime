@@ -7,7 +7,7 @@ The [local LiveKit profile](local-livekit.md) remains the desktop development ba
 ## Boundary and inputs
 
 The remote LiveKit executable has one per-user path outside every checkout:
-`%LOCALAPPDATA%\hermes-realtime\tools\livekit-1.13.4-tailnet\livekit-server.exe`.
+`%LOCALAPPDATA%\hermes-realtime\tools\livekit-1.14.1-tailnet\livekit-server.exe`.
 `scripts/local_livekit.py` will resolve, install, and verify that path using the **same**
 version, release archive, archive SHA-256, bounded archive inspection, and executable
 SHA-256 as the existing shared resolver. It will verify the remote copy immediately
@@ -43,7 +43,7 @@ then checked again at firewall verification time.
 
 ## LiveKit configuration
 
-The remote launch uses a private, generated configuration for pinned LiveKit 1.13.4,
+The remote launch uses a private, generated configuration for pinned LiveKit 1.14.1,
 without `--dev` or the public development keys. The intended network fields are:
 
 ```yaml
@@ -60,7 +60,7 @@ rtc:
 
 The placeholders are replaced locally, never committed with a real address. No
 `rtc.port_range_start` or `rtc.port_range_end` is set when `rtc.udp_port` is used.
-The pinned [LiveKit sample configuration](https://github.com/livekit/livekit/blob/v1.13.4/config-sample.yaml)
+The pinned [LiveKit sample configuration](https://github.com/livekit/livekit/blob/v1.14.1/config-sample.yaml)
 defines these fields, and the [port reference](https://docs.livekit.io/transport/self-hosting/ports-firewall/)
 distinguishes signaling TCP 7880, ICE/TCP 7881, and UDP mux 7882. Keep signaling
 bound to `127.0.0.1` via the server's `--bind` argument; a trusted TLS terminator
