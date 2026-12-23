@@ -37,17 +37,6 @@ STARTED = Path(__file__).with_name("started.txt")
 in_teardown = threading.Event()
 
 
-class TeardownTimer(threading.Timer):
-    # The bound under test is for the teardown: a slow failure report must not use it up.
-    def run(self):
-        while not in_teardown.is_set() and not self.finished.wait(0.01):
-            pass
-        super().run()
-
-
-threading.Timer = TeardownTimer
-
-
 @pytest.fixture
 def hangs_in_teardown():
     yield
@@ -89,12 +78,27 @@ def test_call_fails_under_an_exhausted_clock(monkeypatch):
     raise AssertionError("call failed")
 """
 
+# Only for cases that check that a teardown is bounded, where a slow failure report must not use
+# the bound up. It moves the expiry, so a case that measures the deadline keeps the real timer.
+TEARDOWN_TIMER = """
+
+class TeardownTimer(threading.Timer):
+    def run(self):
+        while not in_teardown.is_set() and not self.finished.wait(0.01):
+            pass
+        super().run()
+
+
+threading.Timer = TeardownTimer
+"""
+
 
 def _run_child(
-    tmp_path: Path, test_name: str, timeout: float, sleep: float = 0.0, *extra: str
+    tmp_path: Path, test_name: str, timeout: float, sleep: float = 0.0, *extra: str,
+    timer: str = "",
 ) -> tuple[int, str, float]:
     source = HANGING_TEARDOWN.replace("SLEEP_SECONDS", repr(sleep))
-    (tmp_path / "test_child.py").write_text(source, encoding="utf-8")
+    (tmp_path / "test_child.py").write_text(source + timer, encoding="utf-8")
     (tmp_path / "pytest.ini").write_text(
         f"[pytest]\ntimeout = {timeout}\ntimeout_method = thread\n", encoding="utf-8"
     )
@@ -133,7 +137,7 @@ def _run_child(
 def test_teardown_after_a_failed_phase_ends_at_the_bound_with_a_stack_dump(
     tmp_path: Path, test_name: str
 ) -> None:
-    returncode, output, _ = _run_child(tmp_path, test_name, timeout=2.0)
+    returncode, output, _ = _run_child(tmp_path, test_name, timeout=2.0, timer=TEARDOWN_TIMER)
 
     assert returncode == 1, output
     assert "+ Timeout +" in output, output
@@ -162,7 +166,9 @@ def test_clean_teardown_after_a_failure_is_not_cut_short(tmp_path: Path) -> None
 
 
 def test_rearm_ignores_a_frozen_test_clock(tmp_path: Path) -> None:
-    returncode, output, _ = _run_child(tmp_path, "test_call_fails_under_a_frozen_clock", 2.0)
+    returncode, output, _ = _run_child(
+        tmp_path, "test_call_fails_under_a_frozen_clock", 2.0, timer=TEARDOWN_TIMER
+    )
 
     assert returncode == 1, output
     assert "+ Timeout +" in output, output
