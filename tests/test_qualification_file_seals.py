@@ -164,7 +164,20 @@ def test_attribute_change_above_the_root_is_still_refused(tmp_path):
     assert str(refused.value) == "retained file identity changed: attributes"
 
 
-def test_a_folder_above_the_root_still_cannot_be_renamed_or_replaced(tmp_path):
+def test_a_second_name_for_a_sealed_file_is_refused_by_links(tmp_path):
+    from scripts.qualification_file_seals import retain_file_seals
+
+    root = _nested_root(tmp_path)
+    with (
+        pytest.raises(ValueError) as refused,
+        retain_file_seals(root, ("sub/member.bin",)),
+    ):
+        # Outside the root, so no sealed folder can change its size as well.
+        os.link(root / "sub/member.bin", tmp_path / "alias.bin")
+    assert str(refused.value) == "retained file identity changed: links"
+
+
+def test_a_folder_above_a_sealed_root_cannot_be_renamed(tmp_path):
     from scripts.qualification_file_seals import retain_file_seals
 
     root = _nested_root(tmp_path)
