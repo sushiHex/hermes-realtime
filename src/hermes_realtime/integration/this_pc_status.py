@@ -21,8 +21,7 @@ _DRIVE_FIXED = 3
 # Hermes first shows a model only 60 characters of the first sentence, which is just that long.
 _DESCRIPTION = (
     "Free disk space, memory, uptime and time of this Windows PC. Takes no arguments. Only "
-    "fixed drives are listed, not network drives or USB sticks. A GB is what Windows Explorer "
-    "calls one, so 1024 GB make 1 TB."
+    "fixed drives are listed, not network drives or USB sticks. Sizes use Windows Explorer's units."
 )
 
 _Refusal = Literal[
@@ -48,10 +47,16 @@ def _kernel32() -> Any:
     return library
 
 
+def _size(value: int) -> str:
+    """Give the unit Windows Explorer shows; the rounded size decides, so 1024.0 GB is 1.00 TB."""
+    gigabytes = f"{value / 2**30:.1f}"
+    return f"{value / 2**40:.2f} TB" if float(gigabytes) >= 1024 else f"{gigabytes} GB"
+
+
 def _amounts(filled: int, total: int, free: int) -> dict[str, str]:
     """Both numbers ready to say, or neither if Windows did not fill them in."""
     return {
-        name: f"{value / 2**30:.1f} GB" if filled else "unreadable"
+        name: _size(value) if filled else "unreadable"
         for name, value in (("total", total), ("free", free))
     }
 

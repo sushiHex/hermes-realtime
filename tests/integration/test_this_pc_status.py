@@ -25,7 +25,7 @@ FIXED = 3
 # Unknown, no such drive, removable, network, CD and RAM disk, as GetDriveTypeW numbers them.
 OTHER_KINDS = (0, 1, 2, 4, 5, 6)
 TIME_FORMAT = "%A %Y-%m-%d %H:%M UTC%z"
-AMOUNT = r"\d+\.\d GB"
+AMOUNT = r"\d+\.\d GB|\d+\.\d\d TB"
 ON = {THIS_PC_TOOL: True, "read_only_tools": True}
 
 
@@ -113,11 +113,30 @@ def test_the_record_is_exactly_these_ready_made_values(ask):
     assert record == {
         "fixed_drives": [
             {"drive": "C:", "total": "931.5 GB", "free": "123.4 GB"},
-            {"drive": "D:", "total": "7451.5 GB", "free": "0.0 GB"},
+            {"drive": "D:", "total": "7.28 TB", "free": "0.0 GB"},
         ],
         "memory": {"total": "63.9 GB", "free": "26.9 GB"},
         "windows_running_for": "100 days, 5 hours and 59 minutes",
     }
+
+
+@pytest.mark.parametrize(
+    ("size", "said"),
+    [
+        (0, "0.0 GB"),
+        (1023.9 * GB, "1023.9 GB"),
+        (1023.94 * GB, "1023.9 GB"),
+        (1023.96 * GB, "1.00 TB"),
+        (1024 * GB, "1.00 TB"),
+        (3734.2 * GB, "3.65 TB"),
+    ],
+)
+def test_drives_and_memory_change_to_terabytes_where_windows_explorer_does(ask, size, said):
+    amounts = (int(size), int(size))
+    record = json.loads(ask(Windows({"C": (FIXED, amounts)}, memory=amounts)))
+    expected = {"total": said, "free": said}
+    assert record["fixed_drives"] == [{"drive": "C:"} | expected]
+    assert record["memory"] == expected
 
 
 def test_the_time_is_local_and_says_its_weekday_and_offset(ask):
@@ -206,9 +225,14 @@ def test_the_values_agree_with_a_second_reading_of_this_pc(tool):
 
     def agrees(given, total, free):
         assert all(re.fullmatch(AMOUNT, given[name]) for name in ("total", "free"))
-        assert given["total"] == f"{total / GB:.1f} GB"
-        # Other programs go on working between the two readings; allow them two GB.
-        assert abs(float(given["free"].split()[0]) - free / GB) <= 2
+        said = {}
+        for name in ("total", "free"):
+            number, unit = given[name].split()
+            said[name] = float(number) * (1024 if unit == "TB" else 1)
+        # Two decimals of a TB are about 10 GB, so the last digit may be 5 GB off.
+        assert abs(said["total"] - total / GB) <= (5.2 if total >= 1024 * GB else 0.1)
+        # Other programs go on working between the two readings; allow them two GB more.
+        assert abs(said["free"] - free / GB) <= 2 + (5.2 if free >= 1023 * GB else 0.1)
 
     for drive in record["fixed_drives"]:
         assert set(drive) == {"drive", "total", "free"}

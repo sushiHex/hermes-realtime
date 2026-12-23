@@ -462,7 +462,7 @@ drive, total and free memory, how long Windows has been running, and the local d
 its UTC offset. The `this_pc_status` tool takes no arguments and returns nothing else: no files,
 programs, drive labels, or account, computer or network names. Network drives and USB sticks are
 not listed, an external hard disk may count as fixed, and a drive that cannot be read is listed as
-`unreadable`. Sizes are in GB of 1024 MB, as in Windows Explorer, which shows large ones in TB.
+`unreadable`. Sizes use the units Windows Explorer shows: GB of 1024 MB, and TB from 1024 GB up.
 Memory is what Windows can use, a little less than is installed. With Fast Startup on, shutting
 down does not set the running time back to zero, but a restart does. Staging adds the
 `hermes-realtime-this-pc` toolset, and validation refuses the setting or the toolset alone. If a
