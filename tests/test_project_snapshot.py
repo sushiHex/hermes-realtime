@@ -153,11 +153,21 @@ SECRET_NAMES = [
     "store.PFX", "store.p12", "ID_RSA", "id_rsa.pub", "id_ed25519", "id_ed25519-old", ".netrc",
     ".NPMRC", ".pypirc", ".git-credentials", "credentials.json", "Credentials/readme.txt",
     "nested/CREDENTIALS-old/deep/note.md", "auth.json", "app/Auth.JSON", "key.private.txt",
-    "Site.Private.d/plain.txt",
+    "Site.Private.d/plain.txt", "deploy/Staging.ENV", "secrets.yml", "Secrets.YAML",
+    "secrets.json", "client_secret_1.json", "service-account.json", "service_account-old.json",
+    "serviceAccountKey.json", "token.json", "application_default_credentials.json",
+    "aws-credentials/readme.txt", "gcp-credentials-old.json", "db_credentials.yml",
+    "new_user_credentials.csv", "terraform.tfstate", "terraform.tfstate.backup", "prod.tfvars",
+    "id_ecdsa", "id_ecdsa_sk.pub", "id_dsa", "login.ppk", "AuthKey_1.p8", "release.jks",
+    "debug.keystore", "vault.kdbx", ".pgpass", ".htpasswd", "_netrc", ".ssh/config",
+    ".aws/config", ".docker/config.json", "home/.kube/config", ".gnupg/pubring.kbx",
 ]
 ORDINARY_NAMES = [
     ".env.example", ".Env.Example", "environment.md", "src/codex_access_credentials.py",
     "src/auth.json.md", "docs/private.md", "keys.txt", "my_id_rsa.md",
+    "docs/live-credentials.md", "tests/test_presentation_credentials.py", "src/secrets.py",
+    "src/token.py", "tokens.json", "docs/service-account.md", "src/ssh/config.py", ".dockerignore",
+    "docker/config.json", "src/env.py",
 ]
 
 

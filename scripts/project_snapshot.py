@@ -32,9 +32,17 @@ MAX_PATH_CHARS = 1_024
 _MAX_LISTING_BYTES = 16 * 1024 * 1024
 _GIT_SECONDS = 60
 
+# Each pattern is compared with every folder name and the file name, in lower case.
 _SECRET_NAMES = (
-    ".env*", "*.pem", "*.key", "*.pfx", "*.p12", "id_rsa*", "id_ed25519*", ".netrc", ".npmrc",
-    ".pypirc", ".git-credentials", "credentials*", "auth.json", "*.private.*",
+    ".env*", "*.env", "auth.json", "token.json", "secrets.json", "secrets.y*ml",
+    "client_secret*.json", "service*account*.json", "*.private.*", "*.tfstate*", "*.tfvars",
+    # Not ``*credentials*``: that also drops ordinary source, test and documentation files.
+    "credentials*", "*credentials", "*credentials*.json", "*credentials*.y*ml",
+    "*credentials*.csv",
+    "*.pem", "*.key", "*.pfx", "*.p12", "*.p8", "*.ppk", "*.jks", "*.keystore", "*.kdbx",
+    "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
+    "[._]netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd",
+    ".ssh", ".aws", ".docker", ".kube", ".gnupg",
 )
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}")
 _OBJECT = re.compile(r"[0-9a-f]{40}")
