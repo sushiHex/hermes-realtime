@@ -9,6 +9,7 @@ otherwise on another thread with a copy of the context (hermes_cli/plugins.py:56
 """
 
 import asyncio
+import contextlib
 import contextvars
 import itertools
 import json
@@ -371,6 +372,21 @@ def test_a_decision_answers_only_the_call_it_was_made_for(tool):
     with pytest.raises(OSError), tool_guard.decided(call, None):
         raise OSError
     assert hook(tool, **IDENTITY) == NO_JOB
+
+
+@pytest.mark.parametrize("error", [None, OSError], ids=["returned", "raised"])
+@pytest.mark.parametrize("refusal", [None, WEB_REFUSED], ids=["allowed", "refused"])
+def test_a_decision_ends_with_its_call_in_every_copy_of_the_context(refusal, error):
+    def ask():
+        return in_thread(copied, lambda: hook("web_search", **IDENTITY))
+
+    call = IDENTITY | {"tool_name": "web_search"}
+    with contextlib.suppress(OSError), tool_guard.decided(call, refusal):
+        copied = contextvars.copy_context()
+        assert ask() == refusal
+        if error is not None:
+            raise error
+    assert ask() == NO_JOB
 
 
 class Unequal(str):

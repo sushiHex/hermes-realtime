@@ -43,10 +43,22 @@ UNTIED_CALL = (
 )
 # Hermes gives the middleware and the hook inside it the same values for one call.
 _IDENTITY = ("tool_name", "session_id", "task_id", "turn_id", "api_request_id", "tool_call_id")
-# The running call and its refusal, or None to let it run. Hermes asks the hook in this context
-# or, when hooks have a timeout, on another thread with a copy of it.
-_decision: ContextVar[tuple[tuple[str, ...] | None, str | None]] = ContextVar(
-    "hermes-realtime-call-decision", default=(None, None))
+
+
+@dataclass
+class _Decision:
+    """The running call and its refusal, or None to let it run.
+
+    Hermes asks the hook in the call's context or, when hooks have a timeout, on another thread
+    with a copy of it. Every copy shares this object, so clearing ``call`` ends them all.
+    """
+
+    call: tuple[str, ...] | None = None
+    refusal: str | None = None
+
+
+_decision: ContextVar[_Decision | None] = ContextVar(
+    "hermes-realtime-call-decision", default=None)
 
 
 def _identity(call: Mapping[str, object]) -> tuple[str, ...] | None:
@@ -63,11 +75,12 @@ def _identity(call: Mapping[str, object]) -> tuple[str, ...] | None:
 @contextmanager
 def decided(call: Mapping[str, object], refusal: str | None) -> Iterator[None]:
     """Let the hook answer this one call, and no other, with ``refusal`` or by letting it run."""
-    token = _decision.set((_identity(call), refusal))
+    decision = _Decision(_identity(call), refusal)
+    _decision.set(decision)
     try:
         yield
     finally:
-        _decision.reset(token)
+        decision.call = None
 
 
 @dataclass(frozen=True)
@@ -93,7 +106,8 @@ class ToolGuard:
         """
         if self._only_reads(tool_name):
             if self.project_copy and tool_name in WEB_TOOLS | PROJECT_TOOLS:
-                decided_call, refusal = _decision.get()
+                decision = _decision.get() or _Decision()
+                decided_call, refusal = decision.call, decision.refusal
                 if decided_call is None or decided_call != _identity(
                         call | {"tool_name": tool_name}):
                     refusal = UNTIED_CALL
