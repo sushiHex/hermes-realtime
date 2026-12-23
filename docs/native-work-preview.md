@@ -464,10 +464,12 @@ is off by default. **The numbers go to the model provider:** total and free spac
 drive, total and free memory, how long Windows has been running, and the local date and time with
 its UTC offset. The `this_pc_status` tool takes no arguments and returns nothing else: no files,
 programs, drive labels, or account, computer or network names. The same job may also search the
-web, and nothing stops the model from putting a number in a search or an address. Network drives,
-USB sticks and `subst` letters are not listed, an external hard disk may count as fixed, and a
-drive that cannot be read is listed as `unreadable`. A drive that does not answer holds up the
-whole result until Hermes gives up on the call. Sizes are in GB of 1024 MB, and in TB from 1024 GB up.
+web, and nothing stops the model from putting a number in a search or an address. Only drives that
+Windows classes as fixed are listed: never network drives, usually not USB sticks, but often
+external hard disks. `subst` letters are left out, and a drive that cannot be read is listed as
+`unreadable`. A drive that does not answer holds up the whole result until Hermes gives up on the
+call. Sizes are in GB of 1024 MB, and in TB from 1024 GB up. As for every read tool, the guard
+drops a path argument before the tool sees it, so such a call gets the same fixed result.
 Memory is what Windows can use, a little less than is installed. With Fast Startup on, shutting
 down does not set the running time back to zero, but a restart does. Staging adds the
 `hermes-realtime-this-pc` toolset, and validation refuses the setting or the toolset alone. If a

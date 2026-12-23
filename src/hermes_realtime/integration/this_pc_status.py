@@ -21,7 +21,7 @@ _DRIVE_FIXED = 3
 # Hermes first shows a model only 60 characters of the first sentence, which is just that long.
 _DESCRIPTION = (
     "Free disk space, memory, uptime and time of this Windows PC. Takes no arguments. Only "
-    "fixed drives are listed, not network drives or USB sticks. A TB is 1024 GB."
+    "drives that Windows classes as fixed are listed. A TB is 1024 GB."
 )
 
 _Refusal = Literal[
