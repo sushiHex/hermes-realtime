@@ -69,7 +69,7 @@ class Hermes:
         self.guard = ToolGuard(lambda: False, project_copy=True)
         self.observer.adapter = SimpleNamespace(_active_run_tasks={})
         self.observer._get_session_key = session.get
-        self.ran, self.ids = [], itertools.count()
+        self.ran, self.asked, self.ids = [], [], itertools.count()
 
     def start(self, run=RUN):
         task = asyncio.create_task(asyncio.sleep(60))
@@ -94,6 +94,7 @@ class Hermes:
                 return self.guard.check(tool_name=tool, args=given, **call)
 
             block = ask() if self.inline else in_thread(contextvars.copy_context(), ask)
+            self.asked.append(tool)
             if block is not None:
                 assert set(block) == {"action", "message"} and block["action"] == "block"
                 return json.dumps({"error": block["message"]})
@@ -114,8 +115,11 @@ class Hermes:
 
     def answer(self, tool, **options):
         """The refusal a call came back with, or None when its body ran."""
-        ran = len(self.ran)
+        ran, asked = len(self.ran), len(self.asked)
         value = json.loads(self.call(tool, **options))
+        # A refusal comes from the hook too. When middleware answers by itself, Hermes keeps the
+        # arguments the guard cleaned and adds files it finds beside them to that answer.
+        assert len(self.asked) == asked + 1
         if len(self.ran) > ran:
             return None
         assert set(value) == {"error"}
