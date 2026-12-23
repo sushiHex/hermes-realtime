@@ -16,14 +16,7 @@ from types import SimpleNamespace
 RUN = "run_" + "a" * 32
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("hermes-source", "receipt", "work"):
-        parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--stored-approvals", action="store_true")
-    parser.add_argument("--local-sandbox", action="store_true")
-    parser.add_argument("--without-middleware", action="store_true")
-    args = parser.parse_args()
+def forbid_network():
     socketpair_code = getattr(socket.socketpair, "__code__", None)
 
     def offline(event, _):
@@ -33,11 +26,36 @@ def main():
             raise PermissionError("tool-guard-proof-network-forbidden")
 
     sys.addaudithook(offline)
+
+
+@contextlib.contextmanager
+def native_run():
+    """The session a gateway binds around one background job."""
+    from gateway.platforms.api_server import APIServerAdapter
+    from gateway.session_context import clear_session_vars
+    from tools import approval
+
+    key = approval.set_current_session_key(RUN)
+    tokens = APIServerAdapter._bind_api_server_session(session_key=RUN, session_id=RUN)
+    try:
+        yield
+    finally:
+        clear_session_vars(tokens)
+        approval.reset_current_session_key(key)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("hermes-source", "receipt", "work"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--stored-approvals", action="store_true")
+    parser.add_argument("--local-sandbox", action="store_true")
+    parser.add_argument("--without-middleware", action="store_true")
+    args = parser.parse_args()
+    forbid_network()
     sys.path.insert(0, str(args.hermes_source))
     import model_tools
-    from gateway.platforms.api_server import APIServerAdapter
     from gateway.run import _load_gateway_config
-    from gateway.session_context import clear_session_vars
     from hermes_cli import plugins
     from hermes_cli.tools_config import _get_platform_tools
     from run_agent import AIAgent
@@ -83,16 +101,6 @@ def main():
         enabled_toolsets=enabled,
     )
     agent.session_id = RUN
-
-    @contextlib.contextmanager
-    def native_run():
-        key = approval.set_current_session_key(RUN)
-        tokens = APIServerAdapter._bind_api_server_session(session_key=RUN, session_id=RUN)
-        try:
-            yield
-        finally:
-            clear_session_vars(tokens)
-            approval.reset_current_session_key(key)
 
     def target(name):
         return str(args.work / f"{name}.txt")
@@ -226,7 +234,7 @@ def main():
     results["nested"] = json.loads(nested["output"]) if nested.get("output") else nested
     args.receipt.write_text(json.dumps({
         "hooks": [
-            f"{hook.__module__}.{hook.__name__}"
+            f"{hook.__module__}.{hook.__qualname__}"
             for hook in plugins.iter_hook_callbacks("pre_tool_call")
         ],
         "offered": sorted(tool["function"]["name"] for tool in agent.tools),

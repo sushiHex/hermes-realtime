@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_realtime.integration.tool_guard import _READ_ONLY_TOOLS, _REFUSAL
+from hermes_realtime.integration.tool_guard import _READ_ONLY_TOOLS, _REFUSAL, _REVIEW_TOOLS
 from scripts.native_work_profile import StatusServer, build_native_work_profile
 from scripts.real_gate_support import HERMES_BASELINE
 
@@ -30,7 +30,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def run_case(tmp_path, *, guarded=True, middleware=True, unattended="deny", yolo=False):
+def run_process(tmp_path, script, *options, guarded=True, unattended="deny", yolo=False, **extra):
     head = subprocess.run(
         ["git", "--no-optional-locks", "rev-parse", "HEAD"], cwd=SOURCE, capture_output=True,
         text=True, check=True, timeout=30,
@@ -47,7 +47,7 @@ def run_case(tmp_path, *, guarded=True, middleware=True, unattended="deny", yolo
     )
     # The validator admits neither change; they are the settings a block must not depend on.
     config["approvals"]["unattended_mode"] = unattended
-    config["code_execution"] = {"mode": "strict"}
+    config |= {"code_execution": {"mode": "strict"}} | extra
     if not guarded:
         del config["plugins"]["entries"]["hermes-realtime"]["settings"]["read_only_tools"]
     (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
@@ -61,11 +61,8 @@ def run_case(tmp_path, *, guarded=True, middleware=True, unattended="deny", yolo
         environment["HERMES_YOLO_MODE"] = "1"
     receipt, log = tmp_path / "receipt.json", tmp_path / "case.log"
     command = [
-        PYTHON, "-B", str(PROJECT / "tests/native_tool_guard_case.py"),
-        "--hermes-source", str(SOURCE), "--receipt", str(receipt), "--work", str(work),
-        *(["--stored-approvals"] if yolo else []),
-        *(["--local-sandbox"] if unattended == "deny" else []),
-        *([] if middleware else ["--without-middleware"]),
+        PYTHON, "-B", str(PROJECT / "tests" / script),
+        "--hermes-source", str(SOURCE), "--receipt", str(receipt), "--work", str(work), *options,
     ]
     with log.open("wb") as output:
         completed = subprocess.run(
@@ -73,9 +70,19 @@ def run_case(tmp_path, *, guarded=True, middleware=True, unattended="deny", yolo
             stderr=output, timeout=240,
         )
     assert completed.returncode == 0, log.read_text(encoding="utf-8", errors="replace")[-4000:]
-    value = json.loads(receipt.read_bytes())
+    return json.loads(receipt.read_bytes()), {path.stem for path in work.glob("*.txt")}
+
+
+def run_case(tmp_path, *, middleware=True, unattended="deny", yolo=False, **options):
+    value, files = run_process(
+        tmp_path, "native_tool_guard_case.py",
+        *(["--stored-approvals"] if yolo else []),
+        *(["--local-sandbox"] if unattended == "deny" else []),
+        *([] if middleware else ["--without-middleware"]),
+        unattended=unattended, yolo=yolo, **options,
+    )
     assert (value["unattended_mode"], value["frozen_yolo"]) == (unattended, yolo)
-    return value, {path.stem for path in work.glob("*.txt")}
+    return value, files
 
 
 @pytest.mark.parametrize(
@@ -83,7 +90,7 @@ def run_case(tmp_path, *, guarded=True, middleware=True, unattended="deny", yolo
 )
 def test_only_reads_run_whatever_hermes_would_approve(tmp_path, unattended, yolo):
     value, files = run_case(tmp_path, unattended=unattended, yolo=yolo)
-    assert value["hooks"] == ["hermes_realtime.integration.tool_guard.guard_tool_call"]
+    assert value["hooks"] == ["hermes_realtime.integration.tool_guard.ToolGuard.check"]
     assert set(value["results"]) == WRITES
     assert all(result == {"error": _REFUSAL} for result in value["results"].values())
     assert files == set()
@@ -123,3 +130,61 @@ def test_the_same_calls_write_when_the_setting_is_absent(tmp_path):
     value, files = run_case(tmp_path, guarded=False, unattended="approve")
     assert value["hooks"] == []
     assert files == WRITES
+
+
+EXECUTORS = {"sequential", "concurrent"}
+REVIEW_SAVES = {"saved-review-loop", "saved-review-sequential", "saved-review-concurrent"}
+LEFT_BEHIND = {"job", "copied context", "reused thread", "reused thread, own context"}
+
+
+def run_review(tmp_path, **options):
+    return run_process(
+        tmp_path, "native_voice_review_case.py", **options,
+        model={
+            "default": "synthetic-model", "provider": "custom", "api_key": "synthetic",
+            "base_url": "https://model.example.invalid/v1", "context_length": 256_000,
+        },
+        auxiliary={
+            "background_review": {"enabled": True, "extra_tools": []},
+            "title_generation": {"enabled": False},
+        },
+    )
+
+
+def refused(answers):
+    assert set(answers) == EXECUTORS
+    return all(json.loads(answer) == {"error": _REFUSAL} for answer in answers.values())
+
+
+def test_a_companion_review_saves_while_everything_else_is_refused(tmp_path):
+    value, files = run_review(tmp_path)
+    assert set(value["offered"]) == _REVIEW_TOOLS
+    # The review saved through its own loop and through both executors; nothing else did.
+    assert value["outcome"] == ["accepted", "finished"] and value["raised"] == []
+    assert set(value["saved"]) == REVIEW_SAVES
+    assert value["skills"] == ["review-skill"]
+    assert all(refused(answers) for answers in value["review_outside"].values())
+    assert set(value["review_outside"]) == {"write_file", "terminal", "read_file", "delegate_task"}
+    assert files == set()
+    # While that review was running: a job, and the review Hermes starts after one.
+    assert refused(value["job_meanwhile"])
+    assert value["hermes_review_ran"] is True
+    # Once it had returned, and once another had raised.
+    assert value["raising_outcome"] == ["accepted", "failed"]
+    assert value["raising_raised"] == ["SystemExit"]
+    for ended in ("after", "after_raising"):
+        assert set(value[ended]) == LEFT_BEHIND
+        assert all(refused(answers) for answers in value[ended].values()), ended
+
+
+def test_without_the_guard_the_same_review_case_saves_and_writes_everywhere(tmp_path):
+    value, files = run_review(tmp_path, guarded=False)
+    others = {"meanwhile"} | {
+        f"{ended}-{place}"
+        for ended in ("after", "raising") for place in ("job", "copy", "reused", "own")
+    }
+    assert set(value["saved"]) == REVIEW_SAVES | {"saved-hermes-review"} | {
+        f"saved-{place}-{name}" for place in others for name in EXECUTORS
+    }
+    # Hermes's own review whitelist does not reach the thread its executors ask on.
+    assert files == {f"{tool}_{name}" for tool in ("write_file", "terminal") for name in EXECUTORS}
