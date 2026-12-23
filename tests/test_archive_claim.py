@@ -21,14 +21,18 @@ from typing import Any
 
 import pytest
 
+from hermes_realtime import archive_claim
+from hermes_realtime.archive_claim import settle_archive_claim
 from hermes_realtime.companion.archive import VoiceArchive
-from hermes_realtime.companion.hermes_compat import HERMES_MODULE, HermesArchivePort
+from hermes_realtime.companion.hermes_compat import (
+    HERMES_MODULE,
+    HermesArchivePort,
+    database_holds_voice_rows,
+)
 from hermes_realtime.companion.host import VoiceCompanionService
 from hermes_realtime.companion.integrity import EXPECTED_HEADER, Fingerprint, Identity, genesis
 from hermes_realtime.companion.store import CompanionStore, Progress
 from hermes_realtime.conversation import ConversationContextStore, DurableConversation
-from hermes_realtime.integration import archive_claim
-from hermes_realtime.integration.archive_claim import settle_archive_claim
 from hermes_realtime.integration.run_record import (
     lock_run_record,
     unlock_run_record,
@@ -48,7 +52,7 @@ from hermes_realtime.integration.voice_tail import (
 )
 from hermes_realtime.speech import Transcript
 
-_STAND_IN_PATH = Path(__file__).resolve().parents[1] / "support" / "hermes_state_stand_in.py"
+_STAND_IN_PATH = Path(__file__).resolve().parent / "support" / "hermes_state_stand_in.py"
 _SPEC = importlib.util.spec_from_file_location("hermes_state_stand_in", _STAND_IN_PATH)
 assert _SPEC is not None and _SPEC.loader is not None
 _stand_in = importlib.util.module_from_spec(_SPEC)
@@ -334,6 +338,17 @@ async def test_a_home_that_serves_another_conversation_releases_the_claim(
     other = tmp_path / "other-tail.json"
     assert await _run(other, home, "Elsewhere", conversation="conv2") is None
     assert settle_archive_claim(tail, home) == "released"
+
+
+@pytest.mark.asyncio
+async def test_an_id_is_never_a_pattern_that_finds_another_conversations_rows(
+    tail: Path, home: Path
+) -> None:
+    assert await _run(tail, home, "One", conversation="aXb") is None
+    database = home / "state.db"
+    assert database_holds_voice_rows(database, "aXb")
+    assert not database_holds_voice_rows(database, "a_b")
+    assert not database_holds_voice_rows(database, "aX")
 
 
 @pytest.mark.asyncio
