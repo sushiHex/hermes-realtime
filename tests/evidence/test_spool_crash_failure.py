@@ -46,10 +46,11 @@ def test_a_failure_that_create_epoch_reports_only_as_faulted_is_named(tmp_path):
 
 @windows_only
 def test_a_worker_that_dies_without_a_word_leaves_its_exit_code(monkeypatch, tmp_path):
-    died = SimpleNamespace(
-        stdout=io.StringIO(""), pid=1, poll=lambda: 1, wait=lambda timeout: 0xC0000005
+    launch = subprocess.Popen
+    dies = ["-I", "-c", "import os; os._exit(0xC0000005 - (1 << 32))"]
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda command, **options: launch([command[0], *dies], **options)
     )
-    monkeypatch.setattr(subprocess, "Popen", lambda *arguments, **options: died)
 
     assert failure_message(tmp_path / "case") == (
         f"worker exited before the '{FAILPOINT}' protocol frame (exit 0xC0000005)"
