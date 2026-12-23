@@ -95,7 +95,7 @@ def test_a_refused_call_loses_every_argument(name):
 
 
 class Hostile(dict):
-    def items(self):
+    def __iter__(self):
         raise RuntimeError("only an exact dict may be read")
 
 
