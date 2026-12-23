@@ -25,14 +25,14 @@ import pytest
 from hermes_realtime import archive_claim
 from hermes_realtime.archive_claim import settle_archive_claim
 from hermes_realtime.companion.archive import VoiceArchive
-from hermes_realtime.companion.hermes_compat import (
-    HERMES_MODULE,
-    HermesArchivePort,
-    database_holds_voice_rows,
-)
+from hermes_realtime.companion.hermes_compat import HERMES_MODULE, HermesArchivePort
 from hermes_realtime.companion.host import VoiceCompanionService
 from hermes_realtime.companion.integrity import EXPECTED_HEADER, Fingerprint, Identity, genesis
-from hermes_realtime.companion.store import CompanionStore, Progress
+from hermes_realtime.companion.store import (
+    CompanionStore,
+    Progress,
+    database_holds_voice_rows,
+)
 from hermes_realtime.conversation import ConversationContextStore, DurableConversation
 from hermes_realtime.integration.run_record import (
     lock_run_record,
@@ -455,6 +455,31 @@ async def test_any_other_state_of_the_home_resets_nothing(
     saved = tail.read_bytes()
     assert settle_archive_claim(tail, home) == expected
     assert tail.read_bytes() == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [LookupError, MemoryError, KeyboardInterrupt, SystemExit])
+async def test_an_error_while_reading_keeps_the_claim_but_a_stop_still_stops(
+    tail: Path, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    error: type[BaseException],
+) -> None:
+    await _claimed(tail, tmp_path)
+    assert await _run(tail, home, "Three") == "identity"  # A fresh record, which would release.
+
+    def fail(*_arguments: object) -> bool:
+        raise error
+
+    saved = tail.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(archive_claim, "database_holds_voice_rows", fail)
+        if issubclass(error, Exception):
+            assert settle_archive_claim(tail, home) == "store_unreadable"
+        else:
+            with pytest.raises(error):
+                settle_archive_claim(tail, home)
+    assert tail.read_bytes() == saved
+    # Neither way leaves the tail locked: the next start settles it.
+    assert settle_archive_claim(tail, home) == "released"
 
 
 @contextlib.contextmanager

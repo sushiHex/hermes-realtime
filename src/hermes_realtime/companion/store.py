@@ -170,6 +170,26 @@ def _columns(progress: Progress) -> tuple[int, str, int | None, int | None]:
     )
 
 
+def database_holds_voice_rows(database: Path, conversation_id: str) -> bool:
+    """Whether a stopped profile's ``state.db`` holds any archived row of this conversation.
+
+    This is the one read here of a file that is not the companion's own. It goes without
+    Hermes, for a caller that runs before any gateway, and it returns no transcript text.
+    """
+
+    validate_conversation_id(conversation_id)
+    with contextlib.closing(
+        sqlite3.connect(f"{database.absolute().as_uri()}?mode=ro", uri=True, timeout=5.0)
+    ) as connection:
+        # Compared as a prefix: an id may hold "_", which LIKE would read as any character.
+        prefix = f"voice:{conversation_id}:"
+        return connection.execute(
+            "SELECT 1 FROM messages WHERE platform_message_id IS NOT NULL "
+            "AND substr(platform_message_id, 1, ?) = ? LIMIT 1",
+            (len(prefix), prefix),
+        ).fetchone() is not None
+
+
 class CompanionStore:
     """The plugin-store file. Single-threaded: call it from one thread only."""
 

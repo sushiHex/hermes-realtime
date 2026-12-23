@@ -528,7 +528,7 @@ def test_importing_the_compat_module_does_not_import_hermes() -> None:
             imported.update(alias.name.split(".")[0] for alias in node.names)
     assert imported == {
         "__future__", "contextlib", "copy", "hashlib", "importlib", "inspect",
-        "json", "os", "pathlib", "sqlite3", "stat", "threading", "time", "typing",
+        "json", "os", "pathlib", "stat", "threading", "time", "typing",
         "hermes_realtime",
     }
 

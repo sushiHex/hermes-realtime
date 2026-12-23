@@ -13,12 +13,9 @@ The caller holds the home and starts neither the gateway nor the host before thi
 from __future__ import annotations
 
 import os
-import sqlite3
 from pathlib import Path
 
-from hermes_realtime.companion.hermes_compat import database_holds_voice_rows
-from hermes_realtime.companion.integrity import ArchiveRefusal
-from hermes_realtime.companion.store import CompanionStore
+from hermes_realtime.companion.store import CompanionStore, database_holds_voice_rows
 from hermes_realtime.conversation import ConversationContextStore
 from hermes_realtime.integration.run_record import (
     lock_run_record,
@@ -79,7 +76,7 @@ def _settle(tail: Path, home: Path) -> str:
         return "delete_pending"
     try:
         kept = _holds(home, archive.conversation_id)
-    except (ArchiveRefusal, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
+    except Exception:  # Whatever went wrong, the home was not shown to hold nothing.
         return "store_unreadable"
     if kept is not None:
         return kept
