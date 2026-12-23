@@ -42,7 +42,10 @@ _SECRET_NAME = re.compile(
 )
 # ...or hold plain data, or have no ending, anywhere under a name that says secret. Source and
 # documentation with such a name stay in.
-_SECRET_WORD = re.compile(r"secret|credential|service[-_]?account|\.private\.")
+_SECRET_WORD = re.compile(
+    r"secret|credential|service[-_]?account|\.private\."
+    r"|passw(or)?d|private[-_]?key|api[-_]?key|access[-_]?token"
+)
 _DATA_FILE = re.compile(
     r"\.?[^.]*|.*\.(json|toml|ini|ya?ml|csv|txt|xml|properties|conf|cfg|log)" + _COPY
 )

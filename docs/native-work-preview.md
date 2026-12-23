@@ -410,13 +410,24 @@ job's answer, and every later project call would then be refused. Preflight refu
 copy without web evidence, or with either agent setting on or missing. The categories of these
 refusals are in the table [above](#prerequisites).
 
-Symbolic links, submodules, binary files, files over 1 MiB and files whose name or folder marks
-a login or secret file are left out. Only names are checked: a secret inside an ordinary file
-is copied, so look for such files in `included` before you approve the copy. Every result
-labels project text as untrusted data; the label is a warning to the model, not a barrier. The
-worker reads that commit until you pin a new copy. If the copy is missing or changed when a
-gateway starts, the plugin registers nothing and does not load. The `read_only_tools` block is
-then missing too, so stop that gateway.
+Symbolic links, submodules, files over 1 MiB and files that are not plain UTF-8 text (listed as
+`binary`, including UTF-16 and Latin-1) are left out. So is a file, in any letter case, if:
+
+- it or a folder it is in has the usual name of a login, key or state file, such as `.env`,
+  `.netrc`, `.npmrc`, `auth.json`, `token.json`, `id_rsa`, `.ssh`, `.aws`, `*.pem`, `*.key` or
+  `*.tfstate`, also as a copy such as `.env.local` or `server.key.bak`; or
+- its path contains `secret`, `credential`, `service-account`, `.private.`, `password`, `passwd`,
+  `private-key`, `api-key` or `access-token`, also with `_` or nothing for the hyphen, and the
+  file has no ending or a data ending: `.json`, `.toml`, `.ini`, `.yml`, `.yaml`, `.csv`,
+  `.txt`, `.xml`, `.properties`, `.conf`, `.cfg` or `.log`.
+
+Anything else is copied, for example a script in a `secrets` folder, a secret inside an ordinary
+file, or `.env.example`. Look for such files in `included` before you approve the copy.
+
+Every result labels project text as untrusted data; the label is a warning to the model, not a
+barrier. The worker reads that commit until you pin a new copy. If the copy is missing or changed
+when a gateway starts, the plugin registers nothing and does not load. The `read_only_tools`
+block is then missing too, so stop that gateway.
 
 A build is refused as a whole, with one word: more than 4,096 files (`file_count`); more than
 32 MiB of files up to 1 MiB each, binary files included (`total_size`); a finished copy over

@@ -168,6 +168,9 @@ SECRET_NAMES = [
     "prod.kubeconfig", ".dev.vars", ".dev.vars.local", ".vault_pass", "pgpass.conf",
     "prod.env.local", ".env.sample.local", "server.key.bak", "server.pem.old", ".secrets/api",
     "secrets/db_password.txt",
+    "passwords.txt", "Password.json", "config/db-passwd", "private_key.txt", "private-key.json",
+    "privateKey.xml", "api_keys.json", "api-key.yaml", "apikey.txt", "access_token.txt",
+    "access-token", "accessToken.json", "api_keys/prod.txt",
 ]
 ORDINARY_NAMES = [
     ".env.example", ".Env.Example", "environment.md", "src/codex_access_credentials.py",
@@ -178,7 +181,8 @@ ORDINARY_NAMES = [
     "docs/credentials.md", "src/live-credentials/index.ts", "secrets/README.md", "Foo.private.h",
     "module.private.modulemap", "types.private.d.ts", ".env.sample", ".env.template", ".env.dist",
     "kubeconfig.go", "docs/kubeconfig.md", "src/config.env.ts", "src/server.key.ts",
-    "accounts.json", "docs/private.txt",
+    "accounts.json", "docs/private.txt", "src/password_form.py", "docs/api-keys.md",
+    "src/private_key.go", "tests/access_token.test.ts", "passport.json", "secrets/deploy.sh",
 ]
 
 
