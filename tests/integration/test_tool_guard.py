@@ -4,11 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_realtime.integration.tool_guard import (
-    guard_tool_call,
-    register_tool_guard,
-    strip_tool_arguments,
-)
+from hermes_realtime.companion.review import voice_review_running
+from hermes_realtime.integration.tool_guard import ToolGuard, register_tool_guard
 from tests.integration.test_plugin_entrypoint import (
     PluginContextStub,
     hermes_realtime_entry_point,
@@ -17,6 +14,9 @@ from tests.integration.test_plugin_entrypoint import (
 READ_ONLY = {
     "web_search", "web_extract", "mcp__vram__vram_status", "tool_search", "tool_describe",
 }
+REVIEW = {"memory", "skill_manage", "skill_view", "skills_list"}
+guard_tool_call = ToolGuard(lambda: False).check
+strip_tool_arguments = ToolGuard(lambda: False).strip
 
 
 class NamedLikeARead(str):
@@ -109,6 +109,40 @@ def test_a_call_with_nothing_in_it_has_its_arguments_dropped():
     assert strip_tool_arguments() == {"args": {}}
 
 
+@pytest.mark.parametrize("name", sorted(REVIEW))
+def test_a_review_tool_runs_with_its_arguments_only_inside_a_companion_review(name):
+    given = {"action": "add", "content": "x", **PATHS}
+    inside, outside = ToolGuard(lambda: True), ToolGuard(lambda: False)
+    assert inside.check(tool_name=name, args=given) is None
+    # Hermes keeps the arguments it has when middleware answers None.
+    assert inside.strip(tool_name=name, args=given) is None
+    assert refused(outside.check(tool_name=name, args=given))
+    assert outside.strip(tool_name=name, args=given) == {"args": {}}
+
+
+@pytest.mark.parametrize("name", [
+    "write_file", "patch", "terminal", "execute_code", "delegate_task", "cronjob", "read_file",
+    "search_files", "tool_call", "mcp__vram__warm", "MEMORY", "", NamedLikeARead("memory"),
+    b"memory", None, 1, ["memory"], {"memory": 1},
+])
+def test_a_companion_review_gets_no_other_tool(name):
+    inside = ToolGuard(lambda: True)
+    assert refused(inside.check(tool_name=name, args=PATHS))
+    assert inside.strip(tool_name=name, args=PATHS) == {"args": {}}
+
+
+def test_a_companion_review_changes_nothing_for_a_tool_that_only_reads():
+    inside = ToolGuard(lambda: True)
+    assert inside.check(tool_name="web_search") is None
+    assert inside.strip(tool_name="web_search", args={"query": "q", **PATHS}) == {
+        "args": {"query": "q"}
+    }
+
+
+def bound(callback):
+    return callback.__self__, callback.__name__
+
+
 def context(**settings):
     hooks, middleware = [], []
     return SimpleNamespace(
@@ -122,26 +156,29 @@ def context(**settings):
 @pytest.mark.parametrize("settings", [{}, {"read_only_tools": False}])
 def test_nothing_is_registered_without_the_setting(settings):
     plugin = context(**settings)
-    register_tool_guard(plugin)
+    register_tool_guard(plugin, pytest.fail)
     assert plugin.hooks == plugin.middleware == []
 
 
 def test_a_hermes_without_plugin_settings_registers_nothing():
-    register_tool_guard(SimpleNamespace(register_hook=pytest.fail))
+    register_tool_guard(SimpleNamespace(register_hook=pytest.fail), pytest.fail)
 
 
 def test_the_setting_registers_one_hook_and_one_middleware_for_every_tool_call():
     plugin = context(read_only_tools=True)
-    register_tool_guard(plugin)
-    assert plugin.hooks == [("pre_tool_call", guard_tool_call)]
-    assert plugin.middleware == [("tool_request", strip_tool_arguments)]
+    register_tool_guard(plugin, pytest.fail)
+    guard = ToolGuard(pytest.fail)
+    assert [(name, *bound(hook)) for name, hook in plugin.hooks] == [
+        ("pre_tool_call", guard, "check")]
+    assert [(kind, *bound(call)) for kind, call in plugin.middleware] == [
+        ("tool_request", guard, "strip")]
 
 
 @pytest.mark.parametrize("value", ["true", "false", 1, 0, None, {}, []])
 def test_a_setting_that_is_not_a_boolean_is_refused(value):
     plugin = context(read_only_tools=value)
     with pytest.raises(ValueError, match="read-only"):
-        register_tool_guard(plugin)
+        register_tool_guard(plugin, pytest.fail)
     assert plugin.hooks == plugin.middleware == []
 
 
@@ -150,7 +187,7 @@ def test_a_guard_that_cannot_be_fully_installed_is_refused(missing):
     plugin = context(read_only_tools=True)
     delattr(plugin, missing)
     with pytest.raises(RuntimeError, match="registration unavailable"):
-        register_tool_guard(plugin)
+        register_tool_guard(plugin, pytest.fail)
     assert plugin.hooks == plugin.middleware == []
 
 
@@ -163,5 +200,9 @@ def test_the_plugin_entry_point_installs_the_guard_only_when_selected(selected):
     middleware = {}
     plugin.register_middleware = middleware.__setitem__
     hermes_realtime_entry_point().load().register(plugin)
-    assert plugin.hooks.get("pre_tool_call") is (guard_tool_call if selected else None)
-    assert middleware == ({"tool_request": strip_tool_arguments} if selected else {})
+    assert ("pre_tool_call" in plugin.hooks) is selected
+    assert set(middleware) == ({"tool_request"} if selected else set())
+    if selected:
+        guard = ToolGuard(voice_review_running)
+        assert bound(plugin.hooks["pre_tool_call"]) == (guard, "check")
+        assert bound(middleware["tool_request"]) == (guard, "strip")

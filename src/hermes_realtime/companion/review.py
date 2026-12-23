@@ -8,11 +8,13 @@ as learned: Hermes may choose to make no memory or skill change.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Protocol, TypeVar
 
@@ -50,6 +52,40 @@ def review_snapshot_admitted(snapshot: list[dict[str, str]]) -> bool:
         and payload_bytes <= MAX_REVIEW_BYTES
         and payload_bytes <= MAX_REVIEW_TOKENS
     )
+
+
+class _ReviewMark:
+    """One running review target. Every copied context shares it, so ending it ends them all."""
+
+    __slots__ = ("active",)
+
+    def __init__(self) -> None:
+        self.active = True
+
+
+_review_mark: ContextVar[_ReviewMark | None] = ContextVar("voice_review_mark", default=None)
+
+
+@contextlib.contextmanager
+def _marked_as_review() -> Iterator[None]:
+    mark = _ReviewMark()
+    token = _review_mark.set(mark)
+    try:
+        yield
+    finally:
+        mark.active = False
+        _review_mark.reset(token)
+
+
+def voice_review_running() -> bool:
+    """Whether the caller runs inside a companion review's target.
+
+    Hermes runs tool calls and hooks on other threads and gives each a copy of the context,
+    so a context variable reaches them where a thread-local would not. Such a thread can
+    outlive the review, so its copy stops counting when the target returns or raises.
+    """
+    mark = _review_mark.get()
+    return mark is not None and mark.active
 
 
 MAX_JOIN_SECONDS = 300.0
@@ -358,7 +394,8 @@ class VoiceReviewCoordinator:
         review_logger.addFilter(own_filter)
         try:
             self._port.bind_parent_callbacks(parent, lambda: setattr(running, "failure", True))
-            target()
+            with _marked_as_review():
+                target()
         except BaseException:
             running.failure = True
         finally:

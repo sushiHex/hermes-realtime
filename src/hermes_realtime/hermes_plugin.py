@@ -19,6 +19,7 @@ from .companion.host import (
     VoiceCompanionService,
     companion_endpoint,
 )
+from .companion.review import voice_review_running
 from .integration import (
     EventSequencer,
     HermesCompletionRouter,
@@ -66,7 +67,7 @@ def register(context: object) -> None:
         from .integration.tool_catalog import register_tool_catalog
         from .integration.tool_guard import register_tool_guard
 
-        register_tool_guard(context)
+        register_tool_guard(context, voice_review_running)
         register_tool_catalog(context)
         register_web_evidence(context)
         try:

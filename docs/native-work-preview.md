@@ -56,8 +56,10 @@ profile exposes only its `vram_status` tool.
 Staging also sets the plugin's `read_only_tools` setting to `true`, and preflight refuses
 a profile without it. The plugin then blocks every Hermes tool call in that gateway
 except web search, web extract, `vram_status` and Hermes's two tool-list helpers.
-Nothing can approve a blocked call. The block also covers the memory and skill tools, so
-Hermes's background reviews in that gateway cannot save anything.
+Nothing can approve a blocked call. The block also covers the memory and skill tools, with
+one exception: while a voice companion review is running, that review may use `memory`,
+`skills_list`, `skill_view` and `skill_manage`, and still nothing else. A background job, or
+a review that Hermes starts by itself after one, cannot save anything.
 
 After a tool call, Hermes looks for an `AGENTS.md`, `CLAUDE.md` or `.cursorrules` near any
 file location in the arguments and adds it to the result. With `read_only_tools` on, the
