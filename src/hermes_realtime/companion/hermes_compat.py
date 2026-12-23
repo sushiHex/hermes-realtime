@@ -134,8 +134,11 @@ REVIEW_SURFACE: tuple[SurfaceName, ...] = (
     ),
     SurfaceName("gateway.run._profile_runtime_scope", ("profile_home",)),
     SurfaceName("hermes_constants.get_hermes_home", ()),
+    SurfaceName("hermes_constants.resolve_reasoning_config", ("cfg", "model")),
     SurfaceName("tools.memory_tool.MemoryStore", None),
     SurfaceName("tools.memory_tool.MemoryStore.load_from_disk", ("self",)),
+    SurfaceName("agent.command_token_source.CommandTokenSource", None),
+    SurfaceName("agent.command_token_source.CommandTokenSource._command", None),
     SurfaceName("agent.credential_pool.CredentialPool", None),
     SurfaceName("agent.credential_pool.CredentialPool.entries", ("self",)),
     SurfaceName("agent.credential_pool.PooledCredential", None),
@@ -179,11 +182,12 @@ REVIEW_INSTANCE_FIELDS = frozenset({
     "run_agent.AIAgent._end_session_on_close", "run_agent.AIAgent._persist_disabled",
     "run_agent.AIAgent._session_json_enabled",
     "agent.credential_pool.CredentialPool.provider",
+    "agent.command_token_source.CommandTokenSource._command",
 })
 _REVIEW_MODULES = frozenset({
     "agent.background_review", "hermes_cli.config", "hermes_cli.runtime_provider",
     "hermes_cli.managed_scope", "run_agent", "model_tools", "gateway.run", "hermes_constants",
-    "tools.memory_tool", "agent.credential_pool",
+    "tools.memory_tool", "agent.credential_pool", "agent.command_token_source",
 })
 SURFACE = ARCHIVE_SURFACE + REVIEW_SURFACE + MEMORY_SURFACE
 # The table shapes the projection relies on, bound by equality to the pin: every messages
@@ -818,9 +822,17 @@ class HermesArchivePort:
         return True
 
     def _runtime_identity(self, runtime: dict[str, Any]) -> list[Any]:
-        pool = runtime.get("credential_pool")
-        if pool is None:
-            credential: object = ["single", runtime.get("api_key")]
+        pool, key = runtime.get("credential_pool"), runtime.get("api_key")
+        if pool is None and callable(key):
+            # A key command: bind the command, because its token changes on every refresh.
+            if (
+                type(key) is not resolve("agent.command_token_source.CommandTokenSource")
+                or type(key.__dict__.get("_command")) is not str
+            ):
+                raise ArchiveRefusal("configuration")
+            credential: object = ["command", key._command]
+        elif pool is None:
+            credential = ["single", key]
         else:
             if type(pool) is not resolve("agent.credential_pool.CredentialPool"):
                 raise ArchiveRefusal("configuration")
@@ -844,7 +856,7 @@ class HermesArchivePort:
         ]
 
     def _binding(self, config: dict[str, Any], model: str, runtime: dict[str, Any]) -> str:
-        """Bind main and routed credentials; pool token refresh keeps its stable identity."""
+        """Bind main and routed credentials; a pool or command token refresh keeps its identity."""
 
         auxiliary = config.get("auxiliary", {})
         if type(auxiliary) is not dict:
@@ -1365,6 +1377,9 @@ class HermesArchivePort:
                 api_mode=runtime.get("api_mode"),
                 credential_pool=runtime.get("credential_pool"),
                 request_overrides=runtime.get("request_overrides") or {},
+                reasoning_config=resolve("hermes_constants.resolve_reasoning_config")(
+                    config, model
+                ),
                 session_id=session_id,
                 session_db=None,
                 enabled_toolsets=["memory", "skills"],

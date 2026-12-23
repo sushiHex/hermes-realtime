@@ -254,6 +254,73 @@ def test_routed_credential_change_changes_parent_binding(monkeypatch: pytest.Mon
     assert port._binding(config, "main", main) != baseline
 
 
+class _CommandTokenSource:
+    """Shaped like Hermes's key command source; binding must never run the command."""
+
+    def __init__(self, command: object, token: str = "") -> None:
+        self._command = command
+        self._token = token
+
+    def __call__(self) -> str:
+        raise AssertionError("binding ran the key command")
+
+
+@pytest.mark.parametrize("route", ["main", "routed"])
+def test_a_key_command_binds_its_command_and_never_its_token(
+    monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    port = object.__new__(HermesArchivePort)
+    runtimes = {
+        "main": {"provider": "custom", "model": "main", "api_key": "main-key"},
+        "routed": {"provider": "custom", "model": "other", "api_key": "routed-key"},
+    }
+
+    def review_resolve(name: str) -> Any:
+        return {
+            "hermes_cli.runtime_provider.resolve_runtime_provider":
+                lambda **kwargs: runtimes["routed"],
+            "agent.command_token_source.CommandTokenSource": _CommandTokenSource,
+        }[name]
+
+    monkeypatch.setattr(hermes_compat, "resolve", review_resolve)
+
+    def binding(key: object, configured: str = "print-key") -> str:
+        config = {
+            "providers": {"live": {"key_cmd": configured}},
+            "auxiliary": {"background_review": {"provider": "custom", "model": "other"}},
+        }
+        runtimes[route]["api_key"] = key  # type: ignore[assignment]
+        return port._binding(config, "main", runtimes["main"])
+
+    baseline = binding(_CommandTokenSource("print-key"))
+    assert len(baseline) == 64 and set(baseline) <= set("0123456789abcdef")
+    # Hermes resolves a new source each time, and a source refreshes its own token.
+    assert binding(_CommandTokenSource("print-key", token="refreshed")) == baseline
+    # The profile text covers a changed command; the source covers a changed selection too.
+    assert binding(_CommandTokenSource("print-key"), configured="print-other") != baseline
+    assert binding(_CommandTokenSource("print-other")) != baseline
+    assert binding("print-key") != baseline
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        lambda: "minted-secret",
+        type("Subclass", (_CommandTokenSource,), {})("print-secret"),
+        _CommandTokenSource(b"print-secret"),
+    ],
+    ids=["other-callable", "subclass", "inexact-command"],
+)
+def test_an_unknown_callable_key_is_refused(monkeypatch: pytest.MonkeyPatch, key: object) -> None:
+    port = object.__new__(HermesArchivePort)
+    monkeypatch.setattr(hermes_compat, "resolve", {
+        "agent.command_token_source.CommandTokenSource": _CommandTokenSource,
+    }.__getitem__)
+    with pytest.raises(ArchiveRefusal, match="configuration") as refused:
+        port._binding({}, "main", {"provider": "custom", "api_key": key})
+    assert "secret" not in repr(refused.value)
+
+
 @pytest.mark.parametrize(("attribute", "value"), [("_session_db", object()),
                                               ("_session_json_enabled", True)])
 def test_review_parent_shape_refuses_db_or_json_persistence(
@@ -296,7 +363,7 @@ def test_review_parent_shape_refuses_db_or_json_persistence(
 
 
 def _partial_parent_port(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close: Any, reasoning: Any = None
 ) -> HermesArchivePort:
     class MemoryStore:
         def load_from_disk(self) -> None:
@@ -304,6 +371,7 @@ def _partial_parent_port(
 
     class Parent:
         def __init__(self, **kwargs: Any) -> None:
+            Parent.given = kwargs  # type: ignore[attr-defined]
             self.session_id = kwargs["session_id"]
             self.enabled_toolsets = ["memory", "skills"]
             self.disabled_toolsets = None
@@ -326,6 +394,8 @@ def _partial_parent_port(
     def review_resolve(name: str) -> Any:
         return {
             "hermes_constants.get_hermes_home": lambda: tmp_path,
+            "hermes_constants.resolve_reasoning_config":
+                lambda cfg, model: reasoning if (cfg, model) == (config, "main") else "wrong",
             "hermes_cli.config.load_config_readonly": lambda: config,
             "hermes_cli.runtime_provider.resolve_runtime_provider":
                 lambda **kwargs: {"provider": "custom", "api_key": "synthetic"},
@@ -347,6 +417,17 @@ def _partial_parent_port(
     port._config_signature = lambda: (None, None)  # type: ignore[method-assign]
     port._review_scope = contextlib.nullcontext  # type: ignore[method-assign]
     return port
+
+
+@pytest.mark.parametrize("reasoning", [None, {"enabled": True, "effort": "low"}])
+def test_the_review_parent_takes_the_effort_hermes_resolves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reasoning: Any
+) -> None:
+    port = _partial_parent_port(monkeypatch, tmp_path, lambda: None, reasoning)
+    with pytest.raises(ArchiveRefusal, match="configuration"):
+        port._make_review_parent_scoped("voice")
+    assert port.drain_failed_parents(2)
+    assert hermes_compat.resolve("run_agent.AIAgent").given["reasoning_config"] is reasoning
 
 
 def test_failed_constructed_parent_is_closed_before_port_drain(

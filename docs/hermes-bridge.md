@@ -500,6 +500,12 @@ Changing the profile's nudge interval requires restarting the companion; a misma
 the negotiated interval refuses review. The enabled switch and empty extra-tools policy
 are checked again for every spawn. A cached parent also refuses changed profile configuration,
 model routing or credential authority; restart the companion to bind the new configuration.
+A key command counts as the credential: a refreshed token is not a change, a different command
+is. Any other kind of callable key is refused.
+
+A review on the profile's own model uses the profile's reasoning effort, resolved by Hermes
+exactly as for its API jobs. A review routed to another model uses that provider's default. The
+pinned Hermes ignores `auxiliary.background_review.reasoning_effort` in both cases.
 
 Tail version 3 retains bounded acknowledged-row identities, frozen review requests and
 ordered closing checkpoints. Pending coverage survives busy replies, disconnection and
