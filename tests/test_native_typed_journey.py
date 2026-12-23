@@ -1782,8 +1782,10 @@ def test_scenario_accepts_natural_cancel_and_keeps_typed_cancel(tmp_path):
     assert natural_scenario(tmp_path, typed)[1] == typed
 
 
-@pytest.mark.parametrize("tool", ["project_list", "project_search", "project_read"])
-def test_a_step_can_expect_a_project_tool_and_the_witness_reads_its_call(tmp_path, tool):
+@pytest.mark.parametrize("tool", [
+    "project_list", "project_search", "project_read", "this_pc_status",
+])
+def test_a_step_can_expect_a_plugin_tool_and_the_witness_reads_its_call(tmp_path, tool):
     step = {"label": "readme", "kind": "dispatch", "text": "Ask about the project.", "tool": tool}
     assert natural_scenario(tmp_path, step)[1] == step
     with pytest.raises(ValueError, match="journey_expected_tool"):

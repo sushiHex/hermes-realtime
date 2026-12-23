@@ -53,15 +53,43 @@ def test_a_project_tool_counts_as_a_read_only_with_a_project_copy(name):
     assert with_copy.check(tool_name="write_file") == guard_tool_call(tool_name="write_file")
 
 
-@pytest.mark.parametrize("name", [
+NOT_LISTED = [
     "write_file", "patch", "terminal", "process", "execute_code", "delegate_task", "memory",
     "skill_manage", "cronjob", "send_message", "tool_call", "mcp__vram__warm",
     "project_list", "project_read", "project_search",
     "mcp__other__vram_status", "WEB_SEARCH", " web_search", "web_search\n", "",
     NamedLikeARead("web_search"), b"web_search", None, 1, ["web_search"], {"web_search": 1},
-])
+]
+
+
+@pytest.mark.parametrize("name", NOT_LISTED)
 def test_everything_else_is_refused_with_a_message(name):
     assert refused(guard_tool_call(tool_name=name, args={"path": "x"}))
+
+
+def test_this_pc_status_runs_only_when_it_is_switched_on():
+    switched_on = ToolGuard(lambda: False, this_pc=True)
+    assert refused(guard_tool_call(tool_name="this_pc_status"))
+    assert strip_tool_arguments(tool_name="this_pc_status", args={"x": 1}) == {"args": {}}
+    assert switched_on.check(tool_name="this_pc_status") is None
+    # Every other argument stays, so that the tool can refuse it.
+    assert switched_on.strip(tool_name="this_pc_status", args={"x": 1}) == {"args": {"x": 1}}
+
+
+@pytest.mark.parametrize("name", [
+    *sorted(READ_ONLY), *NOT_LISTED, "skill_view", "skills_list", "THIS_PC_STATUS",
+    "mcp__other__this_pc_status", NamedLikeARead("this_pc_status"), b"this_pc_status",
+    ["this_pc_status"],
+])
+@pytest.mark.parametrize("in_review", [False, True])
+@pytest.mark.parametrize("project_copy", [False, True])
+def test_this_pc_status_changes_the_answer_for_no_other_tool(name, in_review, project_copy):
+    off, on = (
+        ToolGuard(lambda: in_review, project_copy=project_copy, this_pc=switched_on)
+        for switched_on in (False, True))
+    given = {"query": "q", **PATHS}
+    assert on.check(tool_name=name, args=given) == off.check(tool_name=name, args=given)
+    assert on.strip(tool_name=name, args=given) == off.strip(tool_name=name, args=given)
 
 
 def test_a_call_with_no_tool_name_is_refused():
@@ -256,6 +284,18 @@ def test_the_setting_registers_one_hook_and_one_middleware_for_every_tool_call()
         ("pre_tool_call", guard, "check")]
     assert [(kind, *bound(call)) for kind, call in plugin.middleware] == [
         ("tool_request", guard, "strip")]
+
+
+@pytest.mark.parametrize(("settings", "this_pc"), [
+    ({}, False), ({"this_pc_status": False}, False), ({"this_pc_status": 1}, False),
+    ({"this_pc_status": True}, True),
+])
+def test_only_its_own_setting_lets_this_pc_status_through(settings, this_pc):
+    plugin = context(read_only_tools=True, **settings)
+    register_tool_guard(plugin, pytest.fail)
+    guard = ToolGuard(pytest.fail, this_pc=this_pc)
+    assert [bound(hook) for _, hook in plugin.hooks] == [(guard, "check")]
+    assert [bound(call) for _, call in plugin.middleware] == [(guard, "strip")]
 
 
 @pytest.mark.parametrize("value", ["true", "false", 1, 0, None, {}, []])

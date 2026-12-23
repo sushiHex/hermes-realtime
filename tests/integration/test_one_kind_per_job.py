@@ -22,14 +22,14 @@ import pytest
 
 from hermes_realtime.integration import native_web_evidence, project_reading, tool_guard
 from hermes_realtime.integration.native_web_evidence import NativeWebEvidence, _RequestBinding
-from hermes_realtime.integration.tool_catalog import PROJECT_TOOLS, WEB_TOOLS
+from hermes_realtime.integration.tool_catalog import PROJECT_TOOLS, THIS_PC_TOOL, WEB_TOOLS
 from hermes_realtime.integration.tool_guard import ToolGuard
 from hermes_realtime.integration.web_evidence_contract import CONTRACT
 from scripts import native_run_witness
 from tests.test_native_web_evidence import GENERATION, _final_turn, _Presentation, _search_result
 
 RUN, OTHER_RUN = "run_" + "a" * 32, "run_" + "b" * 32
-NEUTRAL = {"mcp__vram__vram_status", "tool_describe", "tool_search"}
+NEUTRAL = {"mcp__vram__vram_status", "this_pc_status", "tool_describe", "tool_search"}
 TOOLS = sorted(WEB_TOOLS | PROJECT_TOOLS)
 WEB_REFUSED = (
     "Not done: this web call did not run, because this job started with project files. One job "
@@ -73,7 +73,7 @@ class Hermes:
 
     def __init__(self, *, one_kind=True):
         self.observer = NativeWebEvidence(_Presentation(), generation=GENERATION, one_kind=one_kind)
-        self.guard = ToolGuard(lambda: False, project_copy=True)
+        self.guard = ToolGuard(lambda: False, project_copy=True, this_pc=True)
         self.observer.adapter = SimpleNamespace(_active_run_tasks={})
         self.observer._get_session_key = session.get
         self.ran, self.asked, self.ids = [], [], itertools.count()
@@ -544,14 +544,14 @@ def test_every_refusal_says_what_was_not_done_and_what_the_user_can_ask(text):
 
 def test_every_allowed_tool_has_a_kind_and_the_run_witness_knows_it():
     names = WEB_TOOLS | PROJECT_TOOLS | NEUTRAL
-    guards = {copy: ToolGuard(lambda: False, project_copy=copy) for copy in (False, True)}
+    guards = {on: ToolGuard(lambda: False, project_copy=on, this_pc=on) for on in (False, True)}
     # The hook refuses an undecided web or project call, so ask what keeps its arguments.
     kept = {
-        copy: {name for name in names | {"write_file"}
-               if guard.strip(tool_name=name, args={"x": 1}) == {"args": {"x": 1}}}
-        for copy, guard in guards.items()
+        on: {name for name in names | {"write_file"}
+             if guard.strip(tool_name=name, args={"x": 1}) == {"args": {"x": 1}}}
+        for on, guard in guards.items()
     }
-    assert kept == {True: names, False: names - PROJECT_TOOLS}
+    assert kept == {True: names, False: names - PROJECT_TOOLS - {THIS_PC_TOOL}}
     assert names == native_run_witness.KNOWN
     assert {name for name, *_ in project_reading._TOOLS} == PROJECT_TOOLS
 

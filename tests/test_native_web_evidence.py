@@ -612,8 +612,9 @@ async def test_all_known_search_failures_still_refuse_final_presentation(
     assert json.loads(observer.reports[RUN_ID])["disposition"] == "refused"
 
 
+@pytest.mark.parametrize("tool", ["terminal", "this_pc_status"])
 @pytest.mark.asyncio
-async def test_mixed_tool_run_preserves_native_output_and_attests_ungrounded() -> None:
+async def test_mixed_tool_run_preserves_native_output_and_attests_ungrounded(tool: str) -> None:
     task = asyncio.current_task()
     assert task is not None
     presentation = _Presentation()
@@ -626,8 +627,8 @@ async def test_mixed_tool_run_preserves_native_output_and_attests_ungrounded() -
     )
     assert search == _search_result()
     other = observer.tool_execution(
-        tool_name="terminal",
-        args={"command": "..."},
+        tool_name=tool,
+        args={},
         next_call=lambda _args: "tool output",
     )
     assert other == "tool output"

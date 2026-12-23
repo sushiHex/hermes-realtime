@@ -56,7 +56,8 @@ profile exposes only its `vram_status` tool.
 Staging also sets the plugin's `read_only_tools` setting to `true`, and preflight refuses
 a profile without it. The plugin then blocks every Hermes tool call in that gateway
 except web search, web extract, `vram_status`, Hermes's two tool-list helpers and, only with
-a [project copy](#reading-one-project) configured, the three project tools.
+a [project copy](#reading-one-project) configured, the three project tools, and, only when
+[switched on](#reading-this-pcs-basic-numbers), `this_pc_status`.
 Nothing can approve a blocked call. The block also covers the memory and skill tools, with
 one exception: while a voice companion review is running, that review may use `memory`,
 `skills_list`, `skill_view` and `skill_manage` in addition to those reads. A background job,
@@ -109,6 +110,7 @@ ones:
 | `skill_commands_refused` | `skills.inline_shell`, or a `skills` section that is not a mapping |
 | `project_snapshot_refused` | `project_snapshot` that is malformed or under the plugin's old `config` key, or whose copy is missing or changed |
 | `project_web_evidence_refused` | A project copy without `web_evidence: true` |
+| `this_pc_status_refused` | `this_pc_status` that is neither `true` nor `false`, or is under the plugin's old `config` key |
 | `native_web_presentation_config` | `web_evidence: true` without a usable `presentation` |
 | `project_agent_settings_refused` | A project copy with `agent.stall_guards` or `agent.intent_ack_continuation` on or missing, or an `agent` section that is not a mapping |
 
@@ -394,8 +396,8 @@ the toolset alone. It also refuses a copy that is missing or changed.
 One job may use the project copy or the web, never both, so that project text cannot leave in a
 web address. The job's first project or web call decides, even if that call fails, and it holds
 until the job ends. A call of the other kind does not run: the worker is told what was not done,
-and you can ask for that part as a separate job. `vram_status` and the tool-list helpers count as
-neither, and a call that cannot be tied to one running job gets neither. The voice model writes
+and you can ask for that part as a separate job. `vram_status`, `this_pc_status` and the tool-list
+helpers count as neither, and a call that cannot be tied to one running job gets neither. The voice model writes
 each job's request, so a web job's request can still repeat something an earlier project job
 answered.
 
@@ -453,6 +455,27 @@ Text a job reads stays in Hermes's session records, so deleting the copy does no
 With a small context window, more than four full results at once also make Hermes write whole
 results to its `cache/spillover` folder. The tool asks the model not to do that; nothing
 enforces it.
+
+### Reading this PC's basic numbers
+
+To let background work answer questions such as "how much free disk space do I have", set
+`this_pc_status` to `true` in the source profile's `plugins.entries.hermes-realtime.settings`. It
+is off by default. **The numbers go to the model provider:** total and free space of each fixed
+drive, total and free memory, how long Windows has been running, and the local date and time with
+its UTC offset. The `this_pc_status` tool takes no arguments and returns nothing else: no files,
+programs, drive labels, or account, computer or network names. The same job may also search the
+web, and nothing stops the model from putting a number in a search or an address. Only drives that
+Windows classes as fixed are listed: never network drives, usually not USB sticks, but often
+external hard disks. Recognized `subst` letters are left out, and a drive that cannot be read is listed as
+`unreadable`. A drive that does not answer holds up the whole result until Hermes gives up on the
+call. Sizes are in GB of 1024 MB, and in TB from 1024 GB up. As for every read tool, the guard
+drops a path argument before the tool sees it, so such a call gets the same fixed result.
+Memory is what Windows can use, a little less than is installed. With Fast Startup on, shutting
+down does not set the running time back to zero, but a restart does. Staging adds the
+`hermes-realtime-this-pc` toolset, and validation refuses the setting or the toolset alone. If a
+gateway starts with a wrong value, without `read_only_tools` or off Windows, the plugin does not
+load and writes one `[this-pc-status-refused]` line to stderr with its `kind`. The
+`read_only_tools` block is then missing too, so stop that gateway.
 
 ## Commands
 

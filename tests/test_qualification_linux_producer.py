@@ -3,6 +3,7 @@ import io
 import json
 import sys
 import tarfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -250,14 +251,27 @@ def test_docker_runner_marks_a_nonzero_exit_without_output_content(capsys):
     ]
 
 
-def test_docker_runner_marks_a_timeout(monkeypatch, capsys):
+def test_docker_runner_marks_a_timeout(tmp_path, monkeypatch, capsys):
     from scripts import qualification_linux_producer as producer
 
+    written, since = tmp_path / "written", []
+
+    def clock() -> float:
+        # A slow start must not use up the budget: time passes once the output is out.
+        if not since and not written.exists():
+            return 0.0
+        since.append(time.monotonic())
+        return since[-1] - since[0]
+
+    monkeypatch.setattr(producer, "time", SimpleNamespace(monotonic=clock))
     monkeypatch.setattr(producer, "_DOCKER_TIMEOUT_SECONDS", 1.0, raising=False)
     monkeypatch.setattr(producer, "_DOCKER_CLEANUP_RESERVE_SECONDS", 0.5, raising=False)
-    script = f"import os,time;os.write(2,b'{_SENTINEL}');time.sleep(3)"
+    script = (
+        f"import os,sys,time;os.write(2,b'{_SENTINEL}');"
+        "open(sys.argv[1],'x').close();time.sleep(30)"
+    )
     with pytest.raises(ValueError, match="^owned Docker operation timed out$"):
-        _python_docker()._run("-c", script)
+        _python_docker()._run("-c", script, str(written))
     (marker,) = _docker_markers(capsys)
     assert marker["category"] == "timeout"
     assert marker["operation"] == "other"
