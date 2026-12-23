@@ -1104,10 +1104,14 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
             while not rollover_committed.is_set():
                 await asyncio.sleep(0.001)
 
+    active_rollover = runtime._active_rollover
+    assert active_rollover is not None
     original_wait = runtime_module._wait_for_thread_signal
     close_wait_entered = asyncio.Event()
+    close_waits: list[tuple[object, float | None]] = []
 
     async def observe_close_wait(event, **wait):  # type: ignore[no-untyped-def]
+        close_waits.append((event, wait["timeout_seconds"]))
         close_wait_entered.set()
         return await original_wait(event, **wait)
 
@@ -1127,6 +1131,9 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
         release_rollover.set()
 
     assert close_task.result() is None
+    # The stall outlasted the rollover's own wait, and only the drain followed it.
+    assert close_waits[0] == (active_rollover[0].ticket.event, 2.0)
+    assert [seconds for _event, seconds in close_waits[1:]] == [10.0]
     records = runtime.production_observations.records()
     assert [
         record for record in records if type(record) is RolloverCloseObservationV1
