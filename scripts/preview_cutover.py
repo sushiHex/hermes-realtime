@@ -1699,12 +1699,12 @@ def _archive_home(plan: PreviewPlanV1) -> Path:
     return plan.state_root / "hermes-home"
 
 
-def _lock_archive_home(plan: PreviewPlanV1) -> None:
-    """Own the home until this process ends, however it ends, or refuse.
+def _lock_archive_home(plan: PreviewPlanV1) -> int:
+    """Own the home, or refuse. Returns the lock: an open handle that shares nothing.
 
-    The lock is a handle that shares nothing and is never closed here. Windows closes it with
-    the process and then ends the Job, so after a kill the gateway and its children may take
-    a moment longer to be gone than the lock.
+    It is never closed here, and the gateway inherits it, so Windows gives the home back when
+    both have ended, however they end. A gateway that outlives a killed owner may still read
+    the inputs, and until it is gone no other start can replace them.
     """
     import _winapi
 
@@ -1714,7 +1714,7 @@ def _lock_archive_home(plan: PreviewPlanV1) -> None:
     path = home.with_name(home.name + ".lock")
     require(_absent(path) or (path.is_file() and not _is_link(path)), "archive_home_lock_file")
     try:
-        _winapi.CreateFile(
+        return _winapi.CreateFile(
             str(path), _winapi.GENERIC_READ | _winapi.GENERIC_WRITE,
             0, 0, 4, 0, 0,  # No sharing, default security, OPEN_ALWAYS.
         )
@@ -2846,7 +2846,7 @@ def serve(active_path: Path) -> int:
         protected_before = None
     # After the checks above: they refuse while an earlier run still holds its host locks or
     # ports. Before the exclusive create below: a start that is refused uses up no run.
-    _lock_archive_home(plan)
+    home_lock = _lock_archive_home(plan)
     with (output / "supervisor.pid.private.txt").open("x", encoding="ascii") as stream:
         stream.write(str(os.getpid()) + "\n")
     from scripts import local_livekit
@@ -2907,6 +2907,7 @@ def serve(active_path: Path) -> int:
             env=_gateway_environment(gateway_home, plan.ports["api"]),
             cwd=plan.hermes_source,
             log=Path(os.devnull),
+            inherit=home_lock,
         )
         livekit_path = local_livekit.verified_server()
         require(

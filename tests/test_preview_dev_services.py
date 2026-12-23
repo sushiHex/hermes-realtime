@@ -62,6 +62,7 @@ def dev_service_case(tmp_path, monkeypatch):
         "health_calls": 0,
         "host_http_calls": 0,
         "spawned": [],
+        "inherited": {},
         "host_stop": {"hang": False, "exit_code": 0, "poll_error": False},
     }
     pids = {"gateway": 41001, "livekit": 41002, "host": 41003}
@@ -140,8 +141,9 @@ def dev_service_case(tmp_path, monkeypatch):
             self.owned = owned
             self.roots = {}
 
-        def spawn(self, name, _argv, *, env, cwd=None, log=None):
+        def spawn(self, name, _argv, *, env, cwd=None, log=None, inherit=None):
             assert name in pids
+            state["inherited"][name] = inherit
             assert type(env) is dict
             pid = pids[name]
             process = _FakeProcess(pid)

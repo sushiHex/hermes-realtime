@@ -74,7 +74,7 @@ class _Run:
                 self.roots = run.roots
 
             def spawn(self, name: str, _argv: Any, *, env: Any, cwd: Any = None,
-                      log: Any = None) -> _FakeProcess:
+                      log: Any = None, inherit: Any = None) -> _FakeProcess:
                 assert name not in self.roots
                 return self._launch(name)
 

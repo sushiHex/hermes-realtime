@@ -317,6 +317,20 @@ def test_the_gateway_is_served_from_the_lasting_home_and_the_host_from_the_copy(
     assert first == ["state root", "ports", "udp ports", "lock", "prepare", "gateway", "host"]
 
 
+@pytest.mark.parametrize("mode", ["native", "lookup"])
+def test_only_the_gateway_is_given_the_lock(dev_service_case, monkeypatch, mode):  # noqa: F811
+    case = dev_service_case
+    plan = replace(case.plan, policy_mode=mode)
+    prepared = {"config_sha256": preview_cutover.digest(case.profile / "config.yaml")}
+    monkeypatch.setattr(
+        preview_cutover, "_active_plan", lambda _path: (plan, prepared, case.profile))
+    monkeypatch.setattr(
+        preview_cutover, "_gateway_manifest", lambda _plan: plan.output / "manifest.json")
+    monkeypatch.setattr(preview_cutover, "_lock_archive_home", lambda _plan: 4242)
+    assert preview_cutover.serve(plan.output / "active.private.json") == 0
+    assert case.state["inherited"] == {"gateway": 4242, "livekit": None, "host": None}
+
+
 def test_all_six_home_variables_move_together():
     home = Path("C:/state/hermes-home")
     environment = preview_cutover._gateway_environment(home, 49001)
@@ -376,12 +390,16 @@ time.sleep(600)
 def _owner(tmp_path: Path, mode: str) -> subprocess.Popen[str]:
     program = tmp_path / "owner.py"
     program.write_text(_OWNER, encoding="utf-8")
+    return _python(program, tmp_path / "state", _SCRIPT, mode)
+
+
+def _python(program: Path, *arguments: object) -> subprocess.Popen[str]:
     # The base interpreter: a virtual environment's launcher is a second process, and
     # ending it would not end the owner.
     environment = os.environ | {"PYTHONPATH": os.pathsep.join(
         path for path in sys.path if path.endswith("site-packages") or path.endswith("src"))}
     return subprocess.Popen(
-        [sys._base_executable, "-B", str(program), str(tmp_path / "state"), str(_SCRIPT), mode],
+        [sys._base_executable, "-B", str(program), *map(str, arguments)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=environment,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
@@ -429,6 +447,13 @@ def _started(pid: int) -> int | None:
     return started_at(pid)
 
 
+def _ended(pid: int) -> None:
+    deadline = time.monotonic() + 60
+    while _started(pid) is not None:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+
+
 @_WINDOWS
 def test_a_killed_owner_gives_the_home_back_and_leaves_nothing_running(tmp_path, owners):
     owner = owners("serves")
@@ -439,10 +464,120 @@ def test_a_killed_owner_gives_the_home_back_and_leaves_nothing_running(tmp_path,
     owner.wait(timeout=30)
     assert _said(owners("lock")) == "locked"
     # The Job ends what the owner started; when it is gone is Windows's to say.
-    deadline = time.monotonic() + 60
-    while any(_started(pid) is not None for pid in started):
-        assert time.monotonic() < deadline
-        time.sleep(0.02)
+    for pid in started:
+        _ended(pid)
+
+
+# Started through a virtual environment's launcher, as the real gateway is: two processes.
+_CHILD = """
+import os, sqlite3, sys, time
+from pathlib import Path
+name, until, database = sys.argv[1:]
+print(name, os.getpid(), flush=True)
+while not Path(until).exists():
+    time.sleep(0.01)
+if database != "-":
+    sqlite3.connect(database).execute("CREATE TABLE late (x)")
+"""
+
+_SERVING = """
+import os, sys, time
+from pathlib import Path
+from types import SimpleNamespace
+root, script, python, work = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+sys.path.insert(0, str(script.parents[1]))
+from scripts import preview_cutover
+from scripts.lookup_backend_logs import CappedProcesses
+from scripts.rehearse_desktop_mvp import Processes
+lock = preview_cutover._lock_archive_home(SimpleNamespace(state_root=root))
+processes = CappedProcesses(Processes(work), work)
+def child(name, database, **options):
+    processes.spawn(name, [python, "-I", "-B", str(work / "child.py"), name,
+                           str(work / (name + ".go")), database],
+                    env=dict(os.environ), log=None, **options)
+    log = work / (name + ".private.log")
+    while name + " " not in (log.read_text() if log.exists() else ""):
+        time.sleep(0.01)
+child("gateway", str(root / "hermes-home" / "state.db"), inherit=lock)
+child("other", "-")
+print(*(process.pid for process in processes.roots.values()), flush=True)
+time.sleep(600)
+"""
+
+
+@_WINDOWS
+def test_a_gateway_that_outlives_a_killed_owner_still_holds_the_home(
+    dev_service_case, monkeypatch, tmp_path  # noqa: F811
+):
+    """No Job ends it here, and it has no port and no open file: only the lock speaks for it."""
+    plan = dev_service_case.plan
+    lasting = plan.state_root / "hermes-home"
+    plan.state_root.mkdir(exist_ok=True)
+    first, digest = _copy(tmp_path, "one")
+    preview_cutover._install_profile_inputs(first, lasting, digest)
+    second, second_digest = _copy(tmp_path, "two")
+
+    def prepare(*_arguments: Any) -> Path:
+        preview_cutover._install_profile_inputs(second, lasting, second_digest)
+        return lasting
+
+    monkeypatch.setattr(preview_cutover, "_prepare_archive_home", prepare)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "child.py").write_text(_CHILD, encoding="utf-8")
+    (work / "owner.py").write_text(_SERVING, encoding="utf-8")
+    owner = _python(work / "owner.py", plan.state_root, _SCRIPT, sys.executable, work)
+    try:
+        gateway, other = (int(pid) for pid in _said(owner).split())
+        owner.kill()
+        owner.wait(timeout=30)
+        before = _tree_snapshot(lasting)
+        with pytest.raises(preview_cutover.PreviewRefusal, match="archive_home_held"):
+            preview_cutover.serve(plan.output / "active.private.json")
+        assert _started(gateway) is not None
+        assert _tree_snapshot(lasting) == before
+        assert not (lasting / "state.db").exists()
+
+        (work / "gateway.go").write_text("", encoding="utf-8")
+        _ended(gateway)
+        assert (lasting / "state.db").exists()
+        # The other child lives on, and does not hold the home.
+        assert _started(other) is not None
+        assert preview_cutover.serve(plan.output / "active.private.json") == 0
+        assert (lasting / "config.yaml").read_text(encoding="utf-8") == '{"copy": "two"}'
+    finally:
+        for name in ("gateway.go", "other.go"):
+            (work / name).write_text("", encoding="utf-8")
+        owner.kill()
+        owner.wait(timeout=30)
+        for stream in (owner.stdin, owner.stdout):
+            if stream is not None:
+                stream.close()
+    _ended(other)
+
+
+@_WINDOWS
+@pytest.mark.parametrize("starts", [True, False])
+def test_the_lock_can_be_inherited_only_while_the_gateway_starts(tmp_path, starts):
+    from types import SimpleNamespace
+
+    from scripts.lookup_backend_logs import CappedProcesses
+
+    owner = SimpleNamespace(roots={}, _record=lambda: None)
+    processes = CappedProcesses(owner, tmp_path)
+    with (tmp_path / "lock").open("w") as stream:
+        import msvcrt
+
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        command = [sys.executable if starts else str(tmp_path / "absent.exe"), "-c", "pass"]
+        with contextlib.nullcontext() if starts else pytest.raises(FileNotFoundError):
+            processes.spawn(
+                "gateway", command, env=dict(os.environ), log=None, inherit=handle
+            ).wait(timeout=30)
+        assert os.get_handle_inheritable(handle) is False
+    for process in processes._pipes:
+        processes._drainers.pop().join(timeout=30)
+        process.stdout.close()
 
 
 @_WINDOWS
