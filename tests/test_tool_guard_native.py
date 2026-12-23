@@ -13,7 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from hermes_realtime.integration.tool_guard import _READ_ONLY_TOOLS, _REFUSAL, _REVIEW_TOOLS
+from hermes_realtime.integration.tool_guard import (
+    _READ_ONLY_TOOLS,
+    _REFUSAL,
+    _REVIEW_TOOLS,
+    _UNRESOLVED,
+)
 from scripts.native_work_profile import StatusServer, build_native_work_profile
 from scripts.real_gate_support import HERMES_BASELINE
 
@@ -117,7 +122,7 @@ def test_only_reads_run_whatever_hermes_would_approve(tmp_path, unattended, yolo
         assert "'mcp__other__warm' is not available in this session" in out_of_scope
         # The direct dispatcher rejects a bad target itself; both executors ask the hook.
         assert path == "dispatch" or all(
-            answer == {"error": _REFUSAL} for answer in answers.values()
+            answer == {"error": _UNRESOLVED} for answer in answers.values()
         )
     assert all("error" not in result for result in value["listed"].values())
     # Hermes itself left nothing in the staged working folder, so it is still empty.
