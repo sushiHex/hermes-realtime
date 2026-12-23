@@ -108,6 +108,54 @@ def test_the_operating_system_error_behind_a_latched_failure_is_shown(capsys, mo
     )
 
 
+@pytest.mark.parametrize("winerror", ["PRIVATE", object(), True, -1, 0, 1 << 16])
+def test_only_a_real_windows_error_number_reaches_the_pipe(capsys, winerror):
+    error = RuntimeError("PRIVATE")
+    error.winerror = winerror  # type: ignore[attr-defined]
+
+    worker._emit_crash_failure(error)
+
+    assert capsys.readouterr().out == (
+        '{"errno":null,"exception":"RuntimeError","fault":null,"line":null,'
+        '"protocolVersion":1,"state":"FAILED","winerror":null}\n'
+    )
+
+
+def test_an_error_that_cannot_be_read_still_latches_and_is_not_replaced(capsys, monkeypatch):
+    from hermes_realtime.evidence.sqlite_spool import SQLiteEvidenceSpool
+    from hermes_realtime.evidence.storage_security import WriterFault
+
+    class Unreadable(Exception):
+        @property
+        def winerror(self):
+            raise LookupError("PRIVATE")
+
+    latched = []
+    held = []
+
+    def original(self, fault):
+        latched.append(fault)
+        caller = sys._getframe(1).f_locals.values()
+        held.extend(value for value in caller if isinstance(value, BaseException))
+
+    monkeypatch.setattr(worker, "_LATCHED", None)
+    monkeypatch.setattr(SQLiteEvidenceSpool, "_latch", original)
+    worker._keep_latched_failures()
+    try:
+        raise Unreadable("PRIVATE")
+    except Unreadable:
+        SQLiteEvidenceSpool._latch(None, WriterFault.PATH_INVALID)
+    worker._emit_crash_failure(RuntimeError("returned without crashing"))
+    worker._emit_crash_failure(Unreadable("PRIVATE"))
+
+    assert latched == [WriterFault.PATH_INVALID] and held == []
+    line = (
+        '{"errno":null,"exception":"other","fault":"path_invalid","line":null,'
+        '"protocolVersion":1,"state":"FAILED","winerror":null}\n'
+    )
+    assert capsys.readouterr().out == line * 2
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

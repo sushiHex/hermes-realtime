@@ -958,11 +958,11 @@ def _keep_latched_failures() -> None:
 
     def latch(self, fault):  # type: ignore[no-untyped-def]
         global _LATCHED
+        original(self, fault)
         if _LATCHED is None:
             # Names only: keeping the exception would keep its frames and their handles.
             error = sys.exc_info()[1]
-            _LATCHED = (_crash_failure(error) if error else None, fault.value)
-        original(self, fault)
+            _LATCHED = (None if error is None else _crash_failure(error), fault.value)
 
     SQLiteEvidenceSpool._latch = latch  # type: ignore[method-assign]
 
@@ -970,18 +970,21 @@ def _keep_latched_failures() -> None:
 def _crash_failure(error: BaseException) -> dict[str, object]:
     """An exception in known names and numbers: no message and no path."""
 
-    lines = [
-        f"{Path(frame.f_code.co_filename).stem}:{line}"
-        for frame, line in traceback.walk_tb(error.__traceback__)
-    ]
-    cause = error.__cause__ if isinstance(error.__cause__, OSError) else error
-    exception, errno_name = _failure_names(cause)
-    return {
-        "exception": exception,
-        "errno": errno_name,
-        "winerror": getattr(cause, "winerror", None),
-        "line": next(filter(_CRASH_FAILURE_LINE.fullmatch, reversed(lines)), None),
-    }
+    failure: dict[str, object] = dict.fromkeys(("errno", "winerror", "line"))
+    failure["exception"] = "other"
+    # Reading a strange exception can raise, and that must not replace the exception itself.
+    with suppress(Exception):
+        lines = [
+            f"{Path(frame.f_code.co_filename).stem}:{line}"
+            for frame, line in traceback.walk_tb(error.__traceback__)
+        ]
+        failure["line"] = next(filter(_CRASH_FAILURE_LINE.fullmatch, reversed(lines)), None)
+        cause = error.__cause__ if isinstance(error.__cause__, OSError) else error
+        failure["exception"], failure["errno"] = _failure_names(cause)
+        code = getattr(cause, "winerror", None)
+        if type(code) is int and 0 < code < 1 << 16:
+            failure["winerror"] = code
+    return failure
 
 
 def _emit_crash_failure(error: BaseException) -> None:
