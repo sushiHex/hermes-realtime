@@ -27,7 +27,7 @@ names these commands create in it.
    $root = "<preview-root>"
    $checkout = "$root\hermes-realtime"
    git clone https://github.com/sushiHex/hermes-realtime $checkout
-   cd $checkout
+   Set-Location -LiteralPath $checkout
    uv sync --frozen --dev --extra local
    $previewPython = "$checkout\.venv\Scripts\python.exe"
    uv run --frozen python -m scripts.local_livekit install
@@ -91,28 +91,34 @@ names these commands create in it.
    copy scripts\preview-plan.example.json "$root\plan.json"
    git -C $checkout rev-parse HEAD "HEAD^{tree}"
    git -C $hermes rev-parse HEAD "HEAD^{tree}"
-   Get-Item $wheel, "$root\runtime\*.dist-info\RECORD", "$root\vram-mcp\Scripts\vram-mcp.exe" |
-     Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $($_.Path)" }
+   $record = (Get-ChildItem -LiteralPath "$root\runtime" -Recurse -Filter RECORD).FullName
+   Get-FileHash -LiteralPath $wheel, $record, "$root\vram-mcp\Scripts\vram-mcp.exe" |
+     ForEach-Object { "$($_.Hash.ToLower())  $($_.Path)" }
    ```
 
    These print, in order, both `revision` and `tree` pairs, `realtime.wheel_sha256`,
    `realtime.record_sha256` and `native_status.sha256`. Set `realtime.wheel` to the wheel's
-   path and `executables.livekit` to the path from step 1.
+   path and `executables.livekit` to the path from step 1. If Git is not in
+   `C:\Program Files\Git`, set `realtime.git_executable` to your `git.exe`. The plan only
+   records that path; the checks run the `git` on your `PATH`.
 7. Write the [profile source](#hermes-source-and-profile): the settings, then the secrets,
-   which never appear on screen. The port is the plan's `ports.companion`.
+   which never appear on screen. The companion port comes from the plan.
 
    ```powershell
-   mkdir "$root\profile"
+   mkdir -Force "$root\profile"
    copy scripts\native-profile-config.example.yaml "$root\profile\config.yaml"
+   $port = (Get-Content -Raw -LiteralPath "$root\plan.json" | ConvertFrom-Json).ports.companion
    $secret = { & $previewPython -c "import secrets; print(secrets.token_urlsafe(32))" }
    @("API_SERVER_KEY=$(& $secret)",
-     "HERMES_REALTIME_COMPANION_PORT=28771",
+     "HERMES_REALTIME_COMPANION_PORT=$port",
      "HERMES_REALTIME_COMPANION_TOKEN=$(& $secret)") |
-     Set-Content -Encoding ascii "$root\profile\.env"
+     Set-Content -Encoding ascii -LiteralPath "$root\profile\.env"
    ```
 
-   Then add the [model provider](#model-provider) to both files and, if the
-   [web backend](#web-tools-backend-and-credential) you choose needs a key, that key to `.env`.
+   Running this again starts both files over: it replaces the two keys and drops everything
+   you added. Then set the [model provider](#model-provider) in `config.yaml` and after that
+   add its key to `.env`, with the key of the [web backend](#web-tools-backend-and-credential)
+   you choose if it needs one.
 8. For managed GPU speech only, prepare the worker and its configuration
    ([managed Kokoro](kokoro-mcp.md)).
 9. Run the [commands](#commands) from the checkout root.
@@ -284,15 +290,17 @@ gateway that listens elsewhere.
 ### Model provider
 
 Background work needs a provider and its credential. `hermes setup` writes them to a Hermes
-home that the preview does not read. With an OpenAI API key, change the `model` line of the
-profile source's `config.yaml` to this, and add `OPENAI_API_KEY=<key>` to its `.env`:
+home that the preview does not read. To use an OpenAI API key, first change the `model` line
+of the profile source's `config.yaml` to this:
 
 ```json
   "model": {"default": "gpt-6-luna", "provider": "openai-api"},
 ```
 
-Use that exact provider name: Hermes refuses `openai`, and without `model.provider` it sends
-this key to OpenRouter. `prepare` checks neither the key nor whether it may use the model.
+Only then add `OPENAI_API_KEY=<key>` to its `.env`. Use that exact provider name: Hermes
+refuses `openai`. With only this key and no provider override, omitting `model.provider` can
+send your OpenAI key to OpenRouter. `prepare` checks neither the key nor whether it may use
+the model.
 `model.default` must equal the plan's `models.background`, which cannot contain `/`, so a
 model that a provider names with one, as OpenRouter does, cannot be used. The optional
 live-Codex `key_cmd` route uses the Codex CLI's sign-in instead of a key; see
@@ -431,9 +439,10 @@ opt-in described in [native web evidence](native-web-evidence.md).
 
 - **Clean-machine walkthrough.** On 2026-12-23 steps 1 to 7, `make-speech-receipt`, `prepare` and
   `finalize` were followed in new folders on a PC that already had Git, uv and its Python 3.11.
-  The source came from a local clone, the provider key was a placeholder and `codex login` was
-  left out. Nobody has yet launched a preview from these steps, or followed them on a clean
-  machine ([#295](https://github.com/sushiHex/hermes-realtime/issues/295)).
+  It used LiveKit 1.13.4, before the move to 1.14.1. The source came from a local clone, the
+  provider key was a placeholder and `codex login` was left out. Nobody has yet launched a
+  preview from these steps, or followed them on a clean machine
+  ([#295](https://github.com/sushiHex/hermes-realtime/issues/295)).
 - **Machine.** 64-bit Windows only. No minimum Windows version, memory or processor has been
   measured. In that run the setup and one output took 2.8 GB, and uv's download cache 0.8 GB;
   each further output takes 0.6 GB. The example plan's speech runs on the CPU, but a PC without
@@ -643,8 +652,8 @@ refused `prepare` prints only a general `failure_category`; the specific one is 
 `<output>\preparation-refused.private.json`. The refused output directory remains, so
 use a new one, with a short name, for the next attempt. `launch` starts the owner, whose own
 output goes to `owner.private.log` and `owner.stderr.private.log` in `<output>`; both are
-private and are kept. The owner then writes `ready-receipt.private.json` when the preview is ready and
-`result-receipt.private.json` when it has stopped, both in `<output>`. Open
+private and are kept. The owner then writes `ready-receipt.private.json` when the preview is
+ready and `result-receipt.private.json` when it has stopped, both in `<output>`. Open
 `http://127.0.0.1:<ports.host>/` in a local browser once the ready receipt exists. The
 [acceptance procedure](native-preview-acceptance.md) lists what to observe and record
 from there.
