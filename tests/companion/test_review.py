@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import threading
 from pathlib import Path
@@ -20,6 +21,7 @@ from hermes_realtime.companion.review import (
     ReviewRequest,
     VoiceReviewCoordinator,
     review_snapshot_admitted,
+    voice_review_running,
 )
 from hermes_realtime.companion.store import CompanionStore
 
@@ -1369,6 +1371,68 @@ async def test_finished_review_disarms_watchdog_without_explicit_join(tmp_path: 
         assert port.cancel_calls == 0
     finally:
         port.release.set()
+        await review.close()
+        await archive.close()
+        store.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, RuntimeError("target"), SystemExit("target")])
+async def test_only_the_review_target_and_the_threads_it_uses_are_marked(
+    tmp_path: Path, failure: BaseException | None
+) -> None:
+    """Hermes runs each tool call, and each hook, on a thread given a copy of the context."""
+    store = CompanionStore(tmp_path / "companion.db")
+    archive = VoiceArchive(store, FakeHermes())
+    port = FakeReviewPort()
+    seen: dict[str, bool] = {}
+    copies: list[contextvars.Context] = []
+
+    def on_a_new_thread(name: str, target: Any) -> None:
+        thread = threading.Thread(target=lambda: seen.__setitem__(name, target()))
+        thread.start()
+        thread.join(5)
+
+    def spawn(parent: Any, snapshot: Any, token: Any, task_cfg: Any) -> Any:
+        seen["spawn"] = voice_review_running()
+
+        def target() -> None:
+            seen["target"] = voice_review_running()
+            copies.append(contextvars.copy_context())
+            on_a_new_thread("tool thread", lambda: copies[0].run(voice_review_running))
+            on_a_new_thread("unrelated thread", voice_review_running)
+            if failure is not None:
+                raise failure
+
+        return target
+
+    port.spawn = spawn  # type: ignore[method-assign]
+    port.bind_parent_callbacks = (  # type: ignore[method-assign]
+        lambda parent, failed: seen.__setitem__("bind", voice_review_running())
+    )
+    port.finish = (  # type: ignore[method-assign]
+        lambda parent, token: seen.__setitem__("finish", voice_review_running())
+    )
+    review = VoiceReviewCoordinator(archive, store, port, lambda _: object())
+    review._on_ended = lambda _: seen.__setitem__("ended", voice_review_running())
+    try:
+        await review.start()
+        await archive.open("conv")
+        await archive.archive("conv", _batch())
+        admitted = await review.review(ReviewRequest("conv", 0, 0, 0, True, True, False))
+        seen["admitting task"] = voice_review_running()
+        assert await review.join("conv", 5)
+        assert review.outcome("conv", admitted.review_id) == (
+            "finished" if failure is None else "failed"
+        )
+        # A tool thread Hermes gave up on still holds its copy after the review has ended.
+        on_a_new_thread("abandoned thread", lambda: copies[0].run(voice_review_running))
+        assert {name for name, marked in seen.items() if marked} == {"target", "tool thread"}
+        assert set(seen) == {
+            "spawn", "admitting task", "bind", "target", "tool thread", "unrelated thread",
+            "finish", "ended", "abandoned thread",
+        }
+    finally:
         await review.close()
         await archive.close()
         store.close()

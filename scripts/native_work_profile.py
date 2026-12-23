@@ -124,8 +124,43 @@ def _server_config(server: StatusServer) -> dict[str, Any]:
     }
 
 
-def build_native_work_profile(base: dict[str, Any], server: StatusServer) -> dict[str, Any]:
-    """Copy trusted profile settings, replacing its explicit capability selection."""
+def _require_empty_working_folder(config: dict[str, Any]) -> None:
+    """Hermes adds AGENTS.md and similar files from below this folder to its tool results.
+
+    Without the setting it uses its home folder, and a relative name would mean whatever
+    folder the gateway starts in, so only an absolute name of an empty folder will do.
+    """
+    terminal = config.get("terminal")
+    name = terminal.get("cwd") if type(terminal) is dict else None
+    if type(name) is not str:
+        raise ValueError("native working folder refused")
+    folder = Path(name)
+    if not folder.is_absolute() or not folder.is_dir() or any(folder.iterdir()):
+        raise ValueError("native working folder refused")
+
+
+# Hermes hands a whole turn to these programs, and they run their own tools: the plugin's
+# block is never asked. The main model, named providers, fallbacks and helper models can each
+# select one, by several keys, so no value anywhere in the config may name one.
+_UNGUARDED_RUNTIMES = ("codex_app_server", "copilot-acp", "acp://", "acp+tcp://")
+
+
+def _names_an_unguarded_runtime(value: object) -> bool:
+    if type(value) is dict:
+        return any(_names_an_unguarded_runtime(item) for item in value.values())
+    if type(value) is list:
+        return any(_names_an_unguarded_runtime(item) for item in value)
+    return type(value) is str and any(
+        runtime in value.casefold() for runtime in _UNGUARDED_RUNTIMES)
+
+
+def build_native_work_profile(
+    base: dict[str, Any], server: StatusServer, working_folder: Path
+) -> dict[str, Any]:
+    """Copy trusted profile settings, replacing its explicit capability selection.
+
+    Creates ``working_folder`` for this profile alone; its parent must already exist.
+    """
     config = copy.deepcopy(base)
     config["mcp_servers"] = {"vram": _server_config(server)}
     config.setdefault("platform_toolsets", {})["api_server"] = _background_toolsets(config)
@@ -133,7 +168,11 @@ def build_native_work_profile(base: dict[str, Any], server: StatusServer) -> dic
     plugins["enabled"] = ["hermes-realtime"]
     entry = plugins.setdefault("entries", {}).setdefault("hermes-realtime", {})
     plugins["entries"] = {"hermes-realtime": entry}
-    entry.setdefault("settings", {})["background_capabilities"] = True
+    settings = entry.setdefault("settings", {})
+    settings["background_capabilities"] = True
+    settings["read_only_tools"] = True
+    working_folder.mkdir(exist_ok=True)
+    config.setdefault("terminal", {})["cwd"] = str(working_folder)
     validate_native_work_profile(config, server)
     return config
 
@@ -156,8 +195,16 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
         or set(entries) != {"hermes-realtime"}
         or entry.get("allow_tool_override") is not False
         or entry.get("settings", {}).get("background_capabilities") is not True
+        or entry.get("settings", {}).get("read_only_tools") is not True
     ):
         raise ValueError("native plugin capability refused")
+    _require_empty_working_folder(config)
+    if _names_an_unguarded_runtime(config):
+        raise ValueError("native model runtime refused")
+    # With this on, viewing a skill runs the commands in it, and a review may write skills.
+    skills = config.get("skills", {})
+    if type(skills) is not dict or skills.get("inline_shell", False) is not False:
+        raise ValueError("native skill commands refused")
     web_evidence_selected(config)
     memory_provider_inspection(config)
     return {

@@ -53,6 +53,34 @@ optional live-Codex `key_cmd` route is described in
 the public [vram-mcp](https://github.com/sushiHex/vram-mcp) server; the staged
 profile exposes only its `vram_status` tool.
 
+Staging also sets the plugin's `read_only_tools` setting to `true`, and preflight refuses
+a profile without it. The plugin then blocks every Hermes tool call in that gateway
+except web search, web extract, `vram_status` and Hermes's two tool-list helpers.
+Nothing can approve a blocked call. The block also covers the memory and skill tools, with
+one exception: while a voice companion review is running, that review may use `memory`,
+`skills_list`, `skill_view` and `skill_manage`, and still nothing else. A background job, or
+a review that Hermes starts by itself after one, cannot save anything.
+
+After a tool call, Hermes looks for an `AGENTS.md`, `CLAUDE.md` or `.cursorrules` near any
+file location in the arguments and adds it to the result, but only from below its working
+folder. Staging therefore creates `empty-working-folder` in the staged profile and points
+`terminal.cwd` at it, replacing any value from the source profile. Preflight refuses a
+`terminal.cwd` that is missing, relative or not an empty folder, so put nothing there. With
+`read_only_tools` on, the plugin also removes file locations from allowed calls and all
+arguments from blocked ones, so Hermes does not look them up at all. That second step does
+not cover a call that Hermes gives up on after a timeout or a stop: nothing is added to its
+result, but Hermes still resolves the path, over the network if it names another host.
+
+Two Hermes runtimes hand the whole turn to another program that runs its own tools, where the
+plugin cannot block anything: the Codex app server and GitHub Copilot over ACP. Staging and
+preflight refuse a profile with `codex_app_server`, `copilot-acp` or an `acp://` address as
+any value. They do not read `.env`, so set `model.provider` in `config.yaml`: without it,
+Hermes takes `HERMES_INFERENCE_PROVIDER` from there.
+
+They also refuse a profile whose `skills.inline_shell` is anything but absent or `false`:
+with it on, a companion review could save a skill holding a shell command and run it by
+viewing it.
+
 **Codex CLI.** `executables.codex` is the absolute path to an installed Codex CLI
 executable. Release qualification verifies `rust-v0.145.0`, whose Windows package
 (`codex-package-x86_64-pc-windows-msvc.tar.gz`) it admits by archive SHA-256
