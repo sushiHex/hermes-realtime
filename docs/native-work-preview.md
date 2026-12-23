@@ -159,7 +159,9 @@ one there for any key the profile's `.env` lacks. `hermes.profile_source` is a c
 directory, not a live Hermes home. It may contain only `config.yaml`, `.env`,
 `SOUL.md`, `skills`, `hooks` and `plugins`, without links, within 4096 files and
 64 MiB. `finalize` refuses any other entry, including a Hermes `auth.json`, so a
-provider sign-in stored there cannot be carried: supply the background model's
+provider sign-in stored there cannot be carried, and each start removes the `auth.json`
+that Hermes wrote in [the home it is served from](#the-hermes-home-every-copy-shares):
+supply the background model's
 credential through `.env` or the `key_cmd` route. `prepare` reads only `config.yaml`;
 the other entries and the required `.env` are checked at `finalize`, so an accepted
 `prepare` does not show that the profile source is acceptable.
@@ -628,17 +630,23 @@ Updating the preview changes the copy, not that home. It holds:
   is interrupted there is completed by the next. `.env` is a credential, so protect
   `state_root` like a run directory.
 
+Each start also removes Hermes's `auth.json`. Hermes notes there which keys it gave up on,
+and a key the copy supplies is meant to be tried again.
+
 The copy's own skills stay in the copy. Its staged config names that folder first in
 `skills.external_dirs`, before any the source profile named. A voice review can read those
 skills and cannot change them, and a skill the next copy drops is gone. A review cannot
 learn a skill under a name a copy already supplies. If a copy brings a name Hermes had
 already learned, both stay and Hermes refuses to load that name until one is renamed.
+What is proved to be refused is a review's own edits, not a change by anything else. Hermes's
+bookkeeping files in a supplied skills folder (`.bundled_manifest`, `.curator_suppressed`)
+are ignored now: Hermes reads only those in its own skills folder.
 
 `serve` locks the home (`hermes-home.lock`) before it uses up the run directory, and
-refuses with `archive_home_held` while another run has it. Windows gives the lock back when
-the owner ends, however it ends. After an owner was killed, the processes it had started wrote
-nothing more but kept files in the home open for up to 76 ms after the lock was free, as
-measured; a start that fails in that moment is repeated with a new copy. `archive_home_directory`,
+refuses with `archive_home_held` while another run has it. The owner and its gateway both
+hold the lock, and Windows gives it back when both have ended, however they end, so no start
+changes the inputs under a gateway that is still running. The MCP servers Hermes starts do not
+hold it; of the home they only have a log file open. `archive_home_directory`,
 `archive_home_lock_file` and `archive_home_input` mean that the home, its lock file or an
 installed input is a link or not what it should be; nothing was followed or removed.
 
@@ -658,24 +666,32 @@ home. Voice starts whatever it says.
 | `delete_pending` | A delete is still to be carried out | The host carries it out |
 | `tail_held`, `tail_unreadable`, `tail_unwritable` | The saved conversation could not be settled | As it was |
 
-Only `released` changes anything. The rows not yet archived are kept, and the claimed ones
-become a recorded gap in the archive. This happens once when a preview made by an earlier
-version is updated: rows archived only in that copy's own home are not carried over. They
-stay in that copy, and the gap says they are missing here.
+Only `released` changes anything. The claimed rows become a recorded gap in the archive. The
+rows not yet archived are kept, except that answers waiting before the first user row join the
+gap. This happens once when a preview made by an earlier version is updated: rows archived
+only in that copy's own home are not carried over. They stay in that copy, and the gap says
+they are missing here. Memory and skills learned in that copy stay behind with them.
 
 Limits:
 
 - **Deleting a conversation reaches this home only.** The folders of earlier copies keep
-  what they archived. Remove those folders to remove it.
+  what they archived. Remove those folders to remove it. Deleting from an older build that
+  uses its own home reaches only that home, and this one keeps its rows.
+- **A delete can stay pending.** After a released claim, a delete is not reported complete
+  before the companion settles it, because an earlier copy may hold the rows. The saved
+  conversation cannot tell that from one that lost its first row before anything was sent, as
+  when too many rows were waiting, so a delete of that one waits for the companion too, and
+  stays pending if the companion never held the conversation.
 - **One conversation holds at most 4,096 archived rows** (#712). A home that lasts can
   reach that; archiving of the conversation then stops.
 - **A Hermes update that adds a column to its message table** changes how stored rows are
   recognised, and the conversation is quarantined (#712).
 - **Learned skills age.** After a week Hermes's own housekeeping may archive a learned skill
   that was not used for 90 days. It does not delete it.
-- **Do not use this home with Hermes directly.** Voice background jobs cannot create a
-  scheduled job, a board task or a delegation, so a start finds none to resume. Hermes would
-  run one that something else put there.
+- **Do not use this home with Hermes directly.** That is excluded, not detected: Hermes run
+  by hand does not ask for the lock. The tools a voice background job is allowed cannot
+  create a scheduled job, a board task or a delegation. Hermes would run one that something
+  else put there.
 
 #### Adopting a conversation saved by an earlier version
 

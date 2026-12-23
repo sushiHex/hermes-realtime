@@ -691,8 +691,8 @@ A backend outage never silences the voice.
   limits matter more in a home that lasts, both in #712: a conversation holds at most 4,096
   archived rows, and a Hermes update that adds a message column changes every row's
   fingerprint and so quarantines the conversation. Hermes itself resumes scheduled jobs, board
-  tasks and undelivered delegations it finds in its home. Voice jobs cannot create any, so no
-  task resumes, and that restriction is now what keeps it so.
+  tasks and undelivered delegations it finds in its home. The tools a voice job is allowed
+  cannot create any, and that restriction is now what keeps a task from resuming.
 - **Memory egress.** Voice text reaches built-in memory only; no external memory provider
   receives it. The companion builds its review parent with `skip_memory=True`, so no external
   provider exists on the review path. A run carries a voice tail only on a profile whose memory
@@ -715,7 +715,9 @@ A backend outage never silences the voice.
   and while any remains, or a `/branch` copy still names a chain session or frozen copy, the
   delete stays pending. A copy made later from a frozen copy is tracked only while that source
   exists. A delete for a conversation the companion never bound is refused, never completed;
-  one no archive batch ever left the host for completes on the host. Evidence capture keeps its
+  one no archive batch ever left the host for completes on the host, unless its first row is
+  already gone: that gap may stand for rows an earlier copy's home archived, so the delete
+  waits for the companion. Evidence capture keeps its
   own transcript copy, so the voice delete control is unavailable while capture is on; a spool
   an earlier capture-enabled run left is not detected.
   Hermes run records also remain; terminal records are pruned 24 hours after their last status
