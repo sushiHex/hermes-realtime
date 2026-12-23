@@ -1,6 +1,7 @@
 """The project tools answer from one approved copy in memory and reach nothing else."""
 
 import builtins
+import contextlib
 import hashlib
 import io
 import json
@@ -143,6 +144,23 @@ def test_plugin_entry_point_registers_the_reader(monkeypatch):
     assert calls == [context]
 
 
+@contextlib.contextmanager
+def refuses(category=None):
+    """One refusal, and exactly one line that says no more than its word."""
+    out, err = io.StringIO(), io.StringIO()
+    with (
+        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
+        pytest.raises(RuntimeError) as raised,
+    ):
+        yield raised
+    assert category in (None, str(raised.value))
+    assert out.getvalue() == ""
+    assert err.getvalue() == (
+        '[project-snapshot-refused] {"category":"load_refused","kind":"' + str(raised.value)
+        + '","version":1}\n'
+    )
+
+
 class PluginContext:
     """Record every registration, in the shape of the pinned v0.20+ plugin context."""
 
@@ -199,21 +217,23 @@ def full_configuration(pin):
     ({"extra": 1}, "project-snapshot-setting-refused"),
 ])
 def test_a_wrong_pin_registers_nothing_and_the_restored_pin_starts_cleanly(
-    plugin, tmp_path, change, category,
+    plugin, tmp_path, capsys, change, category,
 ):
     # The pinned loader removes tools and middleware when register() raises, but it never tracks
     # a platform handler (hermes_cli/plugins.py:3152), so the tool catalog would go on answering
     # for a plugin that is not loaded. Nothing at all may be registered before the pin is good.
     pin = setting(tmp_path / "copy.json", document())
     refused = PluginContext(full_configuration(pin | change))
-    with pytest.raises(RuntimeError, match=f"^{category}$"):
+    with refuses(category):
         plugin.register(refused)
     assert refused.registered == []
     with pytest.raises(RuntimeError, match="has not been registered"):
         plugin.get_runtime()
 
+    capsys.readouterr()
     restored = PluginContext(full_configuration(pin))
     plugin.register(restored)
+    assert capsys.readouterr() == ("", "")
     assert sorted(restored.registered) == [
         "api_server:install", "api_server:install_tool_catalog", "llm_execution", "on_unload",
         "pre_tool_call", "project_list", "project_read", "project_search", "tool_execution",
@@ -231,7 +251,7 @@ def test_a_copy_registers_nothing_without_the_two_settings_that_guard_it(
     if value == "missing":
         del configured[name]
     context = PluginContext(configured)
-    with pytest.raises(RuntimeError, match="^project-snapshot-guards-required$"):
+    with refuses("project-snapshot-guards-required"):
         plugin.register(context)
     assert context.registered == []
 
@@ -239,7 +259,7 @@ def test_a_copy_registers_nothing_without_the_two_settings_that_guard_it(
 def test_a_tool_name_clash_leaves_only_tools_which_the_loader_removes(plugin, tmp_path):
     pin = setting(tmp_path / "copy.json", document())
     context = PluginContext(full_configuration(pin), clash="project_read")
-    with pytest.raises(RuntimeError, match="^project-snapshot-tools-unregistered$"):
+    with refuses("project-snapshot-tools-unregistered"):
         plugin.register(context)
     assert context.registered == ["project_list", "project_search"]
 
@@ -288,12 +308,33 @@ def test_a_name_too_long_for_both_is_kept_and_the_web_rule_is_cut(tmp_path, name
 
 def test_a_tool_hermes_did_not_register_is_refused(tmp_path):
     configured = {"project_snapshot": setting(tmp_path / "copy.json", document())}
-    with pytest.raises(RuntimeError, match="^project-snapshot-tools-unregistered$"):
+    with refuses("project-snapshot-tools-unregistered"):
         register(configured, handle=False)
 
 
+def test_a_host_without_tool_registration_is_refused(tmp_path):
+    configured = full_configuration(setting(tmp_path / "copy.json", document()))
+    with refuses("project-snapshot-tools-unregistered"):
+        project_reading.register_project_reading(SimpleNamespace(get_config=configured.get))
+
+
+def test_a_failed_write_does_not_change_the_refusal(tmp_path, monkeypatch):
+    pin = setting(tmp_path / "copy.json", document()) | {"sha256": "0" * 64}
+    writes = []
+
+    class Broken:
+        def write(self, text):
+            writes.append(text)
+            raise OSError("synthetic broken stream")
+
+    monkeypatch.setattr(project_reading.sys, "stderr", Broken())
+    with pytest.raises(RuntimeError, match="^project-snapshot-hash-refused$"):
+        register({"project_snapshot": pin})
+    assert len(writes) == 1
+
+
 def refusal(configured, *private):
-    with pytest.raises(RuntimeError) as raised:
+    with refuses() as raised:
         register(configured)
     rendered = "".join(traceback.format_exception(raised.value))
     for text in private:

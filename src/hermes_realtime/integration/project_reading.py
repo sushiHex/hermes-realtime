@@ -8,14 +8,16 @@ key cannot reach a file.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
 import re
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 from hermes_realtime import json_limits
 
@@ -50,6 +52,20 @@ _OBJECT = re.compile(r"[0-9a-f]{40}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 _Arguments = Mapping[str, object]
+_Refusal = Literal[
+    "project-snapshot-format-refused", "project-snapshot-guards-required",
+    "project-snapshot-hash-refused", "project-snapshot-setting-refused",
+    "project-snapshot-size-refused", "project-snapshot-tools-unregistered",
+    "project-snapshot-unreadable",
+]
+
+
+class _CopyRefused(RuntimeError):
+    """The configured copy is not served; this names only a fixed category."""
+
+    def __init__(self, kind: _Refusal) -> None:
+        super().__init__(kind)
+        self.kind = kind
 
 
 class _BadArgument(Exception):
@@ -133,20 +149,20 @@ def _load(setting: object) -> _ProjectCopy:
         or not Path(setting["path"]).is_absolute()
         or not _matches(_SHA256, setting["sha256"])
     ):
-        raise RuntimeError("project-snapshot-setting-refused")
+        raise _CopyRefused("project-snapshot-setting-refused")
     try:
         with open(setting["path"], "rb") as stream:
             raw = stream.read(MAX_SNAPSHOT_BYTES + 1)
     except (OSError, ValueError):
-        raise RuntimeError("project-snapshot-unreadable") from None
+        raise _CopyRefused("project-snapshot-unreadable") from None
     if len(raw) > MAX_SNAPSHOT_BYTES:
-        raise RuntimeError("project-snapshot-size-refused")
+        raise _CopyRefused("project-snapshot-size-refused")
     if hashlib.sha256(raw).hexdigest() != setting["sha256"]:
-        raise RuntimeError("project-snapshot-hash-refused")
+        raise _CopyRefused("project-snapshot-hash-refused")
     try:
         return _parse(raw)
     except ValueError:
-        raise RuntimeError("project-snapshot-format-refused") from None
+        raise _CopyRefused("project-snapshot-format-refused") from None
 
 
 def _text(arguments: _Arguments, name: str, limit: int, default: str | None = None) -> str:
@@ -380,13 +396,31 @@ def register_project_reading(context: object) -> None:
         return
     if not project_copy_configured(get_config):
         return
+    refused: _Refusal | None = None
+    try:
+        _register_copy(context, get_config)
+    except _CopyRefused as refusal:
+        refused = refusal.kind
+        raise
+    finally:
+        if refused is not None:
+            # Hermes only logs the exception and goes on without this plugin.
+            with contextlib.suppress(Exception):
+                print("[project-snapshot-refused] " + json.dumps({
+                    "category": "load_refused",
+                    "kind": refused if refused in get_args(_Refusal) else None,
+                    "version": 1,
+                }, separators=(",", ":")), file=sys.stderr, flush=True)
+
+
+def _register_copy(context: object, get_config: Callable[..., object]) -> None:
     # Web evidence decides whether a job may use this copy or the web; the guard delivers that
     # answer and closes every other way out.
     if any(get_config(name) is not True for name in ("read_only_tools", "web_evidence")):
-        raise RuntimeError("project-snapshot-guards-required")
+        raise _CopyRefused("project-snapshot-guards-required")
     register = getattr(context, "register_tool", None)
     if not callable(register):
-        raise RuntimeError("project-snapshot-tools-unregistered")
+        raise _CopyRefused("project-snapshot-tools-unregistered")
     copy = _load(get_config("project_snapshot"))
     for name, answer, use, properties, required in _TOOLS:
         # Hermes first shows a model only 60 characters of the first sentence. The name leads,
@@ -409,4 +443,4 @@ def register_project_reading(context: object) -> None:
             description=description,
         )
         if handle is None:  # Hermes logs a name clash and returns None instead of raising.
-            raise RuntimeError("project-snapshot-tools-unregistered")
+            raise _CopyRefused("project-snapshot-tools-unregistered")

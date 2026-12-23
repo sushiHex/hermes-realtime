@@ -444,7 +444,8 @@ cannot be written (`output_exists`, `output`); or git missing, slow or answering
 underscores, hyphens and spaces, and starts with a letter or digit. `git_output` also means a
 partial clone (`--filter`): use a full clone. `git_failed` means the folder is not a repository,
 lacks that commit, or belongs to another account: `safe.directory` is ignored, so use your own
-clone. Git LFS files are copied as their small pointer text.
+clone. Git LFS files are copied as their small pointer text. A refused build, or a copy refused
+when a gateway starts, writes one `[project-snapshot-refused]` line to stderr with its `kind`.
 
 Text a job reads stays in Hermes's session records, so deleting the copy does not delete it.
 With a small context window, more than four full results at once also make Hermes write whole

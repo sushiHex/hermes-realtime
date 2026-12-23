@@ -10,6 +10,7 @@ rest fit.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -20,7 +21,7 @@ import sys
 import tempfile
 import unicodedata
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 MAX_FILES = 4_096
 MAX_FILE_BYTES = 1024 * 1024
@@ -55,10 +56,19 @@ _ENTRY = re.compile(
     rb"(?:(100644|100755|120000) blob|(160000) commit) ([0-9a-f]{40}) +([0-9]+|-)\t(.*)",
     re.DOTALL,
 )
+Refusal = Literal[
+    "arguments", "commit", "file_count", "git_failed", "git_output", "git_timeout",
+    "git_unavailable", "not_top_folder", "output", "output_exists", "path", "snapshot_size",
+    "total_size",
+]
 
 
 class SnapshotRefusal(Exception):
     """A fixed category; it never carries a path or any file content."""
+
+    def __init__(self, kind: Refusal) -> None:
+        super().__init__(kind)
+        self.kind = kind
 
 
 def _git(
@@ -250,14 +260,25 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("--name", required=True)
     command.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args(argv)
+    refused: Refusal | None = None
     try:
         if not arguments.output.is_absolute():
             raise SnapshotRefusal("arguments")
         raw, report = build(arguments.repository, arguments.commit, arguments.name)
         _write_new(arguments.output, raw)
     except SnapshotRefusal as refusal:
-        print(f"project snapshot refused: {refusal}", file=sys.stderr)
+        refused = refusal.kind
+        with contextlib.suppress(Exception):  # A failed write does not change the exit code.
+            print(f"project snapshot refused: {refusal}", file=sys.stderr, flush=True)
         return 1
+    finally:
+        if refused is not None:
+            with contextlib.suppress(Exception):
+                print("[project-snapshot-refused] " + json.dumps({
+                    "category": "build_refused",
+                    "kind": refused if refused in get_args(Refusal) else None,
+                    "version": 1,
+                }, separators=(",", ":")), file=sys.stderr, flush=True)
     print(json.dumps(report, indent=2))
     return 0
 

@@ -85,13 +85,22 @@ def build(repository, revision, output, name="demo"):
     ])
 
 
+def evidence(kind):
+    return (
+        '[project-snapshot-refused] {"category":"build_refused","kind":"' + kind
+        + '","version":1}\n'
+    )
+
+
 def refused(capsys, output):
     """The fixed refusal category, after checking that nothing was left behind."""
     captured = capsys.readouterr()
     assert captured.out == ""
     assert not output.exists() and not list(output.parent.glob("*"))
-    prefix, _, category = captured.err.strip().partition(": ")
+    prefix, _, category = captured.err.splitlines()[0].partition(": ")
     assert prefix == "project snapshot refused"
+    # Nothing else is written: no path, name, commit, count or exception text.
+    assert captured.err == f"project snapshot refused: {category}\n" + evidence(category)
     return category
 
 
@@ -133,7 +142,9 @@ def test_copy_is_the_exact_committed_text_and_never_the_working_tree(
         document, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
     ).encode("utf-8")
 
-    report = json.loads(capsys.readouterr().out)
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    report = json.loads(captured.out)
     assert report == {
         "sha256": hashlib.sha256(raw).hexdigest(), "name": "demo", "commit": revision,
         "tree": document["tree"], "files": 4, "text_bytes": text_bytes, "snapshot_bytes": len(raw),
@@ -390,7 +401,10 @@ def test_an_existing_output_is_never_replaced(repository, output, capsys):
     output.write_bytes(b"already reviewed")
     assert build(repository, revision, output) == 1
     captured = capsys.readouterr()
-    assert captured.err == "project snapshot refused: output_exists\n" and captured.out == ""
+    assert captured.err == (
+        "project snapshot refused: output_exists\n" + evidence("output_exists")
+    )
+    assert captured.out == ""
     assert output.read_bytes() == b"already reviewed"
     assert list(output.parent.iterdir()) == [output]
 
@@ -403,6 +417,43 @@ def test_an_interrupted_write_leaves_no_output(repository, output, monkeypatch, 
     revision = commit(repository, {"file.txt": b"content\n"})
     assert build(repository, revision, output) == 1
     assert refused(capsys, output) == "output"
+
+
+class Stream:
+    """A stderr on which writing any line that starts with ``start`` fails."""
+
+    def __init__(self, start, error):
+        self.start, self.error, self.written = start, error, ""
+
+    def write(self, text):
+        if text.startswith(self.start):
+            raise self.error
+        self.written += text
+
+    def flush(self):
+        pass
+
+
+@pytest.mark.parametrize(("start", "written"), [
+    ("project", evidence("arguments")),
+    ("[", "project snapshot refused: arguments\n"),
+    ("", ""),
+])
+def test_a_failed_write_changes_neither_the_refusal_nor_its_exit_code(
+    tmp_path, monkeypatch, start, written,
+):
+    stream = Stream(start, OSError("synthetic broken stream"))
+    monkeypatch.setattr(project_snapshot.sys, "stderr", stream)
+    assert build(tmp_path, "a" * 40, "relative.json") == 1
+    assert stream.written.strip() == written.strip()
+
+
+def test_an_interrupt_while_refusing_still_leaves_the_line(tmp_path, monkeypatch):
+    stream = Stream("project", KeyboardInterrupt())
+    monkeypatch.setattr(project_snapshot.sys, "stderr", stream)
+    with pytest.raises(KeyboardInterrupt):
+        build(tmp_path, "a" * 40, "relative.json")
+    assert stream.written == evidence("arguments")
 
 
 @pytest.mark.parametrize("folder", ["public", "public/deep", "öffentlich"])
