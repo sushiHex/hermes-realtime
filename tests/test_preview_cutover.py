@@ -777,7 +777,8 @@ def test_native_profile_accepts_bounded_yaml_for_staging_and_verification(tmp_pa
     plan_path, source_profile = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)
     config = json.loads((source_profile / "config.yaml").read_text(encoding="utf-8"))
-    (source_profile / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    text = yaml.safe_dump(config) + "terminal:\n"
+    (source_profile / "config.yaml").write_text(text, encoding="utf-8")
     plan.output.mkdir()
 
     staged_home = preview_cutover.stage_preflight_profile(plan)
