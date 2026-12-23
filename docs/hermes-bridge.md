@@ -555,8 +555,12 @@ preserves completed task-result text up to the same 4,096-scalar limit. Other
 event shapes, authentication, ordering, privacy filters, and failure limits are
 unchanged. The API's structured presentation retains its narrower limits:
 220 characters of voice and 1,800 of complete detail, including sources; its
-32 tag characters give a maximum 2,052-character terminal envelope. Accepted
+32 tag characters give a maximum 2,052-character terminal envelope, not counting
+the spaces, tabs and line breaks allowed between the two elements. Accepted
 detail reaches the browser intact, including trailing source and time entries.
+If the only flaws in the voice are its length or backticks, the detail is still
+delivered and the host speaks a fixed sentence instead. Later conversation
+context then uses the detail alone. Any other flaw refuses the whole result.
 Lone UTF-16 surrogates are not scalar values and are refused.
 
 `POST /api/v1/events` remains available for older browsers. Its completed result

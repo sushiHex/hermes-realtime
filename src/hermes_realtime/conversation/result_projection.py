@@ -25,8 +25,9 @@ _COMPLETION_REFERENCE = re.compile(
 _COMPLETION_MACHINE_TOKEN = re.compile(
     r"(?:\b(?:task_|run_|deleg_)[A-Za-z0-9_.:-]+|" + PRIVATE_RUN_TOKEN.pattern + ")"
 )
+# The one rule for the two elements: the API result check and every projection use it.
 _TAGGED_COMPLETION = re.compile(
-    r"\A<voice>(?P<voice>[\s\S]*?)</voice>\s*"
+    r"\A<voice>(?P<voice>[\s\S]*?)</voice>[ \t\r\n]*"
     r"<detail>(?P<detail>[\s\S]*?)</detail>\Z"
 )
 _COMPLETION_PROTOCOL_TAG = re.compile(r"</?(?:voice|detail)>", re.IGNORECASE)
@@ -39,6 +40,9 @@ UNUSABLE_RESULT_SUMMARY = (
     "That task ended without a readable result, so I can't confirm what was done."
 )
 UNUSABLE_RESULT_REASON = "The task did not finish, and its details could not be displayed."
+# Spoken in place of a spoken part that cannot be read aloud. The host's own words, so never
+# part of the result: it claims neither success nor that anything is on screen.
+UNSPOKEN_RESULT_NOTICE = "I couldn't read the answer aloud. Check the task details."
 
 
 def _without_private_handles(text: str) -> str:
@@ -146,7 +150,7 @@ def completed_result_reference(detail: str) -> str:
     voice, visual = _completion_projections(detail)
     reference = (
         f"Summary: {voice} Details: {visual}"
-        if voice and voice != visual else visual
+        if voice and voice not in (visual, UNSPOKEN_RESULT_NOTICE) else visual
     )
     safe = _COMPLETION_MACHINE_TOKEN.sub("the reference", _completion_reference_text(reference))
     safe = _without_private_handles(safe)
