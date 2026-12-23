@@ -466,7 +466,7 @@ its UTC offset. The `this_pc_status` tool takes no arguments and returns nothing
 programs, drive labels, or account, computer or network names. The same job may also search the
 web, and nothing stops the model from putting a number in a search or an address. Only drives that
 Windows classes as fixed are listed: never network drives, usually not USB sticks, but often
-external hard disks. `subst` letters are left out, and a drive that cannot be read is listed as
+external hard disks. Recognized `subst` letters are left out, and a drive that cannot be read is listed as
 `unreadable`. A drive that does not answer holds up the whole result until Hermes gives up on the
 call. Sizes are in GB of 1024 MB, and in TB from 1024 GB up. As for every read tool, the guard
 drops a path argument before the tool sees it, so such a call gets the same fixed result.
