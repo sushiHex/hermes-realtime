@@ -339,10 +339,12 @@ class _Companion:
     offered: frozenset[str] = _EVERY_CAPABILITY
     attested: dict[str, object] = field(default_factory=dict)
     hellos: int = 0
+    asked: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         hello = json.loads(await reader.readline())
         self.hellos += 1
+        self.asked.set()
         if self.mode == "silent":
             await reader.read()
         elif self.mode == "refuse":
@@ -605,9 +607,13 @@ async def test_the_gate_bounds_a_companion_that_never_answers(
     evidence: dict[str, object] = {"stage": "start", "version": 1}
 
     gate = asyncio.create_task(qualify(install.home, gateway.api_url, evidence))
+    # The git checks come first and can take ten seconds themselves on a busy computer.
+    asked = asyncio.create_task(gateway.companion.asked.wait())
+    await asyncio.wait({gate, asked}, return_when=asyncio.FIRST_COMPLETED)
     done, _ = await asyncio.wait({gate}, timeout=10)
+    asked.cancel()
     gate.cancel()
-    await asyncio.gather(gate, return_exceptions=True)
+    await asyncio.gather(gate, asked, return_exceptions=True)
 
     assert gate in done, "the gate's own bound did not stop it"
     assert type(gate.exception()) is TimeoutError and evidence["stage"] == "discovery"

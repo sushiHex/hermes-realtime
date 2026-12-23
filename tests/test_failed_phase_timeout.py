@@ -34,11 +34,24 @@ import pytest
 from pytest_timeout import Settings
 
 STARTED = Path(__file__).with_name("started.txt")
+in_teardown = threading.Event()
+
+
+class TeardownTimer(threading.Timer):
+    # The bound under test is for the teardown: a slow failure report must not use it up.
+    def run(self):
+        while not in_teardown.is_set() and not self.finished.wait(0.01):
+            pass
+        super().run()
+
+
+threading.Timer = TeardownTimer
 
 
 @pytest.fixture
 def hangs_in_teardown():
     yield
+    in_teardown.set()
     threading.Event().wait()
 
 
