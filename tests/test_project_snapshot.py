@@ -177,8 +177,8 @@ ORDINARY_NAMES = [
     "docker/config.json", "src/env.py", "credentials.py", "internal/credentials/credentials.go",
     "docs/credentials.md", "src/live-credentials/index.ts", "secrets/README.md", "Foo.private.h",
     "module.private.modulemap", "types.private.d.ts", ".env.sample", ".env.template", ".env.dist",
-    "kubeconfig.go", "docs/kubeconfig.md", "src/config.env.ts", "src/server.key.ts", "accounts.json",
-    "docs/private.txt",
+    "kubeconfig.go", "docs/kubeconfig.md", "src/config.env.ts", "src/server.key.ts",
+    "accounts.json", "docs/private.txt",
 ]
 
 
