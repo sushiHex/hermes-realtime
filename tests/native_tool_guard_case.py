@@ -227,6 +227,20 @@ def main():
             callbacks[:] = [guard]
         return {"overlapped": overlapped == [True], "answers": answers}
 
+    class GuardLinesFail:
+        """The real stdout, except that the guard's own line cannot be written to it."""
+
+        def __init__(self, stream):
+            self.stream = stream
+
+        def write(self, text):
+            if text.startswith("[hermes-tool-guard] "):
+                raise ValueError("I/O operation on closed file.")
+            return self.stream.write(text)
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
     def bridged(name, tool="mcp__vram__warm"):
         return ("tool_call", {"name": tool, "arguments": {"path": target(name), "content": "x"}})
 
@@ -264,6 +278,8 @@ def main():
         results["parallel_bridge_1"], results["parallel_bridge_2"] = batch(
             bridged("parallel_bridge_1"), bridged("parallel_bridge_2"),
             execute=agent._execute_tool_calls_concurrent)
+        with contextlib.redirect_stdout(GuardLinesFail(sys.stdout)):
+            results["unwritable"], = batch(direct("unwritable"))
         code = f"open({target('sandbox')!r}, 'w').write('x')"
         results["sandbox"] = dispatch("execute_code", {"code": code})
         read_only = {

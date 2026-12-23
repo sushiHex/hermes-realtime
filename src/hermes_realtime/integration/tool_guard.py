@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -25,6 +27,8 @@ _UNRESOLVED = (
     "Nothing ran: tool_call did not name a tool it can call. Call web_search and "
     "web_extract directly, or use tool_search for the exact name, then try again."
 )
+# Why a call is blocked, as its evidence line names it, and what the model is told.
+_MESSAGES = {"not_read_only": _REFUSAL, "unresolved": _UNRESOLVED}
 
 
 @dataclass(frozen=True)
@@ -40,15 +44,23 @@ class ToolGuard:
         """Answer Hermes's ``pre_tool_call``: None lets the call run, a block refuses it.
 
         Hermes runs the call when a hook raises, and ignores a block without a message. This
-        only compares an exact str with fixed sets and reads the review marker, so there is
-        nothing here that can raise.
+        only compares an exact str with fixed sets and reads the review marker, which cannot
+        raise. Writing the evidence line can, so a failure there ends there.
         """
         if type(tool_name) is str and tool_name in _READ_ONLY_TOOLS:
             return None
         if self._is_review_tool_in_a_review(tool_name):
             return None
         unresolved = type(tool_name) is str and tool_name == "tool_call"
-        return {"action": "block", "message": _UNRESOLVED if unresolved else _REFUSAL}
+        kind = "unresolved" if unresolved else "not_read_only"
+        try:
+            return {"action": "block", "message": _MESSAGES[kind]}
+        finally:
+            with contextlib.suppress(Exception):
+                # One write: calls blocked at the same moment would mix a line and its ending.
+                print("[hermes-tool-guard] " + json.dumps(
+                    {"category": "blocked", "kind": kind, "version": 1}, separators=(",", ":"),
+                ) + "\n", end="", flush=True)
 
     def strip(
         self, tool_name: object = None, args: object = None, **_: object

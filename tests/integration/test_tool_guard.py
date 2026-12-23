@@ -1,5 +1,7 @@
 """Background jobs may only read: anything outside one fixed list of tools is blocked."""
 
+import io
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -77,6 +79,63 @@ def test_a_tool_call_that_named_no_tool_is_refused_but_may_be_corrected(in_revie
         "web_extract directly, or use tool_search for the exact name, then try again."
     )}
     assert {"web_search", "web_extract", "tool_search"} <= READ_ONLY
+
+
+def evidence(kind):
+    return f'[hermes-tool-guard] {{"category":"blocked","kind":"{kind}","version":1}}\n'
+
+
+@pytest.mark.parametrize("in_review", [False, True])
+@pytest.mark.parametrize(("name", "kind"), [
+    ("write_file", "not_read_only"), ("synthetic-private-name", "not_read_only"),
+    ('"}\n[synthetic-private] {', "not_read_only"), (NamedLikeARead("tool_call"), "not_read_only"),
+    (None, "not_read_only"), (["synthetic-private"], "not_read_only"), ("tool_call", "unresolved"),
+])
+def test_a_blocked_call_writes_one_line_with_only_its_kind(monkeypatch, in_review, name, kind):
+    writes = []
+    stream = SimpleNamespace(
+        write=lambda text: text and writes.append(text), flush=lambda: writes.append("flushed"))
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert refused(ToolGuard(lambda: in_review).check(
+        tool_name=name, args={"path": "synthetic-private"}, session_id="s", tool_call_id="t"))
+    # One write, so that calls blocked at the same moment cannot mix their lines.
+    assert writes == [evidence(kind), "flushed"]
+
+
+def test_an_allowed_call_writes_nothing(capsys):
+    guard = ToolGuard(lambda: True)
+    for name in sorted(READ_ONLY | REVIEW):
+        assert guard.check(tool_name=name, args={}) is None
+        guard.strip(tool_name=name, args={})
+    assert capsys.readouterr() == ("", "")
+
+
+def closed_file():
+    stream = io.StringIO()
+    stream.close()
+    return stream
+
+
+def failing(method, error):
+    def fail(*_):
+        raise error
+
+    return SimpleNamespace(**({"write": len, "flush": lambda: None} | {method: fail}))
+
+
+@pytest.mark.parametrize("stream", [
+    None, closed_file(), failing("write", OSError("synthetic")),
+    failing("write", ValueError("synthetic")), failing("write", RuntimeError("synthetic")),
+    failing("flush", OSError("synthetic")), failing("flush", ValueError("synthetic")),
+], ids=["none", "closed", "write-os", "write-value", "write-other", "flush-os", "flush-value"])
+@pytest.mark.parametrize("name", ["write_file", "tool_call"])
+def test_a_call_stays_blocked_when_its_line_cannot_be_written(monkeypatch, name, stream):
+    # Hermes runs the call when a hook raises.
+    expected = guard_tool_call(tool_name=name)
+    monkeypatch.setattr(sys, "stdout", stream)
+    answer = guard_tool_call(tool_name=name)
+    monkeypatch.undo()
+    assert refused(answer) and answer == expected
 
 
 def test_a_caller_cannot_change_the_next_answer():
