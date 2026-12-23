@@ -3636,7 +3636,7 @@ async def test_host_evidence_close_honours_its_close_timeout(
 
         monkeypatch.setattr(writer, "close", close)
 
-        # The held drain outlives the configured bound, not the two-second default.
+        # The held drain outlives the configured bound, not the ten-second default.
         with pytest.raises(RuntimeError, match="evidence drain did not stop"):
             await asyncio.wait_for(runtime.close(), 1.0)
         assert runtime._closed is False

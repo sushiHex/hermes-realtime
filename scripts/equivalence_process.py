@@ -153,6 +153,16 @@ _ArchivedResult = tuple[
 _PROGRESS_END = re.compile(r"(?:stalled|capped) at [0-9]{1,3} of [0-9]{1,3}")
 
 
+# The evidence runtime's note on a close it refused because its writer stopped finishing
+# items (#689). The runtime prints the same facts, but the worker's output is discarded.
+_WRITER_WAIT_EXPIRED = re.compile(
+    r'writer wait expired: \{"category":"(?:stalled|ceiling)","finished":[0-9]{1,9},'
+    r'"longest_gap_ms":[0-9]{1,9},"version":1,"wait":"(?:rollover|drain)",'
+    r'"window_ms":[0-9]{1,6}\}'
+)
+_MAX_WRITER_WAITS = 8
+
+
 class _ProgressTimeout(TimeoutError):
     """A wait on progress ended early; its whole text matches ``_PROGRESS_END``."""
 
@@ -253,7 +263,8 @@ def _archived_failure_message(stage: str, failure: Any) -> str:
     """Keep abort evidence after child cleanup without opening the frame to arbitrary text."""
     malformed = "archived worker failed with malformed diagnostics"
     if (type(failure) is not dict
-            or set(failure) - {"diagnostic", "progress"} != {"failure", "sourceLine"}
+            or set(failure) - {"diagnostic", "progress", "writerWaits"}
+            != {"failure", "sourceLine"}
             or type(failure["failure"]) is not str
             or failure["failure"] not in {"assertion", "timeout", "runtime", "value", "os", "other"}
             or type(failure["sourceLine"]) is not int or not 0 <= failure["sourceLine"] <= 100_000):
@@ -278,6 +289,13 @@ def _archived_failure_message(stage: str, failure: Any) -> str:
         if type(progress) is not str or _PROGRESS_END.fullmatch(progress) is None:
             return malformed
         suffix += f" [{progress}]"
+    if "writerWaits" in failure:
+        waits = failure["writerWaits"]
+        if (type(waits) is not list or not 1 <= len(waits) <= _MAX_WRITER_WAITS
+                or any(type(wait) is not str or _WRITER_WAIT_EXPIRED.fullmatch(wait) is None
+                       for wait in waits)):
+            return malformed
+        suffix += "".join(f" [{wait}]" for wait in waits)
     return (f"archived worker failed during {stage}: {failure['failure']} "
             f"at source line {failure['sourceLine']}" + suffix)
 

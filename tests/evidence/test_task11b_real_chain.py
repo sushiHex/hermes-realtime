@@ -958,7 +958,9 @@ async def test_two_real_maximum_turns_roll_over_through_runtime_writer_and_sqlit
 
 
 @pytest.mark.asyncio
-async def test_close_records_real_rollover_pending_at_deadline(tmp_path: Path) -> None:
+async def test_close_records_real_rollover_pending_at_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
     from hermes_realtime.production_observation import (
         CloseStageObservationV1,
@@ -978,8 +980,12 @@ async def test_close_records_real_rollover_pending_at_deadline(tmp_path: Path) -
         _settle_maximum_proactive(runtime)
         assert await asyncio.to_thread(entered.wait, _ROLLOVER_ENTRY_TIMEOUT_SECONDS)
 
-        with pytest.raises(RuntimeError, match="capacity rollover did not settle"):
-            await runtime.close()
+        # The held writer finishes nothing, so a short window refuses it just as surely.
+        # The close below keeps the product window for its real disk work.
+        with monkeypatch.context() as patched:
+            patched.setattr(runtime, "_writer_progress_timeout_seconds", 0.5)
+            with pytest.raises(RuntimeError, match="capacity rollover did not settle"):
+                await runtime.close()
         records = runtime.production_observations.records()
         assert not any(type(record) is CloseStageObservationV1 for record in records)
         assert [
@@ -1061,6 +1067,7 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
         database=database,
         owner_generation=12,
         retention_hours=24,
+        close_timeout_seconds=2.0,  # The 2.1 s loop stall below must outlast the wait.
     )
     sqlite_transport = runtime.create_sqlite_transport()
     rollover_entered = threading.Event()
@@ -1092,9 +1099,9 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
     original_wait = runtime_module._wait_for_thread_signal
     close_wait_entered = asyncio.Event()
 
-    async def observe_close_wait(event, *, timeout_seconds, writer=None):  # type: ignore[no-untyped-def]
+    async def observe_close_wait(event, **wait):  # type: ignore[no-untyped-def]
         close_wait_entered.set()
-        return await original_wait(event, timeout_seconds=timeout_seconds, writer=writer)
+        return await original_wait(event, **wait)
 
     monkeypatch.setattr(runtime_module, "_wait_for_thread_signal", observe_close_wait)
     close_task = asyncio.create_task(runtime.close())
