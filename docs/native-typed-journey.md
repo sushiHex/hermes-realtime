@@ -47,7 +47,8 @@ An example input shape (replace the synthetic objective outside Git):
 There are at most 12 steps and 4096 characters per input. `dispatch` defaults to
 waiting for completion; `wait: "accepted"` allows the next status question while
 work runs. An optional `tool` requires paired successful native evidence for
-`web_search`, `web_extract`, or `mcp__vram__vram_status`. Specifying it waits for
+`web_search`, `web_extract`, `mcp__vram__vram_status`, `this_pc_status`,
+`project_list`, `project_search` or `project_read`. Specifying it waits for
 completion. Web assertions additionally require a usable result as defined below.
 The status-tool witness requires exact integer `cmdline_chars: 0`
 and structured status data with command lines omitted. Set that request in the
