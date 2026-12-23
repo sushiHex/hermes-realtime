@@ -6,7 +6,8 @@ import json
 
 import pytest
 
-from hermes_realtime.integration import project_reading
+from hermes_realtime.integration import project_reading, this_pc_status
+from hermes_realtime.integration.tool_catalog import THIS_PC_TOOL
 from scripts import native_work_profile
 from scripts.native_work_profile import (
     NativeProfileRefusal,
@@ -502,6 +503,67 @@ def test_a_project_snapshot_setting_selects_the_only_additional_toolset_shape(se
 
     plain = build(base_config(), server)
     assert validate_native_work_profile(plain, server)["toolsets"] == ["web", "mcp-vram"]
+
+
+_THIS_PC = ["web", "mcp-vram", "hermes-realtime-this-pc"]
+
+
+def this_pc_config(value=True):
+    config = base_config()
+    config["plugins"]["entries"]["hermes-realtime"]["settings"] = {"this_pc_status": value}
+    return config
+
+
+def test_switching_this_pc_status_on_adds_only_its_toolset_and_setting(server, tmp_path):
+    original = this_pc_config()
+    before = copy.deepcopy(original)
+    config = build(original, server)
+    assert original == before
+    plain = build(base_config(), server)
+    assert validate_native_work_profile(plain, server) | {"toolsets": _THIS_PC} == (
+        validate_native_work_profile(config, server))
+    plain["platform_toolsets"]["api_server"] = _THIS_PC
+    plain["plugins"]["entries"]["hermes-realtime"]["settings"]["this_pc_status"] = True
+    assert config == plain
+
+    both = project_config(tmp_path)
+    both["plugins"]["entries"]["hermes-realtime"]["settings"]["this_pc_status"] = True
+    staged = build(both, server)
+    assert staged["platform_toolsets"]["api_server"] == [*_PROJECT, "hermes-realtime-this-pc"]
+    assert validate_native_work_profile(staged, server)["toolsets"] == [
+        *_PROJECT, "hermes-realtime-this-pc"]
+
+
+@pytest.mark.parametrize(("original", "toolsets"), [
+    (this_pc_config(), ["web", "mcp-vram"]), (this_pc_config(), [*_THIS_PC, "terminal"]),
+    (this_pc_config(), ["mcp-vram", "web", "hermes-realtime-this-pc"]),
+    (this_pc_config(), [*_THIS_PC, "hermes-realtime-project"]),
+    (this_pc_config(False), _THIS_PC), (base_config(), _THIS_PC),
+])
+def test_the_setting_and_the_toolset_of_this_pc_status_go_together(server, original, toolsets):
+    config = build(original, server)
+    config["platform_toolsets"]["api_server"] = toolsets
+    with pytest.raises(ValueError, match="native platform capability refused"):
+        validate_native_work_profile(config, server)
+
+
+@pytest.mark.parametrize("value", [None, 1, 0, "true", {}, []])
+def test_a_this_pc_status_setting_that_is_not_a_boolean_is_refused(server, value):
+    config = build(base_config(), server)
+    config["plugins"]["entries"]["hermes-realtime"]["settings"]["this_pc_status"] = value
+    assert_project_snapshot_refused(config, server, "this_pc_status_refused")
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_the_legacy_plugin_settings_location_cannot_carry_this_pc_status(server, value):
+    config = build(base_config(), server)
+    config["plugins"]["entries"]["hermes-realtime"]["config"] = {"this_pc_status": value}
+    assert_project_snapshot_refused(config, server, "this_pc_status_refused")
+
+
+def test_staging_spells_this_pc_status_as_the_plugin_does():
+    assert THIS_PC_TOOL == "this_pc_status"
+    assert ["web", "mcp-vram", this_pc_status.TOOLSET] == _THIS_PC
 
 
 @pytest.mark.parametrize("toolsets", [

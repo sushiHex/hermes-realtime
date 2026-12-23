@@ -64,12 +64,14 @@ def register(context: object) -> None:
     with _lock:
         from .integration.native_web_evidence import register_web_evidence
         from .integration.project_reading import register_project_reading
+        from .integration.this_pc_status import register_this_pc_status
         from .integration.tool_catalog import register_tool_catalog
         from .integration.tool_guard import register_tool_guard
 
-        # First, because a refused project copy stops registration. Hermes then removes the
+        # First, because a refusal by either stops registration. Hermes then removes the
         # tools and hooks it tracked, but not platform handlers such as the tool catalog.
         register_project_reading(context)
+        register_this_pc_status(context)
         _runtime = HermesPluginRuntime(context)
         register_tool_guard(context, voice_review_running)
         register_tool_catalog(context)

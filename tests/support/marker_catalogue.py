@@ -435,6 +435,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
         "scripts/project_snapshot.py": 1,
         "src/hermes_realtime/integration/project_reading.py": 1,
     },
+    "this-pc-status-refused": {
+        "src/hermes_realtime/integration/this_pc_status.py": 1,
+    },
     "projection-replay-refusal": {
         "src/hermes_realtime/client/projection.py": 1,
     },

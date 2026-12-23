@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .project_reading import project_copy_configured
-from .tool_catalog import PROJECT_TOOLS, WEB_TOOLS
+from .tool_catalog import PROJECT_TOOLS, THIS_PC_TOOL, WEB_TOOLS
 
 # Hermes shows tool_search and tool_describe instead of an MCP tool; both only read the
 # tool list. It unwraps their partner tool_call to the real name before the hook. A
@@ -106,10 +106,12 @@ class ToolGuard:
 
     in_review: Callable[[], bool]
     project_copy: bool = False
+    this_pc: bool = False
 
     def _only_reads(self, tool_name: object) -> bool:
         return type(tool_name) is str and (
-            tool_name in _READ_ONLY_TOOLS or self.project_copy and tool_name in PROJECT_TOOLS)
+            tool_name in _READ_ONLY_TOOLS or self.project_copy and tool_name in PROJECT_TOOLS
+            or self.this_pc and tool_name == THIS_PC_TOOL)
 
     def _is_review_tool_in_a_review(self, tool_name: object) -> bool:
         return type(tool_name) is str and tool_name in _REVIEW_TOOLS and self.in_review()
@@ -180,6 +182,7 @@ def register_tool_guard(context: object, in_review: Callable[[], bool]) -> None:
     register_middleware = getattr(context, "register_middleware", None)
     if not callable(register_hook) or not callable(register_middleware):
         raise RuntimeError("native read-only tools registration unavailable")
-    guard = ToolGuard(in_review, project_copy_configured(get_config))
+    guard = ToolGuard(
+        in_review, project_copy_configured(get_config), get_config(THIS_PC_TOOL, False) is True)
     register_hook("pre_tool_call", guard.check)
     register_middleware("tool_request", guard.strip)

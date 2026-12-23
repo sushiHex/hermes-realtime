@@ -44,16 +44,21 @@ class NativeProfileRefusal(ValueError):
 
 
 def _background_toolsets(entry: dict[str, Any], settings: dict[str, Any]) -> list[str]:
-    """The only accepted toolsets: the project ones exactly when a copy is configured.
+    """The only accepted toolsets: each of the plugin's own exactly when its setting is on.
 
     Hermes enables a registered plugin toolset that the platform list omits, so the setting
     without its toolset would hand the worker tools this profile does not declare.
     """
     # Hermes also reads a plugin setting from the entry's former ``config`` location.
-    if "project_snapshot" in _section(entry, "config", "plugin_settings_refused"):
+    former = _section(entry, "config", "plugin_settings_refused")
+    if "project_snapshot" in former:
         raise NativeProfileRefusal("project_snapshot_refused")
+    this_pc = settings.get("this_pc_status", False)
+    if "this_pc_status" in former or type(this_pc) is not bool:
+        raise NativeProfileRefusal("this_pc_status_refused")
+    this_pc_toolset = ["hermes-realtime-this-pc"] if this_pc else []
     if "project_snapshot" not in settings:
-        return ["web", "mcp-vram"]
+        return ["web", "mcp-vram", *this_pc_toolset]
     # Web evidence keeps a job that read the project away from the web.
     if settings.get("web_evidence") is not True:
         raise NativeProfileRefusal("project_web_evidence_refused")
@@ -75,7 +80,7 @@ def _background_toolsets(entry: dict[str, Any], settings: dict[str, Any]) -> lis
         raise NativeProfileRefusal("project_snapshot_refused") from None
     if len(raw) > MAX_SNAPSHOT_BYTES or hashlib.sha256(raw).hexdigest() != snapshot["sha256"]:
         raise NativeProfileRefusal("project_snapshot_refused")
-    return ["web", "mcp-vram", "hermes-realtime-project"]
+    return ["web", "mcp-vram", "hermes-realtime-project", *this_pc_toolset]
 
 
 # Hermes can take a short reply for an unfinished one and tell the worker to go on. Web evidence
