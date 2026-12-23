@@ -45,7 +45,7 @@ def test_one_job_uses_one_kind_and_a_refusal_brings_nothing_back(tmp_path, hook_
     assert set(value["listed"]) == {"project_list", "project_read", "project_search"}
     for line in value["listed"].values():
         assert line.startswith("hermes-realtime: ") and line.endswith(", not after web use.")
-    assert (value["stall_guards"], value["intent_ack"]) == (False, "off")
+    assert value["goes_on_after_an_answer"] == [False, False]
 
     # Both executors, the project tool called by name and through tool_call, in both orders.
     assert len(value["orders"]) == 8

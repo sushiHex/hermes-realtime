@@ -30,7 +30,6 @@ def main():
     forbid_network()
     sys.path.insert(0, str(args.hermes_source))
     import model_tools
-    from agent.agent_runtime_helpers import intent_ack_continuation_mode
     from aiohttp import web
     from gateway.platforms.api_server import APIServerAdapter
     from gateway.run import _load_gateway_config
@@ -215,7 +214,7 @@ def main():
     receipt = {
         "inline": not plugins._hook_uses_callback_timeout(
             "pre_tool_call", plugins._resolve_hook_callback_timeout()),
-        "listed": listed, "stall_guards": None, "intent_ack": None,
+        "listed": listed,
         "hooks": [hook.__qualname__ for hook in plugins.iter_hook_callbacks("pre_tool_call")],
     }
     if args.stand_in:
@@ -231,8 +230,8 @@ def main():
         receipt["ran"] = run.ran()
     else:
         probe = Run()
-        receipt["stall_guards"] = probe.agent._stall_guards
-        receipt["intent_ack"] = intent_ack_continuation_mode(probe.agent)
+        receipt["goes_on_after_an_answer"] = [
+            probe.agent._stall_guards, probe.agent._intent_ack_continuation]
         with probe.bound():
             # This route asks the hook before any middleware, so there is no decision yet.
             receipt["undecided"] = {
