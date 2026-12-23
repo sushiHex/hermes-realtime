@@ -908,8 +908,12 @@ def test_mcp_refusal_category_survives_owned_model_diagnostic(selected, owned, t
     assert not owned[4] and owned[0].killed == [model.MODEL_PROCESS_NAME]
 
 
-def test_mcp_loader_timeout_cancels_callback_without_native_fallback(selected, owned, tmp_path):
+def test_mcp_loader_timeout_cancels_callback_without_native_fallback(
+        selected, owned, tmp_path, monkeypatch):
     observed = {"cancelled": False, "completed": False}
+    # The checks before the callback must not use up its 0.2 s, so their clock stands still.
+    monkeypatch.setattr(model, "time", SimpleNamespace(
+        monotonic=lambda: 0.0, monotonic_ns=lambda: 0, sleep=model.time.sleep))
 
     async def loader(**_kwargs):
         try:
