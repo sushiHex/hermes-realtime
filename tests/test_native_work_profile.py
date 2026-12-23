@@ -5,7 +5,10 @@ import hashlib
 
 import pytest
 
+from hermes_realtime.integration import project_reading
+from scripts import native_work_profile
 from scripts.native_work_profile import (
+    NativeProfileRefusal,
     StatusServer,
     build_native_work_profile,
     memory_provider_inspection,
@@ -231,11 +234,23 @@ _PROJECT = ["web", "mcp-vram", "hermes-realtime-project"]
 
 
 def project_config(tmp_path):
+    snapshot = tmp_path / "copy.json"
+    snapshot.write_bytes(b"synthetic project copy")
     config = base_config()
     config["plugins"]["entries"]["hermes-realtime"]["settings"] = {
-        "project_snapshot": {"path": str(tmp_path / "copy.json"), "sha256": "a" * 64},
+        "project_snapshot": {
+            "path": str(snapshot), "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
+        },
     }
     return config
+
+
+def assert_project_snapshot_refused(config, server):
+    # Preparation records the category only for this exact type (scripts/preview_cutover.py).
+    with pytest.raises(ValueError) as refused:
+        validate_native_work_profile(config, server)
+    assert type(refused.value) is NativeProfileRefusal
+    assert refused.value.args == ("project_snapshot_refused",)
 
 
 def test_a_project_snapshot_setting_selects_the_only_additional_toolset_shape(server, tmp_path):
@@ -245,9 +260,9 @@ def test_a_project_snapshot_setting_selects_the_only_additional_toolset_shape(se
     assert original == before
     assert config["platform_toolsets"]["api_server"] == _PROJECT
     settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
-    assert settings["project_snapshot"] == {
-        "path": str(tmp_path / "copy.json"), "sha256": "a" * 64,
-    }
+    assert settings["project_snapshot"] == (
+        before["plugins"]["entries"]["hermes-realtime"]["settings"]["project_snapshot"]
+    )
     manifest = validate_native_work_profile(config, server)
     assert manifest["toolsets"] == _PROJECT
     assert str(tmp_path) not in repr(manifest)
@@ -278,30 +293,54 @@ def test_the_project_toolset_without_its_setting_is_refused(server):
 
 @pytest.mark.parametrize("change", [
     None, [], "copy.json", {}, {"path": "copy.json"}, {"path": None}, {"path": ""},
-    {"sha256": "A" * 64}, {"sha256": "a" * 63}, {"sha256": "a" * 64 + "\n"}, {"sha256": None},
+    {"sha256": "a" * 64}, {"sha256": "a" * 63}, {"sha256": None}, "upper sha256", "line sha256",
     {"extra": 1}, "missing path", "missing sha256",
 ])
-def test_an_invalid_project_snapshot_setting_is_refused_without_its_path(server, tmp_path, change):
+def test_an_invalid_project_snapshot_setting_is_refused_by_category_only(server, tmp_path, change):
     config = build_native_work_profile(project_config(tmp_path), server)
     settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
     valid = settings["project_snapshot"]
     if type(change) is dict and change:
         settings["project_snapshot"] = valid | change
+    elif change == "upper sha256":
+        valid["sha256"] = valid["sha256"].upper()
+    elif change == "line sha256":
+        valid["sha256"] += "\n"
     elif type(change) is str and change.startswith("missing "):
         del valid[change.split()[1]]
     else:
         settings["project_snapshot"] = change
-    with pytest.raises(ValueError, match="native project snapshot refused") as refused:
-        validate_native_work_profile(config, server)
-    assert str(tmp_path) not in str(refused.value)
+    assert_project_snapshot_refused(config, server)
+
+
+@pytest.mark.parametrize("change", ["missing", "changed", "folder"])
+def test_a_project_copy_that_is_missing_or_changed_is_refused(server, tmp_path, change):
+    config = build_native_work_profile(project_config(tmp_path), server)
+    snapshot = tmp_path / "copy.json"
+    if change == "changed":
+        snapshot.write_bytes(b"synthetic project copy, rebuilt")
+    else:
+        snapshot.unlink()
+    if change == "folder":
+        snapshot.mkdir()
+    assert_project_snapshot_refused(config, server)
+
+
+def test_a_project_copy_is_read_only_up_to_the_size_the_plugin_loads(
+    server, tmp_path, monkeypatch,
+):
+    assert native_work_profile.MAX_SNAPSHOT_BYTES == project_reading.MAX_SNAPSHOT_BYTES
+    config = build_native_work_profile(project_config(tmp_path), server)
+    size = (tmp_path / "copy.json").stat().st_size
+    monkeypatch.setattr(native_work_profile, "MAX_SNAPSHOT_BYTES", size)
+    validate_native_work_profile(config, server)
+    monkeypatch.setattr(native_work_profile, "MAX_SNAPSHOT_BYTES", size - 1)
+    assert_project_snapshot_refused(config, server)
 
 
 def test_the_legacy_plugin_settings_location_cannot_carry_a_project_snapshot(server, tmp_path):
     # Hermes reads ``config`` when ``settings`` lacks the key (hermes_cli/plugins.py:1518).
     config = build_native_work_profile(base_config(), server)
-    entry = config["plugins"]["entries"]["hermes-realtime"]
-    entry["config"] = {
-        "project_snapshot": {"path": str(tmp_path / "copy.json"), "sha256": "a" * 64},
-    }
-    with pytest.raises(ValueError, match="native project snapshot refused"):
-        validate_native_work_profile(config, server)
+    settings = project_config(tmp_path)["plugins"]["entries"]["hermes-realtime"]["settings"]
+    config["plugins"]["entries"]["hermes-realtime"]["config"] = settings
+    assert_project_snapshot_refused(config, server)

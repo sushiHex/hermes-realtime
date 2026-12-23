@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024  # The plugin that loads the project copy refuses more.
+
 
 @dataclass(frozen=True)
 class StatusServer:
@@ -51,7 +53,7 @@ def _background_toolsets(config: dict[str, Any]) -> list[str]:
     settings = entry.get("settings", {})
     # Hermes also reads a plugin setting from the entry's former ``config`` location.
     if "project_snapshot" in (entry.get("config") or {}):
-        raise ValueError("native project snapshot refused")
+        raise NativeProfileRefusal("project_snapshot_refused")
     if "project_snapshot" not in settings:
         return ["web", "mcp-vram"]
     snapshot = settings["project_snapshot"]
@@ -63,7 +65,15 @@ def _background_toolsets(config: dict[str, Any]) -> list[str]:
         or type(snapshot["sha256"]) is not str
         or re.fullmatch(r"[0-9a-f]{64}", snapshot["sha256"]) is None
     ):
-        raise ValueError("native project snapshot refused")
+        raise NativeProfileRefusal("project_snapshot_refused")
+    # Checked here because Hermes only logs a plugin that refuses its copy and carries on.
+    try:
+        with open(snapshot["path"], "rb") as stream:
+            raw = stream.read(MAX_SNAPSHOT_BYTES + 1)
+    except (OSError, ValueError):
+        raise NativeProfileRefusal("project_snapshot_refused") from None
+    if len(raw) > MAX_SNAPSHOT_BYTES or hashlib.sha256(raw).hexdigest() != snapshot["sha256"]:
+        raise NativeProfileRefusal("project_snapshot_refused")
     return ["web", "mcp-vram", "hermes-realtime-project"]
 
 
