@@ -1343,6 +1343,25 @@ def _copy_bounded_file(source: Path, destination: Path, maximum: int) -> str:
     return hasher.hexdigest()
 
 
+def _staged_config(config: dict[str, Any], skills: Path) -> str:
+    """The config, naming the copy's own skills as a folder Hermes reads and never writes.
+
+    The copy is served from a Hermes home that lasts, whose own skills folder belongs to
+    Hermes: what it learned there must outlive this copy, and a copy's skills must not.
+    """
+    section = config.get("skills")
+    section = {} if section is None else section
+    require(type(section) is dict, "profile_skills")
+    named = section.get("external_dirs")
+    named = [] if named is None else [named] if type(named) is str else named
+    require(type(named) is list and all(type(item) is str for item in named), "profile_skills")
+    staged = config | {"skills": section | {"external_dirs": [str(skills), *named]}}
+    try:
+        return json.dumps(staged, sort_keys=True)
+    except (TypeError, ValueError):
+        raise PreviewRefusal("profile_config_parse") from None
+
+
 def stage_preflight_profile(plan: PreviewPlanV1) -> Path:
     """Stage the config and verified speech assets; private profile data waits for handoff."""
     profile = plan.output / "input" / "home"
@@ -1352,20 +1371,18 @@ def stage_preflight_profile(plan: PreviewPlanV1) -> Path:
     )
     profile.mkdir(parents=True)
     source_config = plan.profile_source / "config.yaml"
+    config = _profile_config(_read(source_config, _JSON_LIMIT))
     if plan.policy_mode == "native":
         from scripts.native_work_profile import build_native_work_profile
 
         require(plan.native_status is not None, "native_status_missing")
-        base_config = _profile_config(_read(source_config, _JSON_LIMIT))
-        _validate_native_model_binding(base_config, plan)
-        staged_config = build_native_work_profile(
-            base_config, plan.native_status, profile / "empty-working-folder"
+        _validate_native_model_binding(config, plan)
+        config = build_native_work_profile(
+            config, plan.native_status, profile / "empty-working-folder"
         )
-        (profile / "config.yaml").write_text(
-            json.dumps(staged_config, sort_keys=True), encoding="utf-8"
-        )
-    else:
-        _copy_bounded_file(source_config, profile / "config.yaml", _JSON_LIMIT)
+    (profile / "config.yaml").write_text(
+        _staged_config(config, profile / "skills"), encoding="utf-8"
+    )
     if plan.policy_mode == "lookup":
         from scripts.stage_lookup_policy import stage_lookup_policy
 
@@ -1671,6 +1688,146 @@ def _require_host_locks_free(
             file_category,
         )
         require(not _host_lock_held(lock_path), held_category)
+
+
+def _archive_home(plan: PreviewPlanV1) -> Path:
+    """The one Hermes home every copy on this state root is served from.
+
+    Hermes keeps the archived voice rows, their positions, learned skills and memory there,
+    and the saved conversation beside it says which rows it holds. They stay together.
+    """
+    return plan.state_root / "hermes-home"
+
+
+def _lock_archive_home(plan: PreviewPlanV1) -> int:
+    """Own the home until this process ends, or refuse. Returns the handle that says so.
+
+    The lock file is opened without sharing, so the lock is an open handle and not a byte
+    range: another process can hold it on, as ``_home_keeper`` does.
+    """
+    import _winapi
+
+    plan.state_root.mkdir(parents=True, exist_ok=True)
+    home = _archive_home(plan)
+    require(_absent(home) or (home.is_dir() and not _is_link(home)), "archive_home_directory")
+    path = home.with_name(home.name + ".lock")
+    require(_absent(path) or (path.is_file() and not _is_link(path)), "archive_home_lock_file")
+    try:
+        return _winapi.CreateFile(
+            str(path), _winapi.GENERIC_READ | _winapi.GENERIC_WRITE,
+            0, 0, 4, 0, 0,  # No sharing, default security, OPEN_ALWAYS.
+        )
+    except OSError as error:
+        held = error.winerror == 32  # ERROR_SHARING_VIOLATION
+        raise PreviewRefusal("archive_home_held" if held else "archive_home_lock") from None
+
+
+def _start_home_keeper() -> subprocess.Popen[bytes]:
+    """Start the keeper. Call it before the Job exists, or the keeper would end with it."""
+    return subprocess.Popen(
+        [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "home-keeper"],
+        env=_base_environment(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+    )
+
+
+def _keep_home_locked(keeper: subprocess.Popen[bytes], containment: Any, lock: int) -> None:
+    """Hand the lock and the Job to the keeper; nothing may write to the home before this."""
+    assert keeper.stdin is not None and keeper.stdout is not None
+    try:
+        keeper.stdin.write(f"{os.getpid()} {containment._job} {lock}\n".encode("ascii"))
+        keeper.stdin.flush()
+        answer = keeper.stdout.readline(16)
+    except OSError:
+        answer = b""
+    require(answer.strip() == b"held", "archive_home_keeper")
+
+
+def _home_keeper() -> int:
+    """Hold the home's lock until its owner and everything the owner started are gone.
+
+    An owner that is killed takes its own handles with it, and the Job then ends the gateway
+    and its children a moment later. In that moment the next start could lock and write the
+    home they still have open. This process stands outside the Job with a second handle on
+    both: once the owner is gone it ends the Job, waits until no process is left in it, and
+    only then exits, which gives the lock back. If this process dies first, the owner's own
+    handles still hold the lock and still end the Job.
+    """
+    import _winapi
+    import ctypes
+
+    words = sys.stdin.buffer.readline(128).split()
+    if len(words) != 3:
+        return 1  # The owner ended before it handed anything over.
+    pid, job_handle, lock_handle = (int(word) for word in words)
+    # PROCESS_DUP_HANDLE and SYNCHRONIZE.
+    owner = _winapi.OpenProcess(0x00100040, False, pid)
+    job, _lock = (
+        _winapi.DuplicateHandle(
+            owner, handle, _winapi.GetCurrentProcess(), 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+        for handle in (job_handle, lock_handle)
+    )
+    print("held", flush=True)
+    _winapi.WaitForSingleObject(owner, _winapi.INFINITE)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    accounting = (ctypes.c_uint32 * 12)()  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+    while True:
+        kernel.TerminateJobObject(ctypes.c_void_p(job), 1)
+        read = kernel.QueryInformationJobObject(
+            ctypes.c_void_p(job), 1, accounting, ctypes.sizeof(accounting), None)
+        if read and accounting[10] == 0:  # ActiveProcesses
+            return 0
+        time.sleep(0.02)
+
+
+def _install_profile_inputs(profile: Path, home: Path, config_sha256: str) -> None:
+    """Replace the inputs a copy supplies in ``home``; everything else there is Hermes's.
+
+    They are removed first, so one this copy no longer supplies does not stay. A start that
+    dies anywhere in here is completed by the next one, and none serves the home before.
+    """
+    home.mkdir(exist_ok=True)
+    names = ("config.yaml", ".env", "SOUL.md", "hooks", "plugins")
+    for name in names:
+        installed = home / name
+        if _absent(installed):
+            continue
+        require(not _is_link(installed), "archive_home_input")
+        if installed.is_dir():
+            shutil.rmtree(installed)
+        else:
+            installed.unlink()
+    for name in names:
+        supplied = profile / name
+        if supplied.is_dir():
+            _copy_tree(supplied, home / name)
+        elif not _absent(supplied):
+            _copy_bounded_file(supplied, home / name, _MAX_PROFILE_BYTES)
+    require(digest(home / "config.yaml") == config_sha256, "profile_config_copy")
+
+
+def _prepare_archive_home(plan: PreviewPlanV1, profile: Path, config_sha256: str) -> Path:
+    """Make the locked home serve this copy, and settle what the saved conversation claims.
+
+    The bound runtime reads the home and may change the saved conversation; whatever it
+    answers, voice starts, and this one line is what says why an archive will refuse.
+    """
+    home = _archive_home(plan)
+    _install_profile_inputs(profile, home, config_sha256)
+    _runtime_modules(plan)
+    archive_claim = importlib.import_module("hermes_realtime.archive_claim")
+    expected = plan.runtime_target / "hermes_realtime" / "archive_claim.py"
+    require(
+        Path(str(archive_claim.__file__)).resolve() == expected.resolve(),
+        "archive_claim_import_origin",
+    )
+    state = archive_claim.settle_archive_claim(_conversation_store(plan), home)
+    emit({"category": "archive_claim", "state": state})
+    return home
 
 
 def _require_state_root_available(plan: PreviewPlanV1) -> None:
@@ -2420,8 +2577,8 @@ async def _run_host_child(active_path: Path, facts: dict[str, str]) -> int:
         "loopback_authorizer": host.LoopbackPeerAuthorizer(),
         "hermes_run_record": plan.output / "state" / "hermes-runs-v1.json",
         # The conversation is the state root's, acquired by its lock. This run owns only
-        # its own run record: its Hermes home is fresh, so a record that outlived the run
-        # would replay a pending entry against a home with no idempotency record of it.
+        # its own run record: a task never outlives the run that started it, so no later
+        # run may find one here to settle, although both are served from one Hermes home.
         "voice_tail": _conversation_store(plan),
         "voice_companion": companion,
     }
@@ -2723,7 +2880,7 @@ def _supervise_owned_children(
 
 def serve(active_path: Path) -> int:
     require(sys.platform == "win32", "windows_required")
-    plan, _, profile = _active_plan(active_path)
+    plan, prepared, profile = _active_plan(active_path)
     preflight(plan, profile)
     output = plan.output
     for name in (
@@ -2748,6 +2905,8 @@ def serve(active_path: Path) -> int:
         protected_before = _endpoint_snapshot(plan, plan.ports["protected"])
     except BaseException:
         protected_before = None
+    # Never closed here: it is given back when this process ends, and the keeper has its own.
+    home_lock = _lock_archive_home(plan)
     with (output / "supervisor.pid.private.txt").open("x", encoding="ascii") as stream:
         stream.write(str(os.getpid()) + "\n")
     from scripts import local_livekit
@@ -2775,7 +2934,10 @@ def serve(active_path: Path) -> int:
             assert_independent_owner(interpreter=plan.executables["host_python"])
         except PreviewOwnerLaunchRefusal as error:
             raise PreviewRefusal(error.category) from None
+        keeper = _start_home_keeper()
         containment = Containment()
+        _keep_home_locked(keeper, containment, home_lock)
+        gateway_home = _prepare_archive_home(plan, profile, prepared["config_sha256"])
         owned = Processes(output)
         processes = CappedProcesses(owned, output)
         if plan.policy_mode == "lookup":
@@ -2804,7 +2966,7 @@ def serve(active_path: Path) -> int:
         gateway_process = processes.spawn(
             "gateway",
             gateway_command,
-            env=_gateway_environment(profile, plan.ports["api"]),
+            env=_gateway_environment(gateway_home, plan.ports["api"]),
             cwd=plan.hermes_source,
             log=Path(os.devnull),
         )
@@ -3173,6 +3335,7 @@ def main(argv: list[str] | None = None) -> int:
     host_child_parser.add_argument("--active", type=Path, required=True)
     gateway_child_parser = commands.add_parser("gateway-child", help=argparse.SUPPRESS)
     gateway_child_parser.add_argument("--active", type=Path, required=True)
+    commands.add_parser("home-keeper", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         if args.command == "preflight":
@@ -3216,6 +3379,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "stop":
             emit(stop_preview(args.output))
             return 0
+        if args.command == "home-keeper":
+            return _home_keeper()
         if args.command == "gateway-child":
             return _gateway_child(args.active)
         if args.command == "host-child":
