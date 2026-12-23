@@ -683,6 +683,9 @@ def test_native_staging_uses_the_reviewed_status_profile_projection(tmp_path):
     assert staged["mcp_servers"]["vram"]["env"]["VRAM_MCP_AUDIT"] == "0"
     assert staged["platform_toolsets"]["api_server"] == ["web", "mcp-vram"]
     assert staged["plugins"]["enabled"] == ["hermes-realtime"]
+    working_folder = Path(staged["terminal"]["cwd"])
+    assert working_folder.is_absolute() and working_folder.parent == staged_home
+    assert working_folder.is_dir() and not any(working_folder.iterdir())
     assert (
         staged["plugins"]["entries"]["hermes-realtime"]["settings"]["background_capabilities"]
         is True
@@ -1828,7 +1831,11 @@ def test_first_launch_needs_no_predecessor(tmp_path, monkeypatch, capsys):
     assert handoff["category"] == "no_previous_handoff"
     assert handoff["previous_stop"] is None
     assert set(handoff) == {"version", "category", "previous_stop", "profile"}
-    assert (output / "input" / "home" / ".env").read_bytes() == b"opaque-auth-value"
+    home = output / "input" / "home"
+    assert (home / ".env").read_bytes() == b"opaque-auth-value"
+    # Finalizing fills the staged profile in place, so its working folder is still there, empty.
+    working_folder = Path(json.loads((home / "config.yaml").read_bytes())["terminal"]["cwd"])
+    assert working_folder.parent == home and not any(working_folder.iterdir())
     # Finalizing neither creates nor needs conversation state.
     assert not (output / "state").exists()
     assert not plan.state_root.exists()
@@ -3086,7 +3093,7 @@ def test_shipped_native_examples_satisfy_the_offline_validators(tmp_path):
     state = tmp_path / "state"
     state.mkdir()
     server = StatusServer(launcher, hashlib.sha256(launcher.read_bytes()).hexdigest(), state)
-    build_native_work_profile(config, server)
+    build_native_work_profile(config, server, tmp_path / "empty")
 
 
 @pytest.mark.parametrize(

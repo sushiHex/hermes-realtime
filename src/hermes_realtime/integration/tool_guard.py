@@ -29,7 +29,7 @@ class ToolGuard:
 
     in_review: Callable[[], bool]
 
-    def _saves_a_review(self, tool_name: object) -> bool:
+    def _is_review_tool_in_a_review(self, tool_name: object) -> bool:
         return type(tool_name) is str and tool_name in _REVIEW_TOOLS and self.in_review()
 
     def check(self, tool_name: object = None, **_: object) -> dict[str, str] | None:
@@ -41,7 +41,7 @@ class ToolGuard:
         """
         if type(tool_name) is str and tool_name in _READ_ONLY_TOOLS:
             return None
-        if self._saves_a_review(tool_name):
+        if self._is_review_tool_in_a_review(tool_name):
             return None
         return {"action": "block", "message": _REFUSAL}
 
@@ -53,10 +53,14 @@ class ToolGuard:
         A read loses the arguments that name a place on disk, a companion review's own call
         keeps them all (None), and any other call loses them all. Hermes also keeps the
         original arguments when this raises or answers with anything but a dict of ``args``,
-        so it reads nothing except an exact dict. It goes back to the original arguments for
-        a call it gives up on (a timeout or a stop); this cannot cover that.
+        so it reads nothing except an exact dict.
+
+        The staged profile's empty working folder already keeps context files out of every
+        result, also when Hermes gives up on a call (a timeout or a stop) and goes back to
+        its original arguments. Still open for such a call, and for a review's own, is the
+        lookup itself: Hermes resolves the path, over the network if it names another host.
         """
-        if self._saves_a_review(tool_name):
+        if self._is_review_tool_in_a_review(tool_name):
             return None
         if (type(tool_name) is not str or tool_name not in _READ_ONLY_TOOLS
                 or type(args) is not dict):

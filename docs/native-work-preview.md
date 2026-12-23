@@ -62,9 +62,14 @@ one exception: while a voice companion review is running, that review may use `m
 a review that Hermes starts by itself after one, cannot save anything.
 
 After a tool call, Hermes looks for an `AGENTS.md`, `CLAUDE.md` or `.cursorrules` near any
-file location in the arguments and adds it to the result. With `read_only_tools` on, the
-plugin removes those locations from allowed calls and all arguments from blocked ones. This
-does not cover an allowed call that Hermes gives up on after a timeout or a stop.
+file location in the arguments and adds it to the result, but only from below its working
+folder. Staging therefore creates `empty-working-folder` in the staged profile and points
+`terminal.cwd` at it, replacing any value from the source profile. Preflight refuses a
+`terminal.cwd` that is missing, relative or not an empty folder, so put nothing there. With
+`read_only_tools` on, the plugin also removes file locations from allowed calls and all
+arguments from blocked ones, so Hermes does not look them up at all. That second step does
+not cover a call that Hermes gives up on after a timeout or a stop: nothing is added to its
+result, but Hermes still resolves the path, over the network if it names another host.
 
 **Codex CLI.** `executables.codex` is the absolute path to an installed Codex CLI
 executable. Release qualification verifies `rust-v0.145.0`, whose Windows package

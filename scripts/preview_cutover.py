@@ -1358,7 +1358,9 @@ def stage_preflight_profile(plan: PreviewPlanV1) -> Path:
         require(plan.native_status is not None, "native_status_missing")
         base_config = _profile_config(_read(source_config, _JSON_LIMIT))
         _validate_native_model_binding(base_config, plan)
-        staged_config = build_native_work_profile(base_config, plan.native_status)
+        staged_config = build_native_work_profile(
+            base_config, plan.native_status, profile / "empty-working-folder"
+        )
         (profile / "config.yaml").write_text(
             json.dumps(staged_config, sort_keys=True), encoding="utf-8"
         )

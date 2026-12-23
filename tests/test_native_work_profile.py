@@ -20,6 +20,10 @@ def server(tmp_path):
     return StatusServer(command, hashlib.sha256(command.read_bytes()).hexdigest(), tmp_path)
 
 
+def build(base, server):
+    return build_native_work_profile(base, server, server.command.parent / "empty")
+
+
 def base_config():
     return {
         "approvals": {"mode": "manual", "unattended_mode": "deny"},
@@ -35,7 +39,7 @@ def base_config():
 def test_native_profile_enables_only_existing_status_and_preserves_approvals(server):
     original = base_config()
     before = copy.deepcopy(original)
-    config = build_native_work_profile(original, server)
+    config = build(original, server)
     assert original == before
     assert config["approvals"] == original["approvals"]
     assert config["model"] == original["model"]
@@ -57,7 +61,7 @@ def test_native_profile_enables_only_existing_status_and_preserves_approvals(ser
 
 def test_existing_python_installation_binding_is_explicit_and_private(server, tmp_path):
     bound = StatusServer(server.command, server.sha256, server.state_dir, tmp_path)
-    config = build_native_work_profile(base_config(), bound)
+    config = build(base_config(), bound)
     assert config["mcp_servers"]["vram"]["env"] == {
         "VRAM_MCP_AUDIT": "0",
         "VRAM_MCP_STATE_DIR": str(server.state_dir),
@@ -67,17 +71,17 @@ def test_existing_python_installation_binding_is_explicit_and_private(server, tm
     assert str(tmp_path) not in repr(manifest)
     missing = StatusServer(server.command, server.sha256, server.state_dir, tmp_path / "missing")
     with pytest.raises(ValueError, match="installation refused"):
-        build_native_work_profile(base_config(), missing)
+        build(base_config(), missing)
     missing_state = StatusServer(server.command, server.sha256, tmp_path / "missing-state")
     with pytest.raises(ValueError, match="installation refused"):
-        build_native_work_profile(base_config(), missing_state)
+        build(base_config(), missing_state)
 
 
 def test_lookup_plugin_is_removed_only_from_the_new_profile_copy(server):
     original = base_config()
     original["plugins"]["enabled"].append("ordinary-lookup-experimental")
     original["plugins"]["entries"]["ordinary-lookup-experimental"] = {"settings": {}}
-    config = build_native_work_profile(original, server)
+    config = build(original, server)
     assert "ordinary-lookup-experimental" in original["plugins"]["enabled"]
     assert config["plugins"]["enabled"] == ["hermes-realtime"]
     assert set(config["plugins"]["entries"]) == {"hermes-realtime"}
@@ -90,14 +94,14 @@ def test_native_web_evidence_requires_an_explicit_boolean(server, selection):
         "web_evidence": selection
     }
     with pytest.raises(ValueError, match="evidence"):
-        build_native_work_profile(original, server)
+        build(original, server)
 
 
 def test_native_web_evidence_requires_a_reviewed_presentation_route(server):
     original = base_config()
     original["plugins"]["entries"]["hermes-realtime"]["settings"] = {"web_evidence": True}
     with pytest.raises(ValueError, match="evidence"):
-        build_native_work_profile(original, server)
+        build(original, server)
 
 
 def test_explicit_web_presentation_preserves_native_capabilities(server, monkeypatch):
@@ -121,7 +125,7 @@ def test_explicit_web_presentation_preserves_native_capabilities(server, monkeyp
     }
     original["plugins"]["entries"]["hermes-realtime"]["settings"] = settings
     before = copy.deepcopy(original)
-    config = build_native_work_profile(original, server)
+    config = build(original, server)
     assert original == before
     staged = config["plugins"]["entries"]["hermes-realtime"]["settings"]
     assert staged == settings | {"background_capabilities": True, "read_only_tools": True}
@@ -132,7 +136,7 @@ def test_explicit_web_presentation_preserves_native_capabilities(server, monkeyp
 
 @pytest.mark.parametrize("value", ["absent", False, None, 1, "true"])
 def test_profile_without_the_read_only_tool_guard_is_refused(server, value):
-    config = build_native_work_profile(base_config(), server)
+    config = build(base_config(), server)
     settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
     if value == "absent":
         del settings["read_only_tools"]
@@ -145,9 +149,61 @@ def test_profile_without_the_read_only_tool_guard_is_refused(server, value):
 def test_staging_turns_the_read_only_tool_guard_on_whatever_the_source_says(server):
     original = base_config()
     original["plugins"]["entries"]["hermes-realtime"]["settings"] = {"read_only_tools": False}
-    config = build_native_work_profile(original, server)
+    config = build(original, server)
     settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
     assert settings["read_only_tools"] is True
+
+
+def test_staging_points_the_working_folder_at_a_new_empty_one(server, tmp_path):
+    original = base_config() | {"terminal": {"cwd": str(tmp_path), "timeout": 60}}
+    config = build(original, server)
+    folder = tmp_path / "empty"
+    assert folder.is_dir() and not any(folder.iterdir())
+    assert config["terminal"] == {"cwd": str(folder), "timeout": 60}
+    assert original["terminal"]["cwd"] == str(tmp_path)
+
+
+def test_staging_refuses_a_working_folder_that_already_holds_something(server, tmp_path):
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "empty" / "AGENTS.md").write_text("synthetic", encoding="utf-8")
+    with pytest.raises(ValueError, match="native working folder refused"):
+        build(base_config(), server)
+
+
+@pytest.mark.parametrize("terminal", [
+    "absent", None, [], {}, {"cwd": None}, {"cwd": 1}, {"cwd": ["empty"]}, {"cwd": ""},
+    {"cwd": "."}, {"cwd": "auto"}, {"cwd": "empty"}, {"cwd": "~"},
+])
+def test_profile_refuses_a_working_folder_it_does_not_name_exactly(
+    server, tmp_path, monkeypatch, terminal
+):
+    # The relative names all exist and are empty from here, so only their form is wrong.
+    config = build(base_config(), server)
+    (tmp_path / "from" / "empty").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "from" / "empty" if terminal == {"cwd": "."}
+                      else tmp_path / "from")
+    if terminal == "absent":
+        del config["terminal"]
+    else:
+        config["terminal"] = terminal
+    with pytest.raises(ValueError, match="native working folder refused"):
+        validate_native_work_profile(config, server)
+
+
+@pytest.mark.parametrize("change", ["removed", "file", "holds_file", "holds_folder"])
+def test_profile_refuses_a_working_folder_that_is_not_an_empty_folder(server, tmp_path, change):
+    config = build(base_config(), server)
+    folder = tmp_path / "empty"
+    if change == "holds_file":
+        (folder / "AGENTS.md").write_text("synthetic", encoding="utf-8")
+    elif change == "holds_folder":
+        (folder / "project").mkdir()
+    else:
+        folder.rmdir()
+        if change == "file":
+            folder.write_text("synthetic", encoding="utf-8")
+    with pytest.raises(ValueError, match="native working folder refused"):
+        validate_native_work_profile(config, server)
 
 
 _SECRET = "synthetic-memory-secret-value"
@@ -161,12 +217,12 @@ def test_profile_refuses_a_selected_external_memory_provider_by_category_only(se
         "synthetic-provider": {"api_key": _SECRET, "base_url": "https://example.invalid/v1"},
     }
     with pytest.raises(ValueError) as refused:
-        build_native_work_profile(original, server)
+        build(original, server)
     assert refused.value.args == ("memory_provider_selected",)
     for private in (_SECRET, "example.invalid", "synthetic-provider"):
         assert private not in str(refused.value)
 
-    config = build_native_work_profile(base_config(), server)
+    config = build(base_config(), server)
     config["memory"] = {"provider": "synthetic-provider"}
     with pytest.raises(ValueError, match="memory_provider_selected"):
         validate_native_work_profile(config, server)
@@ -186,7 +242,7 @@ def test_built_in_memory_passes_and_is_reported_as_config_inspection(server, mem
     original = base_config()
     if memory is not None:
         original["memory"] = memory
-    config = build_native_work_profile(original, server)
+    config = build(original, server)
     assert config.get("memory") == memory
     assert memory_provider_inspection(config) == expected
 
@@ -200,7 +256,7 @@ def test_profile_refuses_a_memory_value_of_the_wrong_exact_type(server, memory):
     original = base_config()
     original["memory"] = memory
     with pytest.raises(ValueError) as refused:
-        build_native_work_profile(original, server)
+        build(original, server)
     assert refused.value.args == ("memory_provider_refused",)
 
 
@@ -221,7 +277,7 @@ def test_profile_refuses_a_memory_value_of_the_wrong_exact_type(server, memory):
     ],
 )
 def test_profile_refuses_capability_or_source_drift(server, change):
-    config = build_native_work_profile(base_config(), server)
+    config = build(base_config(), server)
     if change == "extra_server":
         config["mcp_servers"]["foreign"] = {}
     elif change == "extra_tool":

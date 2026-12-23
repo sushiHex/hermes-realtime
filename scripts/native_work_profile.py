@@ -88,8 +88,28 @@ def _server_config(server: StatusServer) -> dict[str, Any]:
     }
 
 
-def build_native_work_profile(base: dict[str, Any], server: StatusServer) -> dict[str, Any]:
-    """Copy trusted profile settings, replacing its explicit capability selection."""
+def _require_empty_working_folder(config: dict[str, Any]) -> None:
+    """Hermes adds AGENTS.md and similar files from below this folder to its tool results.
+
+    Without the setting it uses its home folder, and a relative name would mean whatever
+    folder the gateway starts in, so only an absolute name of an empty folder will do.
+    """
+    terminal = config.get("terminal")
+    name = terminal.get("cwd") if type(terminal) is dict else None
+    if type(name) is not str:
+        raise ValueError("native working folder refused")
+    folder = Path(name)
+    if not folder.is_absolute() or not folder.is_dir() or any(folder.iterdir()):
+        raise ValueError("native working folder refused")
+
+
+def build_native_work_profile(
+    base: dict[str, Any], server: StatusServer, working_folder: Path
+) -> dict[str, Any]:
+    """Copy trusted profile settings, replacing its explicit capability selection.
+
+    Creates ``working_folder`` for this profile alone; its parent must already exist.
+    """
     config = copy.deepcopy(base)
     config["mcp_servers"] = {"vram": _server_config(server)}
     config.setdefault("platform_toolsets", {})["api_server"] = ["web", "mcp-vram"]
@@ -100,6 +120,8 @@ def build_native_work_profile(base: dict[str, Any], server: StatusServer) -> dic
     settings = entry.setdefault("settings", {})
     settings["background_capabilities"] = True
     settings["read_only_tools"] = True
+    working_folder.mkdir(exist_ok=True)
+    config.setdefault("terminal", {})["cwd"] = str(working_folder)
     validate_native_work_profile(config, server)
     return config
 
@@ -124,6 +146,7 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
         or entry.get("settings", {}).get("read_only_tools") is not True
     ):
         raise ValueError("native plugin capability refused")
+    _require_empty_working_folder(config)
     web_evidence_selected(config)
     memory_provider_inspection(config)
     return {
