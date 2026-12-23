@@ -428,6 +428,10 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "presentation-credential-refused": {
         "src/hermes_realtime/integration/presentation_transport.py": 1,
     },
+    "project-snapshot-refused": {
+        "scripts/project_snapshot.py": 1,
+        "src/hermes_realtime/integration/project_reading.py": 1,
+    },
     "projection-replay-refusal": {
         "src/hermes_realtime/client/projection.py": 1,
     },

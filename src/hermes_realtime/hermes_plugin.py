@@ -62,11 +62,15 @@ def register(context: object) -> None:
 
     global _runtime, _companion
     with _lock:
-        _runtime = HermesPluginRuntime(context)
         from .integration.native_web_evidence import register_web_evidence
+        from .integration.project_reading import register_project_reading
         from .integration.tool_catalog import register_tool_catalog
         from .integration.tool_guard import register_tool_guard
 
+        # First, because a refused project copy stops registration. Hermes then removes the
+        # tools and hooks it tracked, but not platform handlers such as the tool catalog.
+        register_project_reading(context)
+        _runtime = HermesPluginRuntime(context)
         register_tool_guard(context, voice_review_running)
         register_tool_catalog(context)
         register_web_evidence(context)

@@ -38,7 +38,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def run_process(tmp_path, script, *options, guarded=True, working_folder=True,
-                inline_check=True, unattended="deny", yolo=False, **extra):
+                inline_check=True, unattended="deny", yolo=False, settings=None, **extra):
     head = subprocess.run(
         ["git", "--no-optional-locks", "rev-parse", "HEAD"], cwd=SOURCE, capture_output=True,
         text=True, check=True, timeout=30,
@@ -50,10 +50,9 @@ def run_process(tmp_path, script, *options, guarded=True, working_folder=True,
     launcher = tmp_path / "vram-mcp.exe"
     launcher.write_bytes(b"synthetic-reviewed-launcher")
     server = StatusServer(launcher, hashlib.sha256(launcher.read_bytes()).hexdigest(), work)
-    config = build_native_work_profile(
-        json.loads((PROJECT / "scripts/native-profile-config.example.yaml").read_bytes()), server,
-        home / "empty-working-folder",
-    )
+    base = json.loads((PROJECT / "scripts/native-profile-config.example.yaml").read_bytes())
+    base["plugins"]["entries"]["hermes-realtime"]["settings"] |= settings or {}
+    config = build_native_work_profile(base, server, home / "empty-working-folder")
     # The validator admits neither change; they are the settings a block must not depend on.
     config["approvals"]["unattended_mode"] = unattended
     config |= {"code_execution": {"mode": "strict"}} | extra

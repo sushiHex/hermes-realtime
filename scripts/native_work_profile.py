@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024  # The plugin that loads the project copy refuses more.
+
 
 @dataclass(frozen=True)
 class StatusServer:
@@ -33,12 +35,52 @@ def web_evidence_selected(config: dict[str, Any]) -> bool:
     if selected:
         presentation = settings.get("presentation")
         if type(presentation) is not dict:
-            raise ValueError("native web evidence presentation refused")
+            raise NativeProfileRefusal("native_web_presentation_config")
     return selected
 
 
 class NativeProfileRefusal(ValueError):
     """A fixed, content-free category the preview retains as refusal evidence."""
+
+
+def _background_toolsets(entry: dict[str, Any], settings: dict[str, Any]) -> list[str]:
+    """The only accepted toolsets: the project ones exactly when a copy is configured.
+
+    Hermes enables a registered plugin toolset that the platform list omits, so the setting
+    without its toolset would hand the worker tools this profile does not declare.
+    """
+    # Hermes also reads a plugin setting from the entry's former ``config`` location.
+    if "project_snapshot" in _section(entry, "config", "plugin_settings_refused"):
+        raise NativeProfileRefusal("project_snapshot_refused")
+    if "project_snapshot" not in settings:
+        return ["web", "mcp-vram"]
+    # Web evidence keeps a job that read the project away from the web.
+    if settings.get("web_evidence") is not True:
+        raise NativeProfileRefusal("project_web_evidence_refused")
+    snapshot = settings["project_snapshot"]
+    if (
+        type(snapshot) is not dict
+        or set(snapshot) != {"path", "sha256"}
+        or type(snapshot["path"]) is not str
+        or not Path(snapshot["path"]).is_absolute()
+        or type(snapshot["sha256"]) is not str
+        or re.fullmatch(r"[0-9a-f]{64}", snapshot["sha256"]) is None
+    ):
+        raise NativeProfileRefusal("project_snapshot_refused")
+    # Checked here because Hermes only logs a plugin that refuses its copy and carries on.
+    try:
+        with open(snapshot["path"], "rb") as stream:
+            raw = stream.read(MAX_SNAPSHOT_BYTES + 1)
+    except (OSError, ValueError):
+        raise NativeProfileRefusal("project_snapshot_refused") from None
+    if len(raw) > MAX_SNAPSHOT_BYTES or hashlib.sha256(raw).hexdigest() != snapshot["sha256"]:
+        raise NativeProfileRefusal("project_snapshot_refused")
+    return ["web", "mcp-vram", "hermes-realtime-project"]
+
+
+# Hermes can take a short reply for an unfinished one and tell the worker to go on. Web evidence
+# has taken it for the answer by then and closed the job, so every later project call would fail.
+_ONE_ANSWER = {"stall_guards": False, "intent_ack_continuation": False}
 
 
 def memory_provider_inspection(config: dict[str, Any]) -> str:
@@ -129,7 +171,7 @@ def _names_an_unguarded_runtime(value: object) -> bool:
 
 
 def _operator_values(config: dict[str, Any]) -> dict[str, Any]:
-    """The config without the paths staging adds, which have their own checks.
+    """The config without the paths staging adds or the project copy's, which have own checks.
 
     Also without the providers Hermes is told to hide: naming one there chooses nothing.
     """
@@ -137,6 +179,9 @@ def _operator_values(config: dict[str, Any]) -> dict[str, Any]:
     for section, name in (("terminal", "cwd"), ("model_catalog", "excluded_providers")):
         if type(values.get(section)) is dict:
             values[section] = values[section] | {name: None}
+    plugins, entries, entry, settings = _plugin_sections(config)
+    entry = entry | {"settings": settings | {"project_snapshot": None}}
+    values["plugins"] = plugins | {"entries": entries | {"hermes-realtime": entry}}
     return values
 
 
@@ -157,8 +202,9 @@ def build_native_work_profile(
     """
     config = copy.deepcopy(base)
     config["mcp_servers"] = {"vram": _server_config(server)}
-    config.setdefault("platform_toolsets", {})["api_server"] = ["web", "mcp-vram"]
     *_, entry, settings = _plugin_sections(config)
+    config.setdefault("platform_toolsets", {})["api_server"] = _background_toolsets(
+        entry, settings)
     entry["settings"] = settings | {"background_capabilities": True, "read_only_tools": True}
     # Zero has Hermes run the tool guard's check on the calling thread. Under a time limit the
     # check has one slot for the whole gateway, and a job asking meanwhile is refused.
@@ -166,6 +212,9 @@ def build_native_work_profile(
         "enabled": ["hermes-realtime"], "entries": {"hermes-realtime": entry},
         "hook_callback_timeout": 0,
     }
+    if "project_snapshot" in settings:
+        config["agent"] = _section(
+            config, "agent", "project_agent_settings_refused") | _ONE_ANSWER
     terminal = _section(config, "terminal", "working_folder_refused")
     working_folder.mkdir(exist_ok=True)
     config["terminal"] = terminal | {"cwd": str(working_folder)}
@@ -177,12 +226,13 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
     """Fail closed on capability drift; return only non-secret staging metadata."""
     if config.get("mcp_servers") != {"vram": _server_config(server)}:
         raise ValueError("native status capability refused")
-    if config.get("platform_toolsets", {}).get("api_server") != ["web", "mcp-vram"]:
+    plugins, entries, entry, settings = _plugin_sections(config)
+    toolsets = _background_toolsets(entry, settings)
+    if config.get("platform_toolsets", {}).get("api_server") != toolsets:
         raise ValueError("native platform capability refused")
     approvals = config.get("approvals", {})
     if approvals.get("mode") != "manual" or approvals.get("unattended_mode") != "deny":
         raise ValueError("native approval policy refused")
-    plugins, entries, entry, settings = _plugin_sections(config)
     timeout = plugins.get("hook_callback_timeout")
     if (
         # Hermes copies this key into its environment, and then loads no plugin at all.
@@ -198,6 +248,10 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
         or settings.get("read_only_tools") is not True
     ):
         raise NativeProfileRefusal("plugin_settings_refused")
+    if "project_snapshot" in settings:
+        agent = _section(config, "agent", "project_agent_settings_refused")
+        if any(agent.get(name) is not False for name in _ONE_ANSWER):
+            raise NativeProfileRefusal("project_agent_settings_refused")
     _require_empty_working_folder(config)
     if _names_an_unguarded_runtime(_operator_values(config)):
         raise NativeProfileRefusal("model_runtime_refused")
@@ -211,7 +265,7 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
         "version": 1,
         "mode": "native-work/v1",
         "lookup_policy": None,
-        "toolsets": ["web", "mcp-vram"],
+        "toolsets": toolsets,
         "monitoring_tools": ["mcp__vram__vram_status"],
         "monitoring_scope": "gpu_and_ollama_residency",
         "launcher_sha256": server.sha256,

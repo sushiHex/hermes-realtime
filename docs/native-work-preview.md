@@ -55,7 +55,8 @@ profile exposes only its `vram_status` tool.
 
 Staging also sets the plugin's `read_only_tools` setting to `true`, and preflight refuses
 a profile without it. The plugin then blocks every Hermes tool call in that gateway
-except web search, web extract, `vram_status` and Hermes's two tool-list helpers.
+except web search, web extract, `vram_status`, Hermes's two tool-list helpers and, only with
+a [project copy](#reading-one-project) configured, the three project tools.
 Nothing can approve a blocked call. The block also covers the memory and skill tools, with
 one exception: while a voice companion review is running, that review may use `memory`,
 `skills_list`, `skill_view` and `skill_manage` in addition to those reads. A background job,
@@ -87,10 +88,11 @@ Two Hermes runtimes hand the whole turn to another program that runs its own too
 plugin cannot block anything: the Codex app server and GitHub Copilot over ACP. Staging and
 preflight refuse a profile with `codex_app_server`, `copilot-acp` or an `acp://` address in
 any value, even inside a longer name or a sentence. Only `model_catalog.excluded_providers`
-may name one, because it hides a provider. They read neither `.env` nor what a `${NAME}`
-reference stands for, which Hermes fills in when it loads the profile. So write provider
-names, API modes and addresses out in `config.yaml`, and set `model.provider` there: without
-it, Hermes takes `HERMES_INFERENCE_PROVIDER` from `.env`.
+may name one, because it hides a provider, and so may the path of a
+[project copy](#reading-one-project), because it only names a file. They read neither `.env`
+nor what a `${NAME}` reference stands for, which Hermes fills in when it loads the profile.
+So write provider names, API modes and addresses out in `config.yaml`, and set
+`model.provider` there: without it, Hermes takes `HERMES_INFERENCE_PROVIDER` from `.env`.
 
 They also refuse a profile whose `skills.inline_shell` is anything but absent or `false`:
 with it on, a companion review could save a skill holding a shell command and run it by
@@ -105,6 +107,10 @@ ones:
 | `working_folder_refused` | `terminal.cwd`, or a `terminal` section that is not a mapping |
 | `model_runtime_refused` | A value that names one of the two runtimes |
 | `skill_commands_refused` | `skills.inline_shell`, or a `skills` section that is not a mapping |
+| `project_snapshot_refused` | `project_snapshot` that is malformed or under the plugin's old `config` key, or whose copy is missing or changed |
+| `project_web_evidence_refused` | A project copy without `web_evidence: true` |
+| `native_web_presentation_config` | `web_evidence: true` without a usable `presentation` |
+| `project_agent_settings_refused` | A project copy with `agent.stall_guards` or `agent.intent_ack_continuation` on or missing, or an `agent` section that is not a mapping |
 
 An output prepared before these rules existed cannot be finalized or launched. Prepare again
 into a new output.
@@ -363,6 +369,88 @@ provided. These substitutions affect synthesis only, leaving displayed text inta
 they do not infer abbreviation meanings or provide phoneme overrides. For example,
 an operator can explicitly map `A P I` to `API` without expanding its meaning. Keep
 such choices profile-specific; text projection alone does not qualify pronunciation.
+
+### Reading one project
+
+This is for tests only. Use only synthetic or public data that is approved to be sent to the
+model provider, and no private projects: the model receives every line the worker reads.
+
+Background work can answer questions about one project from a fixed copy of its committed
+text. The three project tools serve the copy loaded at startup and open no files afterwards.
+That says nothing about other enabled tools, which keep their own access. Build the copy and
+review the printed `included` and `left_out` lists:
+
+```powershell
+python scripts/project_snapshot.py build --repository "<absolute-top-folder>" --commit <full-commit-id> --name "<short-name>" --output "<absolute-new-file>"
+```
+
+Then set `project_snapshot` in the source profile's `plugins.entries.hermes-realtime.settings`
+to `{"path": "<absolute-new-file>", "sha256": "<printed-sha256>"}`, with forward slashes in the
+path. Staging adds the `hermes-realtime-project` toolset, and validation refuses the setting or
+the toolset alone. It also refuses a copy that is missing or changed.
+
+One job may use the project copy or the web, never both, so that project text cannot leave in a
+web address. The job's first project or web call decides, even if that call fails, and it holds
+until the job ends. A call of the other kind does not run: the worker is told what was not done,
+and you can ask for that part as a separate job. `vram_status` and the tool-list helpers count as
+neither, and a call that cannot be tied to one running job gets neither. The voice model writes
+each job's request, so a web job's request can still repeat something an earlier project job
+answered.
+
+The rule covers the tools Hermes offers. With a project copy, the plugin takes any tool that the
+provider would run itself out of the request, so a job on an xAI route with `web.backend: xai`
+has no web search. A provider or model that searches on its own, such as an OpenRouter model id
+ending in `:online` or a search set in a provider's `extra_body`, cannot be seen, so do not use
+one with a project copy.
+
+The copy therefore needs `web_evidence` set to `true`, with its `presentation`
+([native web evidence](native-web-evidence.md)), and `read_only_tools`, which staging sets.
+Staging also sets `agent.stall_guards` and `agent.intent_ack_continuation` to `false`. With
+either on, Hermes can tell a worker to go on after a short reply that already counted as the
+job's answer, and every later project call would then be refused. Preflight refuses a project
+copy without web evidence, or with either agent setting on or missing. The categories of these
+refusals are in the table [above](#prerequisites).
+
+Symbolic links, submodules, files over 1 MiB and files that are not plain UTF-8 text (listed as
+`binary`, including UTF-16 and Latin-1) are left out. So is a file, in any letter case, if:
+
+- it or a folder it is in has the usual name of a login, key or state file, such as `.env`,
+  `.netrc`, `.npmrc`, `auth.json`, `token.json`, `id_rsa`, `.ssh`, `.aws`, `*.pem`, `*.key` or
+  `*.tfstate`, also as a copy such as `.env.local` or `server.key.bak`; or
+- its path contains `secret`, `credential`, `service-account`, `.private.`, `password`, `passwd`,
+  `private-key`, `api-key` or `access-token`, also with `_` or nothing for the hyphen, and the
+  file has no ending or a data ending: `.json`, `.toml`, `.ini`, `.yml`, `.yaml`, `.csv`,
+  `.txt`, `.xml`, `.properties`, `.conf`, `.cfg` or `.log`.
+
+Anything else is copied, for example a script in a `secrets` folder, a secret inside an ordinary
+file, or `.env.example`. Look for such files in `included` before you approve the copy.
+
+Every result labels project text as untrusted data; the label is a warning to the model, not a
+barrier. The worker reads that commit until you pin a new copy. If the copy is missing or changed
+when a gateway starts, the plugin registers nothing and does not load. The `read_only_tools`
+block is then missing too, so stop that gateway.
+
+Nothing can be excluded when you build. To drop a file or get under a limit, commit a version
+without it in your own clone and build from that commit.
+
+A build is refused as a whole, with one word: more than 4,096 files, counting those that would be
+left out, such as images (`file_count`); more than 32 MiB of files up to 1 MiB each, those listed
+as `binary` included (`total_size`); a finished copy over 64 MiB (`snapshot_size`); a path with a
+backslash, colon, control character or invalid UTF-8 (`path`); a folder inside a repository
+(`not_top_folder`); an id that is not a commit (`commit`); a relative or missing folder, a
+relative output, a short commit id or an unusable name (`arguments`); an output that exists or
+cannot be written (`output_exists`, `output`); or git missing, slow or answering unexpectedly
+(`git_unavailable`, `git_timeout`, `git_output`). A name is 1 to 64 ASCII letters, digits, dots,
+underscores, hyphens and spaces, and starts with a letter or digit. `git_output` also means a
+partial clone (`--filter`): use a full clone. `git_failed` means the folder is not a repository,
+lacks that commit, or belongs to another account: `safe.directory` is ignored, so use your own
+clone. Git LFS files are copied as their small pointer text. A refused build, or a copy refused
+when a gateway starts, writes one `[project-snapshot-refused]` line to stderr with its `kind`.
+
+Text a job reads stays in Hermes's session records, so deleting the copy does not delete it.
+With a small context window, more than four full results at once also make Hermes write whole
+results to its `cache/spillover` folder. The tool asks the model not to do that; nothing
+enforces it.
 
 ## Commands
 

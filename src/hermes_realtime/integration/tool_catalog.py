@@ -11,6 +11,9 @@ from typing import Any, cast
 from aiohttp import web
 
 TOOL_CATALOG_PATH = "/hermes-realtime/v1/tools"
+# The two kinds of tool that one job may not both use.
+WEB_TOOLS = frozenset({"web_extract", "web_search"})
+PROJECT_TOOLS = frozenset({"project_list", "project_read", "project_search"})
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}\Z")
 
 

@@ -2,12 +2,15 @@
 
 This module is observational: failures never suppress or repeat a native tool call.
 It owns only per-run snapshots and formatting; Hermes retains tool admission and
-execution authority.
+execution authority. The one exception applies only when a project copy is configured: a job
+may then use that copy or the web, never both. ``_kind_refusal`` decides it and the tool guard
+answers the call.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
 import json
@@ -36,6 +39,9 @@ from .evidence_presentation import (
     render_presentation_response,
 )
 from .presentation_transport import Presentation, cancel_presentation
+from .project_reading import project_copy_configured
+from .tool_catalog import PROJECT_TOOLS, WEB_TOOLS
+from .tool_guard import Blocked, decided
 from .web_evidence_contract import (
     ATTESTATION_HEADER,
     ATTESTATION_VERSION,
@@ -57,7 +63,6 @@ _MAX_ITEMS = 256
 _MAX_URL_BYTES = 8192
 _MAX_INPUT_BYTES = 16_384
 _METADATA_TOOLS = frozenset({"tool_search", "tool_describe"})
-_WEB_TOOLS = frozenset({"web_search", "web_extract"})
 _REASONLESS = frozenset({"presented", "no_web", "mixed_ungrounded"})
 # Fixed error categories raised in this package -> refusal reason. Unlisted errors take
 # the default of the stage that raised them.
@@ -325,14 +330,36 @@ def _has_tool_calls(response: Any, api_mode: str) -> bool:
     )
 
 
+def _with_own_tools_only(request: object) -> dict[str, Any]:
+    """A copy of the model request that offers only the tools Hermes itself would run.
+
+    A provider runs every other type where no hook sees it, such as the web search that Hermes
+    declares on an xAI route in place of its own. If the tools cannot be read, none are offered,
+    so that nothing can search. This must not raise: Hermes would send the original request.
+    """
+    if type(request) is not dict:
+        return {}
+    offered = dict(request)
+    tools = offered.pop("tools", None)
+    own = [
+        tool for tool in (tools if type(tools) is list else [])
+        if type(tool) is dict and type(tool.get("type")) is str and tool["type"] == "function"
+    ]
+    return offered | {"tools": own} if own else offered
+
+
 class NativeWebEvidence:
     """Native plugin observer bound to one API-server generation."""
 
-    def __init__(self, presentation: Presentation, *, generation: str | None = None) -> None:
+    def __init__(
+        self, presentation: Presentation, *, generation: str | None = None,
+        one_kind: bool = False,
+    ) -> None:
         self.generation = generation or uuid4().hex
         if not valid_generation(self.generation):
             raise ValueError("web-evidence-generation")
         self.presentation = presentation
+        self.one_kind = one_kind
         self.lock = threading.RLock()
         self.rows: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.reports: OrderedDict[str, str] = OrderedDict()
@@ -389,6 +416,7 @@ class NativeWebEvidence:
             "invalid": False,
             "web_seen": False,
             "other_tool_seen": False,
+            "kind": None,
             "urls": set(),
             "passages": MappingProxyType({}),
             "catalog_count": 0,
@@ -561,7 +589,7 @@ class NativeWebEvidence:
     def _observe_result(
         self, run_id: str, row: dict[str, Any], tool: str, args: object, result: object
     ) -> None:
-        if tool not in _WEB_TOOLS:
+        if tool not in WEB_TOOLS:
             if tool not in _METADATA_TOOLS:
                 with self.lock:
                     if self.rows.get(run_id) is row:
@@ -621,6 +649,24 @@ class NativeWebEvidence:
         except BaseException as error:
             self._refuse(run_id, row, _reason(error, "capture"), phase="capture", error=error)
 
+    def _kind_refusal(self, kind: str) -> Blocked | None:
+        """Fix the job's kind before its first such call runs; None lets this call run."""
+        try:
+            with self.lock:
+                _run_id, row = self._row_for_effect()
+                if row is None:
+                    return "untied"
+                if row["kind"] is None:
+                    row["kind"] = kind
+                if row["kind"] == kind:
+                    return None
+                # As after any other tool in a web job, the worker's own words are delivered:
+                # the presenter never sees this refusal, so it could not report it.
+                row["other_tool_seen"] = True
+                return "web_after_project" if kind == "web" else "project_after_web"
+        except Exception:
+            return "untied"
+
     def tool_execution(self, **kw: Any) -> Any:
         """Wrap the native effect exactly once and retain its original result."""
         tool = kw.get("tool_name")
@@ -633,11 +679,20 @@ class NativeWebEvidence:
             raise RuntimeError("native tool execution middleware payload invalid")
         if tool in _METADATA_TOOLS:
             return next_call(args)
+        if self.one_kind and tool in WEB_TOOLS | PROJECT_TOOLS:
+            refusal = self._kind_refusal("web" if tool in WEB_TOOLS else "project")
+            with decided(kw, refusal):
+                if refusal is not None:
+                    return next_call(args)
+                return self._observed_call(tool, args, next_call)
+        return self._observed_call(tool, args, next_call)
+
+    def _observed_call(self, tool: str, args: object, next_call: Callable[[object], Any]) -> Any:
         try:
             run_id, row = self._row_for_effect()
             if row is None:
                 return next_call(args)
-            if row is not None and tool in _WEB_TOOLS:
+            if row is not None and tool in WEB_TOOLS:
                 with self.lock:
                     row["web_seen"] = True
         except BaseException as error:
@@ -674,6 +729,8 @@ class NativeWebEvidence:
         next_call = kw.get("next_call")
         if not callable(next_call):
             raise RuntimeError("native LLM execution middleware payload invalid")
+        if self.one_kind:
+            request = _with_own_tools_only(request)
         try:
             run_id, row = self.scope()
         except BaseException as error:
@@ -684,14 +741,18 @@ class NativeWebEvidence:
                 row = None
             if row is None:
                 return next_call(request)
-            self._refuse(run_id, row, _reason(error, "binding"), phase="llm-binding",
-                         error=error)
+            # The row is refused even if that cannot be printed; raising here would make Hermes
+            # send the original request, with the tools left out above.
+            with contextlib.suppress(Exception):
+                self._refuse(run_id, row, _reason(error, "binding"), phase="llm-binding",
+                             error=error)
         if row is None:
             return next_call(request)
         try:
             self.presentation.validate_route(kw)
         except BaseException as error:
-            self._refuse(run_id, row, _reason(error, "route"), phase="route", error=error)
+            with contextlib.suppress(Exception):
+                self._refuse(run_id, row, _reason(error, "route"), phase="route", error=error)
         result = next_call(request)
         if inspect.isawaitable(result):
             return self._finish_after_await(run_id, row, result, kw)
@@ -1179,7 +1240,7 @@ def register_web_evidence(context: object) -> NativeWebEvidence | None:
     presentation = Presentation(presentation_config)
     if "key_cmd_argv" in presentation_config:
         _verify_live_credential_runtime(presentation_config)
-    observer = NativeWebEvidence(presentation)
+    observer = NativeWebEvidence(presentation, one_kind=project_copy_configured(get_config))
     observer.register(context)
     on_unload(observer.close)
     return observer
