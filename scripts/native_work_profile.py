@@ -114,7 +114,8 @@ def _require_empty_working_folder(config: dict[str, Any]) -> None:
 
 # Hermes hands a whole turn to these programs, and they run their own tools: the plugin's
 # block is never asked. The main model, named providers, fallbacks and helper models can each
-# select one, by several keys, so no value anywhere in the config may name one.
+# select one, by several keys, so no value anywhere in the config may contain one's name.
+# That also finds aliases such as github-copilot-acp, without a list of them to go stale.
 _UNGUARDED_RUNTIMES = ("codex_app_server", "copilot-acp", "acp://", "acp+tcp://")
 
 
@@ -125,6 +126,18 @@ def _names_an_unguarded_runtime(value: object) -> bool:
         return any(_names_an_unguarded_runtime(item) for item in value)
     return type(value) is str and any(
         runtime in value.casefold() for runtime in _UNGUARDED_RUNTIMES)
+
+
+def _operator_values(config: dict[str, Any]) -> dict[str, Any]:
+    """The config without the paths staging adds, which have their own checks.
+
+    Also without the providers Hermes is told to hide: naming one there chooses nothing.
+    """
+    values = {name: value for name, value in config.items() if name != "mcp_servers"}
+    for section, name in (("terminal", "cwd"), ("model_catalog", "excluded_providers")):
+        if type(values.get(section)) is dict:
+            values[section] = values[section] | {name: None}
+    return values
 
 
 def _plugin_sections(config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -184,7 +197,7 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
     ):
         raise NativeProfileRefusal("plugin_settings_refused")
     _require_empty_working_folder(config)
-    if _names_an_unguarded_runtime(config):
+    if _names_an_unguarded_runtime(_operator_values(config)):
         raise NativeProfileRefusal("model_runtime_refused")
     # With this on, viewing a skill runs the commands in it, and a review may write skills.
     skills = _section(config, "skills", "skill_commands_refused")

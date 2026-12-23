@@ -280,17 +280,24 @@ _ROUTE = {"base_url": "https://example.invalid/v1", "default_model": "synthetic-
     {"model": {"default": "m", "provider": " Copilot-ACP "}},
     {"model": {"default": "m", "provider": "github-copilot-acp"}},
     {"model": {"default": "m", "provider": "copilot-acp-agent"}},
+    # Hermes adds aliases over time, so a name inside a longer one counts, known or not.
+    {"model": {"default": "m", "provider": "custom:copilot-acp"}},
+    {"model": {"default": "m", "provider": "some-new-copilot-acp-alias"}},
     {"model": {"default": "m", "provider": "custom", "base_url": "acp://copilot"}},
     {"model": {"default": "m", "provider": "custom", "base_url": "ACP+TCP://127.0.0.1:1"}},
     {"fallback_providers": [{"provider": "custom"}, {"provider": "copilot-acp"}]},
     {"fallback_model": {"provider": "copilot-acp", "model": "m"}},
     {"auxiliary": {"web_extract": {"provider": "copilot-acp"}}},
+    {"model_catalog": {"excluded_providers": [], "synthetic": "copilot-acp"}},
+    {"providers": {"excluded_providers": {"base_url": "acp://copilot"}}},
+    {"terminal": {"synthetic": "copilot-acp"}},
     {"HERMES_INFERENCE_PROVIDER": "copilot-acp"},
 ], ids=lambda change: json.dumps(change)[:60])
 def test_profile_refuses_a_runtime_that_never_asks_the_tool_guard(server, change):
     with pytest.raises(ValueError, match="model_runtime_refused"):
         build(base_config() | change, server)
-    config = build(base_config(), server) | change
+    staged = build(base_config(), server)
+    config = staged | change | {"terminal": staged["terminal"] | change.get("terminal", {})}
     with pytest.raises(ValueError, match="model_runtime_refused"):
         validate_native_work_profile(config, server)
 
@@ -302,10 +309,23 @@ def test_profile_refuses_a_runtime_that_never_asks_the_tool_guard(server, change
     {"model": {"default": "m", "provider": "copilot"}},
     # Hermes's own default setting: how it compacts such a session, not a choice of one.
     {"compression": {"codex_app_server_auto": "native"}},
+    # Hermes hides these providers from its model list; that chooses none of them.
+    {"model_catalog": {"excluded_providers": ["copilot-acp", "acp://copilot"]}},
+    {"model_catalog": None},
 ])
 def test_profile_keeps_every_other_model_route(server, change):
     config = build(base_config() | change, server)
     assert {key: config[key] for key in change} == change
+
+
+def test_the_paths_staging_adds_may_be_named_like_a_runtime(tmp_path):
+    root = tmp_path / "copilot-acp" / "codex_app_server"
+    root.mkdir(parents=True)
+    command = root / "vram-mcp.exe"
+    command.write_bytes(b"synthetic-reviewed-launcher")
+    digest = hashlib.sha256(command.read_bytes()).hexdigest()
+    config = build(base_config(), StatusServer(command, digest, root, root))
+    assert config["terminal"]["cwd"] == str(root / "empty")
 
 
 @pytest.mark.parametrize("skills", [
