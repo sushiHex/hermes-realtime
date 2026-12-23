@@ -56,6 +56,9 @@ def _background_toolsets(config: dict[str, Any]) -> list[str]:
         raise NativeProfileRefusal("project_snapshot_refused")
     if "project_snapshot" not in settings:
         return ["web", "mcp-vram"]
+    # Web evidence keeps a job that read the project away from the web.
+    if settings.get("web_evidence") is not True:
+        raise NativeProfileRefusal("project_web_evidence_refused")
     snapshot = settings["project_snapshot"]
     if (
         type(snapshot) is not dict
@@ -75,6 +78,11 @@ def _background_toolsets(config: dict[str, Any]) -> list[str]:
     if len(raw) > MAX_SNAPSHOT_BYTES or hashlib.sha256(raw).hexdigest() != snapshot["sha256"]:
         raise NativeProfileRefusal("project_snapshot_refused")
     return ["web", "mcp-vram", "hermes-realtime-project"]
+
+
+# Hermes can take a short reply for an unfinished one and tell the worker to go on. Web evidence
+# has taken it for the answer by then and closed the job, so every later project call would fail.
+_ONE_ANSWER = {"stall_guards": False, "intent_ack_continuation": False}
 
 
 def memory_provider_inspection(config: dict[str, Any]) -> str:
@@ -171,6 +179,8 @@ def build_native_work_profile(
     settings = entry.setdefault("settings", {})
     settings["background_capabilities"] = True
     settings["read_only_tools"] = True
+    if "project_snapshot" in settings:
+        config.setdefault("agent", {}).update(_ONE_ANSWER)
     working_folder.mkdir(exist_ok=True)
     config.setdefault("terminal", {})["cwd"] = str(working_folder)
     validate_native_work_profile(config, server)
@@ -198,6 +208,11 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
         or entry.get("settings", {}).get("read_only_tools") is not True
     ):
         raise ValueError("native plugin capability refused")
+    agent = config.get("agent")
+    if "project_snapshot" in entry["settings"] and (
+        type(agent) is not dict or any(agent.get(name) is not False for name in _ONE_ANSWER)
+    ):
+        raise NativeProfileRefusal("project_agent_settings_refused")
     _require_empty_working_folder(config)
     if _names_an_unguarded_runtime(config):
         raise ValueError("native model runtime refused")

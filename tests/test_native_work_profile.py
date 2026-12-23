@@ -377,16 +377,18 @@ def project_config(tmp_path):
         "project_snapshot": {
             "path": str(snapshot), "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(),
         },
+        "web_evidence": True,
+        "presentation": {},
     }
     return config
 
 
-def assert_project_snapshot_refused(config, server):
+def assert_project_snapshot_refused(config, server, label="project_snapshot_refused"):
     # Preparation records the category only for this exact type (scripts/preview_cutover.py).
     with pytest.raises(ValueError) as refused:
         validate_native_work_profile(config, server)
     assert type(refused.value) is NativeProfileRefusal
-    assert refused.value.args == ("project_snapshot_refused",)
+    assert refused.value.args == (label,)
 
 
 def test_a_project_snapshot_setting_selects_the_only_additional_toolset_shape(server, tmp_path):
@@ -447,6 +449,40 @@ def test_an_invalid_project_snapshot_setting_is_refused_by_category_only(server,
     else:
         settings["project_snapshot"] = change
     assert_project_snapshot_refused(config, server)
+
+
+@pytest.mark.parametrize("selected", [False, None, 1, "true", "missing"])
+def test_a_project_copy_is_refused_without_the_web_evidence_that_separates_jobs(
+    server, tmp_path, selected,
+):
+    config = build(project_config(tmp_path), server)
+    settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
+    settings["web_evidence"] = selected
+    if selected == "missing":
+        del settings["web_evidence"]
+    assert_project_snapshot_refused(config, server, "project_web_evidence_refused")
+
+
+def test_only_a_project_copy_stops_hermes_from_prolonging_a_finished_answer(server, tmp_path):
+    original = project_config(tmp_path) | {"agent": {"max_turns": 9, "stall_guards": True}}
+    config = build(original, server)
+    assert config["agent"] == {
+        "max_turns": 9, "stall_guards": False, "intent_ack_continuation": False,
+    }
+    assert original["agent"]["stall_guards"] is True
+    assert "agent" not in build(base_config(), server)
+
+
+@pytest.mark.parametrize("value", [True, "auto", "off", None, 0, "missing"])
+@pytest.mark.parametrize("name", ["stall_guards", "intent_ack_continuation"])
+def test_a_project_copy_requires_hermes_to_end_a_job_at_its_answer(server, tmp_path, name, value):
+    config = build(project_config(tmp_path), server)
+    config["agent"][name] = value
+    if value == "missing":
+        del config["agent"][name]
+    assert_project_snapshot_refused(config, server, "project_agent_settings_refused")
+    config["agent"] = None
+    assert_project_snapshot_refused(config, server, "project_agent_settings_refused")
 
 
 @pytest.mark.parametrize("change", ["missing", "changed", "folder"])
