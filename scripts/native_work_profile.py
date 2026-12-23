@@ -145,10 +145,14 @@ def build_native_work_profile(
     config = copy.deepcopy(base)
     config["mcp_servers"] = {"vram": _server_config(server)}
     config.setdefault("platform_toolsets", {})["api_server"] = ["web", "mcp-vram"]
-    plugins, _, entry, settings = _plugin_sections(config)
+    *_, entry, settings = _plugin_sections(config)
     entry["settings"] = settings | {"background_capabilities": True, "read_only_tools": True}
-    config["plugins"] = plugins | {
-        "enabled": ["hermes-realtime"], "entries": {"hermes-realtime": entry}}
+    # Zero has Hermes run the tool guard's check on the calling thread. Under a time limit the
+    # check has one slot for the whole gateway, and a job asking meanwhile is refused.
+    config["plugins"] = {
+        "enabled": ["hermes-realtime"], "entries": {"hermes-realtime": entry},
+        "hook_callback_timeout": 0,
+    }
     terminal = _section(config, "terminal", "working_folder_refused")
     working_folder.mkdir(exist_ok=True)
     config["terminal"] = terminal | {"cwd": str(working_folder)}
@@ -166,8 +170,13 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
     if approvals.get("mode") != "manual" or approvals.get("unattended_mode") != "deny":
         raise ValueError("native approval policy refused")
     plugins, entries, entry, settings = _plugin_sections(config)
+    timeout = plugins.get("hook_callback_timeout")
     if (
-        plugins.get("enabled") != ["hermes-realtime"]
+        # Any other key is refused: `disabled` alone would keep the plugin from loading.
+        set(plugins) != {"enabled", "entries", "hook_callback_timeout"}
+        or type(timeout) is not int
+        or timeout != 0
+        or plugins["enabled"] != ["hermes-realtime"]
         or set(entries) != {"hermes-realtime"}
         or entry.get("allow_tool_override") is not False
         or settings.get("background_capabilities") is not True

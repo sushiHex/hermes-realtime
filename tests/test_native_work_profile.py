@@ -155,6 +155,32 @@ def test_staging_turns_the_read_only_tool_guard_on_whatever_the_source_says(serv
     assert settings["read_only_tools"] is True
 
 
+@pytest.mark.parametrize("value", ["absent", None, False, 0.0, "0", -1, 1, 30])
+def test_profile_refuses_any_hook_timeout_but_zero(server, value):
+    config = build(base_config(), server)
+    if value == "absent":
+        del config["plugins"]["hook_callback_timeout"]
+    else:
+        config["plugins"]["hook_callback_timeout"] = value
+    with pytest.raises(ValueError, match="plugin_settings_refused"):
+        validate_native_work_profile(config, server)
+
+
+@pytest.mark.parametrize("extra", [
+    {"disabled": ["hermes-realtime"]}, {"disabled": []}, {"synthetic": True},
+])
+def test_only_the_reviewed_plugin_settings_are_staged_or_accepted(server, extra):
+    # Hermes loads no plugin it finds in `disabled`, whatever `enabled` says.
+    original = base_config()
+    original["plugins"] |= extra | {"hook_callback_timeout": 30}
+    config = build(original, server)
+    assert set(config["plugins"]) == {"enabled", "entries", "hook_callback_timeout"}
+    assert config["plugins"]["hook_callback_timeout"] == 0
+    config["plugins"] |= extra
+    with pytest.raises(ValueError, match="plugin_settings_refused"):
+        validate_native_work_profile(config, server)
+
+
 def test_staging_points_the_working_folder_at_a_new_empty_one(server, tmp_path):
     original = base_config() | {"terminal": {"cwd": str(tmp_path), "timeout": 60}}
     config = build(original, server)

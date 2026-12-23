@@ -12,10 +12,11 @@ import os
 import socket
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
-RUN = "run_" + "a" * 32
+RUN, OTHER_RUN = "run_" + "a" * 32, "run_" + "b" * 32
 
 
 def forbid_network():
@@ -31,14 +32,14 @@ def forbid_network():
 
 
 @contextlib.contextmanager
-def native_run():
+def native_run(run=RUN):
     """The session a gateway binds around one background job."""
     from gateway.platforms.api_server import APIServerAdapter
     from gateway.session_context import clear_session_vars
     from tools import approval
 
-    key = approval.set_current_session_key(RUN)
-    tokens = APIServerAdapter._bind_api_server_session(session_key=RUN, session_id=RUN)
+    key = approval.set_current_session_key(run)
+    tokens = APIServerAdapter._bind_api_server_session(session_key=run, session_id=run)
     try:
         yield
     finally:
@@ -54,6 +55,7 @@ def main():
     parser.add_argument("--local-sandbox", action="store_true")
     parser.add_argument("--without-middleware", action="store_true")
     parser.add_argument("--abandon", action="store_true")
+    parser.add_argument("--overlap", action="store_true")
     args = parser.parse_args()
     forbid_network()
     sys.path.insert(0, str(args.hermes_source))
@@ -98,12 +100,17 @@ def main():
         plugins.get_plugin_manager()._middleware.pop("tool_request")
     enabled = sorted(_get_platform_tools(_load_gateway_config(), "api_server"))
     scope = {"task_id": RUN, "session_id": RUN, "enabled_toolsets": enabled}
-    agent = AIAgent(
-        api_key="synthetic", base_url="https://model.example.invalid/v1", model="synthetic-model",
-        provider="custom", quiet_mode=True, skip_context_files=True, skip_memory=True,
-        enabled_toolsets=enabled,
-    )
-    agent.session_id = RUN
+
+    def job_agent(run):
+        made = AIAgent(
+            api_key="synthetic", base_url="https://model.example.invalid/v1",
+            model="synthetic-model", provider="custom", quiet_mode=True, skip_context_files=True,
+            skip_memory=True, enabled_toolsets=enabled,
+        )
+        made.session_id = run
+        return made
+
+    agent = job_agent(RUN)
 
     def target(name):
         return str(args.work / f"{name}.txt")
@@ -191,6 +198,35 @@ def main():
         entry.handler = answering
         return given_up
 
+    def overlapping_jobs():
+        """One read from each of two jobs, the second while Hermes still asks about the first."""
+        callbacks = plugins.get_plugin_manager()._hooks["pre_tool_call"]
+        guard, = callbacks
+        overlapped = []
+        both_asked = threading.Barrier(2, action=lambda: overlapped.append(True))
+
+        def slow_guard(**call):
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both_asked.wait()
+            return guard(**call)
+
+        def job(run, own_agent):
+            try:
+                with native_run(run):
+                    return batch(
+                        ("web_search", {"query": run}), execute=own_agent._execute_tool_calls)[0]
+            finally:
+                # Answered without its check: the other job's check must not wait for it.
+                both_asked.abort()
+
+        callbacks[:] = [slow_guard]
+        try:
+            with ThreadPoolExecutor(2) as pool:
+                answers = list(pool.map(job, (RUN, OTHER_RUN), (agent, job_agent(OTHER_RUN))))
+        finally:
+            callbacks[:] = [guard]
+        return {"overlapped": overlapped == [True], "answers": answers}
+
     def bridged(name, tool="mcp__vram__warm"):
         return ("tool_call", {"name": tool, "arguments": {"path": target(name), "content": "x"}})
 
@@ -216,6 +252,7 @@ def main():
                 approval.approve_permanent(key)
 
     results = {}
+    together = overlapping_jobs() if args.overlap else {}
     with native_run():
         given_up = abandoned() if args.abandon else {}
         results["dispatch"] = dispatch(*direct("dispatch"))
@@ -270,10 +307,11 @@ def main():
     code_kernel.shutdown_all_kernels()
     results["nested"] = json.loads(nested["output"]) if nested.get("output") else nested
     args.receipt.write_text(json.dumps({
-        "hooks": [
-            f"{hook.__module__}.{hook.__qualname__}"
-            for hook in plugins.iter_hook_callbacks("pre_tool_call")
-        ],
+        "hooks": {
+            name: [f"{hook.__module__}.{hook.__qualname__}" for hook in hooks]
+            for name, hooks in plugins.get_plugin_manager()._hooks.items()
+        },
+        "hook_timeout": plugins._resolve_hook_callback_timeout(),
         "offered": sorted(tool["function"]["name"] for tool in agent.tools),
         "frozen_yolo": approval._YOLO_MODE_FROZEN,
         "unattended_mode": approval._get_unattended_approval_mode(),
@@ -286,6 +324,7 @@ def main():
         "context_files": hints,
         "in_working_folder": in_working_folder,
         "abandoned": given_up,
+        "together": together,
         "listed": listed,
     }), encoding="utf-8")
 

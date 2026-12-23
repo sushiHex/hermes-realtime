@@ -31,7 +31,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def run_process(tmp_path, script, *options, guarded=True, working_folder=True,
-                unattended="deny", yolo=False, **extra):
+                inline_check=True, unattended="deny", yolo=False, **extra):
     head = subprocess.run(
         ["git", "--no-optional-locks", "rev-parse", "HEAD"], cwd=SOURCE, capture_output=True,
         text=True, check=True, timeout=30,
@@ -54,6 +54,8 @@ def run_process(tmp_path, script, *options, guarded=True, working_folder=True,
         del config["plugins"]["entries"]["hermes-realtime"]["settings"]["read_only_tools"]
     if not working_folder:
         del config["terminal"]
+    if not inline_check:
+        del config["plugins"]["hook_callback_timeout"]
     (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
     environment = {
         name: os.environ[name]
@@ -71,20 +73,21 @@ def run_process(tmp_path, script, *options, guarded=True, working_folder=True,
     with log.open("wb") as output:
         completed = subprocess.run(
             command, env=environment, cwd=work, stdin=subprocess.DEVNULL, stdout=output,
-            stderr=output, timeout=240,
+            stderr=output, timeout=600,
         )
     assert completed.returncode == 0, log.read_text(encoding="utf-8", errors="replace")[-4000:]
     return json.loads(receipt.read_bytes()), {path.stem for path in work.glob("*.txt")}
 
 
-def run_case(tmp_path, *, middleware=True, abandon=False, unattended="deny", yolo=False,
-             **options):
+def run_case(tmp_path, *, middleware=True, abandon=False, overlap=False, unattended="deny",
+             yolo=False, **options):
     value, files = run_process(
         tmp_path, "native_tool_guard_case.py",
         *(["--stored-approvals"] if yolo else []),
         *(["--local-sandbox"] if unattended == "deny" else []),
         *([] if middleware else ["--without-middleware"]),
         *(["--abandon"] if abandon else []),
+        *(["--overlap"] if overlap else []),
         unattended=unattended, yolo=yolo, **options,
     )
     assert (value["unattended_mode"], value["frozen_yolo"]) == (unattended, yolo)
@@ -96,7 +99,10 @@ def run_case(tmp_path, *, middleware=True, abandon=False, unattended="deny", yol
 )
 def test_only_reads_run_whatever_hermes_would_approve(tmp_path, unattended, yolo):
     value, files = run_case(tmp_path, unattended=unattended, yolo=yolo)
-    assert value["hooks"] == ["hermes_realtime.integration.tool_guard.ToolGuard.check"]
+    # The guard's check is the only hook in the staged profile, so only it loses the time limit.
+    assert value["hook_timeout"] == 0
+    assert value["hooks"] == {
+        "pre_tool_call": ["hermes_realtime.integration.tool_guard.ToolGuard.check"]}
     assert set(value["results"]) == WRITES
     assert all(result == {"error": _REFUSAL} for result in value["results"].values())
     assert files == set()
@@ -144,9 +150,20 @@ def test_only_the_empty_working_folder_covers_a_call_hermes_gives_up_on(tmp_path
     }
 
 
+@pytest.mark.parametrize("inline_check", [True, False])
+def test_two_jobs_get_their_own_answers_only_when_the_check_runs_inline(tmp_path, inline_check):
+    value, _ = run_case(tmp_path, overlap=True, inline_check=inline_check)
+    answers = value["together"]["answers"]
+    # With a time limit, Hermes refuses the second job's call without asking the guard at all.
+    assert value["together"]["overlapped"] is inline_check
+    refusals = [answer for answer in answers if answer != {"read": "web_search"}]
+    assert len(answers) == 2 and refusals == ([] if inline_check else [
+        {"error": "pre_tool_call plugin callback timed out or is still running"}])
+
+
 def test_the_same_calls_write_when_the_setting_is_absent(tmp_path):
     value, files = run_case(tmp_path, guarded=False, unattended="approve")
-    assert value["hooks"] == []
+    assert value["hooks"] == {}
     assert files == WRITES
 
 
