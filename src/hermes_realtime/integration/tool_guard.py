@@ -32,6 +32,10 @@ _REFUSAL = (
     "Background jobs may only read, and this tool is not on the read-only list. "
     "Do not retry; tell the user what would need to change."
 )
+_UNRESOLVED = (
+    "Nothing ran: tool_call did not name a tool it can call. Call web_search and "
+    "web_extract directly, or use tool_search for the exact name, then try again."
+)
 UNTIED_CALL = (
     "Not done: this call could not be tied to one running job, so it may use neither project "
     "files nor the web. The user can ask again as a new job."
@@ -97,7 +101,8 @@ class ToolGuard:
             return None
         if self._is_review_tool_in_a_review(tool_name):
             return None
-        return {"action": "block", "message": _REFUSAL}
+        unresolved = type(tool_name) is str and tool_name == "tool_call"
+        return {"action": "block", "message": _UNRESOLVED if unresolved else _REFUSAL}
 
     def strip(
         self, tool_name: object = None, args: object = None, **_: object

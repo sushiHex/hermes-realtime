@@ -81,6 +81,17 @@ def test_the_message_does_not_offer_an_approval():
     assert "approv" not in message and "permission" not in message
 
 
+@pytest.mark.parametrize("in_review", [False, True])
+def test_a_tool_call_that_named_no_tool_is_refused_but_may_be_corrected(in_review):
+    # Hermes puts the real name in its place whenever it can make the call.
+    answer = ToolGuard(lambda: in_review).check(tool_name="tool_call", args={})
+    assert answer == {"action": "block", "message": (
+        "Nothing ran: tool_call did not name a tool it can call. Call web_search and "
+        "web_extract directly, or use tool_search for the exact name, then try again."
+    )}
+    assert {"web_search", "web_extract", "tool_search"} <= READ_ONLY
+
+
 def test_a_caller_cannot_change_the_next_answer():
     guard_tool_call(tool_name="write_file")["action"] = "allow"
     assert refused(guard_tool_call(tool_name="write_file"))

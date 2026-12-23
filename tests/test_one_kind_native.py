@@ -26,20 +26,20 @@ REFUSED = {kind: refusal_of(tool) for kind, tool in TOOL.items()}
 BUSY = "pre_tool_call plugin callback timed out or is still running"
 
 
-def run_case(tmp_path, *options, hook_timeout=0, **settings):
+def run_case(tmp_path, *options, inline_check=True, **settings):
     return run_process(
-        tmp_path, "native_one_kind_case.py", *options, hook_timeout=hook_timeout,
+        tmp_path, "native_one_kind_case.py", *options, inline_check=inline_check,
         settings={"web_evidence": True, "presentation": PRESENTATION} | settings,
     )[0]
 
 
-@pytest.mark.parametrize("hook_timeout", [0, 30], ids=["inline", "hook thread"])
-def test_one_job_uses_one_kind_and_a_refusal_brings_nothing_back(tmp_path, hook_timeout):
+@pytest.mark.parametrize("inline_check", [True, False], ids=["inline", "hook thread"])
+def test_one_job_uses_one_kind_and_a_refusal_brings_nothing_back(tmp_path, inline_check):
     snapshot = setting(tmp_path / "copy.json", document(name="hermes-realtime"))
-    value = run_case(tmp_path, hook_timeout=hook_timeout, project_snapshot=snapshot)
+    value = run_case(tmp_path, inline_check=inline_check, project_snapshot=snapshot)
     assert value["hooks"] == ["ToolGuard.check"]
-    assert value["inline"] is (hook_timeout == 0)
-    busy = {BUSY} if hook_timeout else set()
+    assert value["inline"] is inline_check
+    busy = set() if inline_check else {BUSY}
 
     # What the model is shown before it can choose a tool, and what ends its job.
     assert set(value["listed"]) == {"project_list", "project_read", "project_search"}
