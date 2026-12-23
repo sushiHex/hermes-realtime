@@ -115,7 +115,7 @@ def _good() -> dict[str, object]:
         "guards": {
             "warm_malformed": 1, "cold_malformed": 1, "extras": 1,
             "mutated_after_admission": 1,
-            "credential_drift": 1, "model_drift": 1,
+            "credential_drift": 1, "model_drift": 1, "command_drift": 1, "key_leaks": 0,
             "wrong_home_bound": 1, "bad_db": 1,
             "memory_construct": 1, "memory_load": 1, "token_rollback": 1,
             "model_leaks": 0,
@@ -204,6 +204,8 @@ def test_nested_shape_is_exact(shape: str) -> None:
         (("guards", "extras"), 0),
         (("guards", "credential_drift"), 0),
         (("guards", "model_drift"), 0),
+        (("guards", "command_drift"), 0),
+        (("guards", "key_leaks"), 1),
         (("guards", "mutated_after_admission"), 0),
         (("guards", "wrong_home_bound"), 0),
         (("guards", "memory_load"), 0),
