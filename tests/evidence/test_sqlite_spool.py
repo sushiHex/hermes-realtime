@@ -9101,12 +9101,27 @@ def run_task_5d_worker(case_root: Path, failpoint: str, exit_mode: int) -> dict[
                 f"worker did not reach {failpoint!r} before its bounded deadline",
                 pytrace=False,
             )
+
+        def exited() -> str:
+            try:
+                return f"exit 0x{process.wait(timeout=10) & 0xFFFFFFFF:X}"
+            except subprocess.TimeoutExpired:
+                return "still running"
+
         if not ready_line:
             pytest.fail(
-                f"worker exited before the {failpoint!r} protocol frame",
+                f"worker exited before the {failpoint!r} protocol frame ({exited()})",
                 pytrace=False,
             )
         ready = json.loads(ready_line)
+        if ready.get("state") == "FAILED":
+            from spool_crash_worker import crash_failure_text
+
+            pytest.fail(
+                f"worker failed before the {failpoint!r} protocol frame ({exited()}): "
+                f"{crash_failure_text(ready) or 'invalid failure frame'}",
+                pytrace=False,
+            )
         assert type(ready.get("pid")) is int and ready["pid"] > 0
         del ready["pid"]
         expected_ready: dict[str, object] = {

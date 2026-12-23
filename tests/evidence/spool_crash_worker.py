@@ -11,9 +11,11 @@ import errno
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
+import traceback
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -909,6 +911,16 @@ CONTENDER_FAILURE_EXCEPTIONS = frozenset(
 CONTENDER_FAILURE_ERRNOS = frozenset(errno.errorcode.values())
 
 
+def _failure_names(error: BaseException) -> tuple[str, str | None]:
+    """The exception's class and errno, each by a known name only."""
+
+    exception = (
+        type(error).__name__ if type(error) in _CONTENDER_FAILURE_EXCEPTION_TYPES else "other"
+    )
+    code = error.errno if isinstance(error, OSError) else None
+    return exception, errno.errorcode.get(code) if type(code) is int else None
+
+
 def _emit_contender_failure(contender_id: int, stage: str, error: Exception) -> None:
     category = (
         "os_error"
@@ -917,11 +929,7 @@ def _emit_contender_failure(contender_id: int, stage: str, error: Exception) -> 
         if isinstance(error, RuntimeError)
         else "unexpected"
     )
-    exception = (
-        type(error).__name__ if type(error) in _CONTENDER_FAILURE_EXCEPTION_TYPES else "other"
-    )
-    code = error.errno if isinstance(error, OSError) else None
-    errno_name = errno.errorcode.get(code) if type(code) is int else None
+    exception, errno_name = _failure_names(error)
     # A broken output pipe must not replace the exception being diagnosed.
     with suppress(OSError, ValueError):
         _emit_contender_frame(
@@ -935,6 +943,82 @@ def _emit_contender_failure(contender_id: int, stage: str, error: Exception) -> 
                 "errno": errno_name,
             }
         )
+
+
+_CRASH_FAILURE_LINE = re.compile(r"(?:spool_crash_worker|sqlite_spool|storage_security):[0-9]{1,6}")
+_LATCHED: tuple[dict[str, object] | None, str] | None = None
+
+
+def _keep_latched_failures() -> None:
+    """Keep the first failure the spool latches: create_epoch reports it only as FAULTED."""
+
+    from hermes_realtime.evidence.sqlite_spool import SQLiteEvidenceSpool
+
+    original = SQLiteEvidenceSpool._latch
+
+    def latch(self, fault):  # type: ignore[no-untyped-def]
+        global _LATCHED
+        if _LATCHED is None:
+            # Names only: keeping the exception would keep its frames and their handles.
+            error = sys.exc_info()[1]
+            _LATCHED = (_crash_failure(error) if error else None, fault.value)
+        original(self, fault)
+
+    SQLiteEvidenceSpool._latch = latch  # type: ignore[method-assign]
+
+
+def _crash_failure(error: BaseException) -> dict[str, object]:
+    """An exception in known names and numbers: no message and no path."""
+
+    lines = [
+        f"{Path(frame.f_code.co_filename).stem}:{line}"
+        for frame, line in traceback.walk_tb(error.__traceback__)
+    ]
+    cause = error.__cause__ if isinstance(error.__cause__, OSError) else error
+    exception, errno_name = _failure_names(cause)
+    return {
+        "exception": exception,
+        "errno": errno_name,
+        "winerror": getattr(cause, "winerror", None),
+        "line": next(filter(_CRASH_FAILURE_LINE.fullmatch, reversed(lines)), None),
+    }
+
+
+def _emit_crash_failure(error: BaseException) -> None:
+    latched, fault = _LATCHED or (None, None)
+    # The worker's own RuntimeError only says that a step did not commit.
+    failure = latched if latched and type(error) is RuntimeError else _crash_failure(error)
+    # A broken output pipe must not replace the exception being diagnosed.
+    with suppress(OSError, ValueError):
+        _emit_contender_frame({"protocolVersion": 1, "state": "FAILED", **failure, "fault": fault})
+
+
+def crash_failure_text(frame: dict[str, object]) -> str | None:
+    """A crash worker's failure frame as text, or None if it holds anything it may not."""
+
+    from hermes_realtime.evidence.models import WriterFault
+
+    if set(frame) != {
+        "protocolVersion", "state", "exception", "errno", "winerror", "fault", "line",
+    }:  # fmt: skip
+        return None
+    exception, errno_name, winerror, fault, line = (
+        frame[name] for name in ("exception", "errno", "winerror", "fault", "line")
+    )
+    if not (
+        type(frame["protocolVersion"]) is int
+        and frame["protocolVersion"] == 1
+        and frame["state"] == "FAILED"
+        and type(exception) is str
+        and exception in CONTENDER_FAILURE_EXCEPTIONS
+        and (errno_name is None or errno_name in tuple(CONTENDER_FAILURE_ERRNOS))
+        and (winerror is None or (type(winerror) is int and 0 < winerror < 1 << 16))
+        and (fault is None or fault in tuple(WriterFault))
+        and (line is None or (type(line) is str and _CRASH_FAILURE_LINE.fullmatch(line)))
+    ):
+        return None
+    windows = f"WinError {winerror}" if winerror is not None else None
+    return ", ".join(str(part) for part in (exception, errno_name, windows, fault, line) if part)
 
 
 def _run_marker_only_contender(
@@ -1046,5 +1130,18 @@ def main(argv: list[str] | None = None) -> int:
     raise RuntimeError(f"failpoint is not implemented: {args.failpoint}")
 
 
+def _main_as_crash_process() -> int:
+    """``main`` for the crash test's own child, whose parent reads one failure frame."""
+
+    try:
+        _keep_latched_failures()
+        return main()
+    except Exception as error:
+        _emit_crash_failure(error)
+        raise
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # A contender reports its own failures.
+    contender = "--marker-only-contender" in sys.argv
+    raise SystemExit(main() if contender else _main_as_crash_process())
