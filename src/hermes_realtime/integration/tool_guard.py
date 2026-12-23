@@ -8,8 +8,9 @@ Hermes takes over the arguments cleaned by ``strip`` only when the middleware go
 
 from __future__ import annotations
 
+import contextlib
+import json
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -41,6 +42,8 @@ UNTIED_CALL = (
     "Not done: this call could not be tied to one running job, so it may use neither project "
     "files nor the web. The user can ask again as a new job."
 )
+# Why a call is blocked, as its evidence line names it, and what the model is told.
+_MESSAGES = {"not_read_only": _REFUSAL, "unresolved": _UNRESOLVED}
 # Hermes gives the middleware and the hook inside it the same values for one call.
 _IDENTITY = ("tool_name", "session_id", "task_id", "turn_id", "api_request_id", "tool_call_id")
 
@@ -72,7 +75,7 @@ def _identity(call: Mapping[str, object]) -> tuple[str, ...] | None:
     return tuple(names) if call.get("tool_call_id") else None
 
 
-@contextmanager
+@contextlib.contextmanager
 def decided(call: Mapping[str, object], refusal: str | None) -> Iterator[None]:
     """Let the hook answer this one call, and no other, with ``refusal`` or by letting it run."""
     decision = _Decision(_identity(call), refusal)
@@ -102,7 +105,7 @@ class ToolGuard:
 
         Hermes runs the call when a hook raises, and ignores a block without a message. This
         only compares exact strs and reads the review marker and the decision for this call,
-        so there is nothing here that can raise.
+        which cannot raise. Writing the evidence line can, so a failure there ends there.
         """
         if self._only_reads(tool_name):
             if self.project_copy and tool_name in WEB_TOOLS | PROJECT_TOOLS:
@@ -117,7 +120,15 @@ class ToolGuard:
         if self._is_review_tool_in_a_review(tool_name):
             return None
         unresolved = type(tool_name) is str and tool_name == "tool_call"
-        return {"action": "block", "message": _UNRESOLVED if unresolved else _REFUSAL}
+        kind = "unresolved" if unresolved else "not_read_only"
+        try:
+            return {"action": "block", "message": _MESSAGES[kind]}
+        finally:
+            with contextlib.suppress(Exception):
+                # One write: calls blocked at the same moment would mix a line and its ending.
+                print("[hermes-tool-guard] " + json.dumps(
+                    {"category": "blocked", "kind": kind, "version": 1}, separators=(",", ":"),
+                ) + "\n", end="", flush=True)
 
     def strip(
         self, tool_name: object = None, args: object = None, **_: object

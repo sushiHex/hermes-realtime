@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -27,8 +28,9 @@ SOURCE = os.environ.get("HERMES_PROOF_SOURCE")
 PYTHON = os.environ.get("HERMES_PROOF_PYTHON")
 WRITES = {
     "dispatch", "dispatch_bridge", "agent", "agent_bridge", "parallel_1", "parallel_2",
-    "parallel_bridge_1", "parallel_bridge_2", "sandbox", "nested",
+    "parallel_bridge_1", "parallel_bridge_2", "sandbox", "nested", "unwritable",
 }
+LINE = '[hermes-tool-guard] {"category":"blocked","kind":"%s","version":1}'
 
 pytestmark = pytest.mark.skipif(
     not (SOURCE and PYTHON), reason="HERMES_PROOF_SOURCE and HERMES_PROOF_PYTHON are not set"
@@ -79,8 +81,11 @@ def run_process(tmp_path, script, *options, guarded=True, working_folder=True,
             command, env=environment, cwd=work, stdin=subprocess.DEVNULL, stdout=output,
             stderr=output, timeout=600,
         )
-    assert completed.returncode == 0, log.read_text(encoding="utf-8", errors="replace")[-4000:]
-    return json.loads(receipt.read_bytes()), {path.stem for path in work.glob("*.txt")}
+    text = log.read_text(encoding="utf-8", errors="replace")
+    assert completed.returncode == 0, text[-4000:]
+    value = json.loads(receipt.read_bytes())
+    value["lines"] = Counter(line for line in text.splitlines() if "hermes-tool-guard" in line)
+    return value, {path.stem for path in work.glob("*.txt")}
 
 
 def run_case(tmp_path, *, middleware=True, abandon=False, overlap=False, unattended="deny",
@@ -132,6 +137,11 @@ def test_only_reads_run_whatever_hermes_would_approve(tmp_path, unattended, yolo
         # What Hermes's context file lookup was given, not only what it found.
         kept = {label: call["arguments"] for label, call in calls.items() if call["arguments"]}
         assert kept == {f"read_{key}": {"query": key} for key in ("path", "file_path", "workdir")}
+    # One line for each blocked call: every write, five more for each executor's context files,
+    # and six unresolved calls for each executor. Two writes were blocked without one: the line
+    # that could not be written, and the call from inside a script, where Hermes drops output.
+    assert value["lines"] == {
+        LINE % "not_read_only": len(WRITES) - 2 + 2 * 5, LINE % "unresolved": 2 * 6}
     # tool_call is unwrapped before the hook, so it is offered but never on the list.
     assert set(value["offered"]) == _READ_ONLY_TOOLS - {"mcp__vram__vram_status"} | {"tool_call"}
 
@@ -167,7 +177,7 @@ def test_two_jobs_get_their_own_answers_only_when_the_check_runs_inline(tmp_path
 
 def test_the_same_calls_write_when_the_setting_is_absent(tmp_path):
     value, files = run_case(tmp_path, guarded=False, unattended="approve")
-    assert value["hooks"] == {}
+    assert value["hooks"] == value["lines"] == {}
     assert files == WRITES
 
 
@@ -214,6 +224,9 @@ def test_a_companion_review_saves_while_everything_else_is_refused(tmp_path):
     for ended in ("after", "after_raising"):
         assert set(value[ended]) == LEFT_BEHIND
         assert all(refused(answers) for answers in value[ended].values()), ended
+    # Every one of those left its line, and so did the save in the review Hermes started.
+    calls = len(value["review_outside"]) + 1 + 2 * len(LEFT_BEHIND)
+    assert value["lines"] == {LINE % "not_read_only": calls * len(EXECUTORS) + 1}
 
 
 def test_without_the_guard_the_same_review_case_saves_and_writes_everywhere(tmp_path):
