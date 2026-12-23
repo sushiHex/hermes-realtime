@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import uuid
@@ -30,6 +29,7 @@ from scripts.evidence_observation import (
     _request_commitment,
     _snapshot,
     _user_commitment,
+    _wait_for_progress,
 )
 from scripts.owned_close_faults_worker import (
     _close_record_count,
@@ -362,15 +362,13 @@ async def _arm(workspace: Path, url: str, capture: bool, key: bytes) -> dict[str
                 "ordinary writer completions were not held during the conversation",
             )
             barriers[0].release.set()
-            async with asyncio.timeout(20):
-                while (
-                    sum(
-                        item.kind == "ordinary_completed"
-                        for item in composition.capacity_observations(running)
-                    )
-                    < 59
-                ):
-                    await asyncio.sleep(0.01)
+            await _wait_for_progress(
+                lambda: sum(
+                    item.kind == "ordinary_completed"
+                    for item in composition.capacity_observations(running)
+                ),
+                59,
+            )
             snapshots.append(_snapshot(database, key, max_events=64))
     finally:
         for barrier in barriers:
