@@ -69,12 +69,11 @@ _review_mark: ContextVar[_ReviewMark | None] = ContextVar("voice_review_mark", d
 @contextlib.contextmanager
 def _marked_as_review() -> Iterator[None]:
     mark = _ReviewMark()
-    token = _review_mark.set(mark)
+    _review_mark.set(mark)
     try:
         yield
     finally:
         mark.active = False
-        _review_mark.reset(token)
 
 
 def voice_review_running() -> bool:
