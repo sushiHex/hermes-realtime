@@ -181,6 +181,17 @@ def test_only_the_reviewed_plugin_settings_are_staged_or_accepted(server, extra)
         validate_native_work_profile(config, server)
 
 
+@pytest.mark.parametrize("value", [True, "1", False, None])
+@pytest.mark.parametrize("name", ["HERMES_SAFE_MODE", "hermes_safe_mode"])
+def test_profile_refuses_the_key_that_starts_hermes_without_plugins(server, name, value):
+    # The gateway copies top-level keys into its environment, where Windows ignores case.
+    with pytest.raises(ValueError, match="plugin_settings_refused"):
+        build(base_config() | {name: value}, server)
+    config = build(base_config(), server) | {name: value}
+    with pytest.raises(ValueError, match="plugin_settings_refused"):
+        validate_native_work_profile(config, server)
+
+
 def test_staging_points_the_working_folder_at_a_new_empty_one(server, tmp_path):
     original = base_config() | {"terminal": {"cwd": str(tmp_path), "timeout": 60}}
     config = build(original, server)

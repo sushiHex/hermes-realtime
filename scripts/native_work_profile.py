@@ -185,8 +185,10 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
     plugins, entries, entry, settings = _plugin_sections(config)
     timeout = plugins.get("hook_callback_timeout")
     if (
+        # Hermes copies this key into its environment, and then loads no plugin at all.
+        any(str(name).upper() == "HERMES_SAFE_MODE" for name in config)
         # Any other key is refused: `disabled` alone would keep the plugin from loading.
-        set(plugins) != {"enabled", "entries", "hook_callback_timeout"}
+        or set(plugins) != {"enabled", "entries", "hook_callback_timeout"}
         or type(timeout) is not int
         or timeout != 0
         or plugins["enabled"] != ["hermes-realtime"]
