@@ -129,6 +129,15 @@ async def test_detail_survives_a_spoken_part_that_only_cannot_be_read_aloud(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("detail", ["\u2022", "No displayable result was returned."])
+async def test_the_fixed_sentence_never_stands_in_for_a_detail_with_nothing_to_say(detail):
+    async with _delivered(_envelope("Open `check.py` first.", detail)) as answer:
+        assert answer.page == detail
+        assert answer.spoken == _UNSPOKEN
+        assert answer.update == answer.later == "No displayable result was returned."
+
+
+@pytest.mark.asyncio
 async def test_full_plain_result_preserves_4096_scalars_in_browser():
     tail = " Observed at 12:53. https://example.invalid/source"
     detail = "\U0001f30a" * (4096 - len(tail)) + tail

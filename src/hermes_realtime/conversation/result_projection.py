@@ -203,6 +203,8 @@ def _conversation_completion_text(status: str, voice_detail: str, visual_detail:
         if boundary < _MAX_CONVERSATION_COMPLETION_DETAIL_CHARS // 2:
             boundary = _MAX_CONVERSATION_COMPLETION_DETAIL_CHARS - 3
         full_result = full_result[:boundary].rstrip(" ,;:") + "..."
+    if voice_detail == UNSPOKEN_RESULT_NOTICE:
+        return full_result or _NO_DISPLAYABLE_RESULT
     normalized_voice = " ".join(voice_detail.split()).strip()
     if full_result == _NO_DISPLAYABLE_RESULT:
         return handoff

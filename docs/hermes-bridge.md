@@ -560,7 +560,8 @@ the spaces, tabs and line breaks allowed between the two elements. Accepted
 detail reaches the browser intact, including trailing source and time entries.
 If the only flaws in the voice are its length or backticks, the detail is still
 delivered and the host speaks a fixed sentence instead. Later conversation
-context then uses the detail alone. Any other flaw refuses the whole result.
+context then uses the detail alone. Any other flaw refuses the whole result. The web
+presenter still withholds its own answer when its spoken part has either flaw.
 Lone UTF-16 surrogates are not scalar values and are refused.
 
 `POST /api/v1/events` remains available for older browsers. Its completed result
