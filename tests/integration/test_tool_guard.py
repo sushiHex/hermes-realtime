@@ -86,8 +86,9 @@ def test_a_tool_call_that_named_no_tool_is_refused_but_may_be_corrected(in_revie
     # Hermes puts the real name in its place whenever it can make the call.
     answer = ToolGuard(lambda: in_review).check(tool_name="tool_call", args={})
     assert answer == {"action": "block", "message": (
-        "Nothing ran: tool_call did not name a tool it can call. Call web_search and "
-        "web_extract directly, or use tool_search for the exact name, then try again."
+        "Nothing ran: tool_call did not name a tool it can call. Use tool_search for the "
+        "exact name, then try again. web_search and web_extract are called directly, not "
+        "through tool_call."
     )}
     assert {"web_search", "web_extract", "tool_search"} <= READ_ONLY
 

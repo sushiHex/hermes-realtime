@@ -33,8 +33,9 @@ _REFUSAL = (
     "Do not retry; tell the user what would need to change."
 )
 _UNRESOLVED = (
-    "Nothing ran: tool_call did not name a tool it can call. Call web_search and "
-    "web_extract directly, or use tool_search for the exact name, then try again."
+    "Nothing ran: tool_call did not name a tool it can call. Use tool_search for the "
+    "exact name, then try again. web_search and web_extract are called directly, not "
+    "through tool_call."
 )
 UNTIED_CALL = (
     "Not done: this call could not be tied to one running job, so it may use neither project "
