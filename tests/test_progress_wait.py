@@ -65,17 +65,21 @@ async def test_writes_that_stop_fail_within_a_bound(monkeypatch, options, end, a
     [
         (59, 25.0, None),
         (59, 125.0, None),
-        (58, 25.0, "stalled at 58 of 59"),
-        (58, 125.0, "capped at 58 of 59"),
+        (58, 25.0, "stalled"),
+        (58, 125.0, "capped"),
     ],
 )
-async def test_a_late_look_fails_only_while_writes_are_missing(monkeypatch, writes, late, end):
+async def test_a_late_look_fails_only_while_writes_are_missing(
+    monkeypatch, capsys, writes, late, end
+):
     clock = _Writes(monkeypatch, pace=1.0, writes=writes, step=late)
     clock.now = writes - 1.0  # One write short; the next look is late and sees it done.
     with pytest.raises(_ProgressTimeout) if end else nullcontext() as raised:
         await _wait_for_progress(clock.count, 59)
-    assert end is None or str(raised.value) == end
+    assert end is None or str(raised.value) == f"{end} at 58 of 59"
     assert clock.now == writes - 1.0 + late
+    line = '[progress-wait] {"category":"%s","completed":58,"target":59}\n'
+    assert capsys.readouterr().err == ("" if end is None else line % end)
 
 
 @pytest.mark.asyncio

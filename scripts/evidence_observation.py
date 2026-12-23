@@ -647,15 +647,24 @@ async def _wait_for_progress(count: Callable[[], int], target: int) -> None:
     clock = asyncio.get_running_loop().time
     started = last = clock()
     seen = 0
-    while (current := count()) < target:
-        now = clock()
-        if now >= started + 120:
-            raise _ProgressTimeout(f"capped at {current} of {target}")
-        if now >= last + 20:
-            raise _ProgressTimeout(f"stalled at {current} of {target}")
-        if current > seen:
-            seen, last = current, now
-        await asyncio.sleep(0.01)
+    category = ""
+    try:
+        while (current := count()) < target:
+            now = clock()
+            if now >= started + 120:
+                category = "capped"
+            elif now >= last + 20:
+                category = "stalled"
+            if category:
+                raise _ProgressTimeout(f"{category} at {current} of {target}")
+            if current > seen:
+                seen, last = current, now
+            await asyncio.sleep(0.01)
+    finally:
+        if category:
+            print("[progress-wait] " + json.dumps({
+                "category": category, "completed": current, "target": target,
+            }, separators=(",", ":")), file=sys.stderr, flush=True)
 
 
 def _data_version(connection: sqlite3.Connection) -> int:
