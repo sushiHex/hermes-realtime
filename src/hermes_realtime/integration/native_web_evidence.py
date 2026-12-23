@@ -10,6 +10,7 @@ answers the call.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import inspect
 import json
@@ -339,6 +340,24 @@ def _has_tool_calls(response: Any, api_mode: str) -> bool:
         and choices
         and getattr(getattr(choices[0], "message", None), "tool_calls", None)
     )
+
+
+def _with_own_tools_only(request: object) -> dict[str, Any]:
+    """A copy of the model request that offers only the tools Hermes itself would run.
+
+    A provider runs every other type where no hook sees it, such as the web search that Hermes
+    declares on an xAI route in place of its own. If the tools cannot be read, none are offered,
+    so that nothing can search. This must not raise: Hermes would send the original request.
+    """
+    if type(request) is not dict:
+        return {}
+    offered = dict(request)
+    tools = offered.pop("tools", None)
+    own = [
+        tool for tool in (tools if type(tools) is list else [])
+        if type(tool) is dict and type(tool.get("type")) is str and tool["type"] == "function"
+    ]
+    return offered | {"tools": own} if own else offered
 
 
 class NativeWebEvidence:
@@ -722,6 +741,8 @@ class NativeWebEvidence:
         next_call = kw.get("next_call")
         if not callable(next_call):
             raise RuntimeError("native LLM execution middleware payload invalid")
+        if self.one_kind:
+            request = _with_own_tools_only(request)
         try:
             run_id, row = self.scope()
         except BaseException as error:
@@ -732,14 +753,18 @@ class NativeWebEvidence:
                 row = None
             if row is None:
                 return next_call(request)
-            self._refuse(run_id, row, _reason(error, "binding"), phase="llm-binding",
-                         error=error)
+            # The row is refused even if that cannot be printed; raising here would make Hermes
+            # send the original request, with the tools left out above.
+            with contextlib.suppress(Exception):
+                self._refuse(run_id, row, _reason(error, "binding"), phase="llm-binding",
+                             error=error)
         if row is None:
             return next_call(request)
         try:
             self.presentation.validate_route(kw)
         except BaseException as error:
-            self._refuse(run_id, row, _reason(error, "route"), phase="route", error=error)
+            with contextlib.suppress(Exception):
+                self._refuse(run_id, row, _reason(error, "route"), phase="route", error=error)
         result = next_call(request)
         if inspect.isawaitable(result):
             return self._finish_after_await(run_id, row, result, kw)

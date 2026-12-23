@@ -3,7 +3,10 @@
 Opt-in, with the same two settings as test_tool_guard_native.py, which also explains them.
 """
 
+import contextlib
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -77,6 +80,75 @@ def test_one_job_uses_one_kind_and_a_refusal_brings_nothing_back(tmp_path, inlin
     assert value["undecided_ran"] == []
     assert result_object("web_search", value["late"]) == {"error": NO_JOB}
     assert value["late_ran"] == ["project_read"]
+
+
+@contextlib.contextmanager
+def stand_in_model():
+    """A Responses model on loopback that answers every request; yields its port and requests."""
+    requests = []
+    item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": "Synthetic answer.", "annotations": []}]}
+    response = {"id": "resp_1", "object": "response", "created_at": 1, "status": "completed",
+                "model": "synthetic-model", "output": [item], "tools": [], "tool_choice": "auto",
+                "parallel_tool_calls": True}
+    events = [
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": "response.completed", "response": response},
+    ]
+    stream = "".join(
+        f"event: {event['type']}\ndata: {json.dumps(event | {'sequence_number': number})}\n\n"
+        for number, event in enumerate(events)).encode()
+
+    class Model(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_error(404)
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path != "/v1/responses":
+                return self.send_error(404)
+            requests.append(json.loads(body))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(stream)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield server.server_port, requests
+        finally:
+            server.shutdown()
+
+
+@pytest.mark.parametrize("project_copy", [True, False])
+def test_only_a_project_copy_keeps_the_provider_from_searching(tmp_path, project_copy):
+    settings = {"web_evidence": True}
+    if project_copy:
+        settings["project_snapshot"] = setting(
+            tmp_path / "copy.json", document(name="hermes-realtime"))
+    with stand_in_model() as (port, requests):
+        settings["presentation"] = {
+            "provider": "xai", "base_url": f"http://127.0.0.1:{port}/v1",
+            "model": "synthetic-model", "api_mode": "codex_responses",
+            "api_key_env": "SYNTHETIC_KEY",
+        }
+        value, _ = run_process(
+            tmp_path, "native_provider_search_case.py", "--port", str(port), settings=settings,
+            web={"backend": "xai"})
+    # An admitted job, then a turn that belongs to none, like Hermes's own review after a job.
+    assert set(value["answers"].values()) == {"Synthetic answer."} and len(requests) == 2
+    assert (value["rows"], value["disposition"], value["invalid"]) == (1, "no_web", False)
+    for request in requests:
+        offered = [tool.get("name", tool["type"]) for tool in request["tools"]]
+        assert "web_extract" in offered
+        # Hermes declares the provider's own search here in place of its web_search.
+        assert ({"type": "web_search"} in request["tools"]) is not project_copy
+        assert ("web_search" in offered) is not project_copy
+        assert ("project_read" in str(request["tools"])) is project_copy
 
 
 def test_without_a_copy_a_project_tool_name_means_nothing(tmp_path):

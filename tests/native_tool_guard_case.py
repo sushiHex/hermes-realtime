@@ -19,12 +19,14 @@ from types import SimpleNamespace
 RUN, OTHER_RUN = "run_" + "a" * 32, "run_" + "b" * 32
 
 
-def forbid_network():
+def forbid_network(port=None):
+    """Refuse every address, except one loopback ``port`` if the case serves something there."""
     socketpair_code = getattr(socket.socketpair, "__code__", None)
 
-    def offline(event, _):
+    def offline(event, given):
         if event in {"socket.connect", "socket.getaddrinfo", "socket.sendto"} and not (
             event == "socket.connect" and sys._getframe(1).f_code is socketpair_code
+            or port is not None and ("127.0.0.1", port) in (given[:2], given[1])
         ):
             raise PermissionError("tool-guard-proof-network-forbidden")
 

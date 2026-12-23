@@ -11,6 +11,7 @@ otherwise on another thread with a copy of the context (hermes_cli/plugins.py:56
 import asyncio
 import contextlib
 import contextvars
+import copy
 import itertools
 import json
 import threading
@@ -343,6 +344,65 @@ async def test_a_lost_job_is_refused_also_when_nothing_can_be_printed(monkeypatc
         native_web_evidence, "print", lambda *_, **__: 1 // 0, raising=False)
     assert hermes.answer(tool) == NO_JOB
     assert hermes.ran == []
+
+
+SEARCH, FUNCTION = {"type": "web_search"}, {"type": "function", "name": "web_extract"}
+
+
+def sent(observer, request, run=RUN):
+    """What the model is sent. Hermes sends the original when middleware fails before the call."""
+    requests = []
+    message = SimpleNamespace(content="Answer.", refusal=None, tool_calls=None)
+    answer = SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=message)])
+
+    def turn():
+        session.set(run)
+        try:
+            observer.llm_execution(
+                request=request, api_mode="chat_completions",
+                next_call=lambda given: requests.append(given) or answer)
+        except Exception:
+            if not requests:
+                requests.append(request)
+        return requests
+
+    [given] = in_thread(contextvars.copy_context(), turn)
+    return given
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("printing", [True, False], ids=["", "cannot print"])
+@pytest.mark.parametrize("state", ["no session", "no job", "running", "lost", "other route"])
+async def test_the_model_is_never_offered_a_tool_its_provider_runs(monkeypatch, state, printing):
+    hermes = Hermes()
+    if state not in {"no session", "no job"}:
+        hermes.start()
+    if state == "lost":
+        hermes.observer.adapter._active_run_tasks.clear()
+    if state == "other route":
+        monkeypatch.setattr(hermes.observer.presentation, "validate_route", lambda _: 1 // 0)
+    if not printing:
+        monkeypatch.setattr(
+            native_web_evidence, "print", lambda *_, **__: 1 // 0, raising=False)
+    request = {"model": "test", "tools": [SEARCH, FUNCTION, {"type": "code_interpreter"}]}
+    before = copy.deepcopy(request)
+    given = sent(hermes.observer, request, "" if state == "no session" else RUN)
+    assert given == {"model": "test", "tools": [FUNCTION]}
+    assert request == before
+
+
+def test_tools_that_cannot_be_read_are_not_offered_at_all():
+    observer = Hermes().observer
+    for tools in ((SEARCH, FUNCTION), SEARCH, "web_search", None, [], [SEARCH], [
+            None, "function", ["function"], {}, {"type": None}, {"type": Unequal("function")}]):
+        assert sent(observer, {"model": "test", "tools": tools}) == {"model": "test"}
+    assert sent(observer, {"model": "test"}) == {"model": "test"}
+    assert sent(observer, ["tools", SEARCH]) == {}
+
+
+def test_without_a_copy_the_request_is_left_alone():
+    request = {"model": "test", "tools": [SEARCH, FUNCTION]}
+    assert sent(Hermes(one_kind=False).observer, request) is request
 
 
 IDENTITY = {

@@ -392,9 +392,15 @@ One job may use the project copy or the web, never both, so that project text ca
 web address. The job's first project or web call decides, even if that call fails, and it holds
 until the job ends. A call of the other kind does not run: the worker is told what was not done,
 and you can ask for that part as a separate job. `vram_status` and the tool-list helpers count as
-neither, and a call that cannot be tied to one running job gets neither. The rule covers tool
-calls only. The voice model writes each job's request, so a web job's request can still repeat
-something an earlier project job answered.
+neither, and a call that cannot be tied to one running job gets neither. The voice model writes
+each job's request, so a web job's request can still repeat something an earlier project job
+answered.
+
+The rule covers the tools Hermes offers. With a project copy, the plugin takes any tool that the
+provider would run itself out of the request, so a job on an xAI route with `web.backend: xai`
+has no web search. A provider or model that searches on its own, such as an OpenRouter model id
+ending in `:online` or a search set in a provider's `extra_body`, cannot be seen, so do not use
+one with a project copy.
 
 The copy therefore needs `web_evidence` set to `true`, with its `presentation`
 ([native web evidence](native-web-evidence.md)), and `read_only_tools`, which staging sets.
