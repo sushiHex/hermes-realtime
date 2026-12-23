@@ -502,15 +502,17 @@ def test_project_text_comes_after_the_notice_and_cannot_replace_it(tmp_path, too
 
 
 def test_a_full_page_of_matches_reaches_the_bound_and_never_passes_it(tmp_path):
-    # One more character per line moves the end of the page by under 50, so some page ends there.
+    # One more character in the first line moves the end of the page by one, so some page ends
+    # exactly there. The last few characters are kept for a match total with more digits.
     sizes = []
-    for width in range(270, 300):
-        files = {"a.txt": ("x" * width + "\n") * 60}
+    for width in range(2, 300):
+        files = {"a.txt": "x" * width + "\n" + ("x" * 290 + "\n") * 60}
         tools = register({
             "project_snapshot": setting(tmp_path / "copy.json", document(files, {})),
         })
         sizes.append(len(tools["project_search"].handler({"text": "xx"})))
-    assert 15_930 < max(sizes) <= project_reading.MAX_RESULT_CHARS
+    bound = project_reading.MAX_RESULT_CHARS
+    assert bound - 10 < max(sizes) <= bound
 
 
 def test_results_stay_within_the_bound_for_the_longest_names(tmp_path):
