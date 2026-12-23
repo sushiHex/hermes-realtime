@@ -12,6 +12,7 @@ The caller holds the home and starts neither the gateway nor the host before thi
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 
@@ -33,6 +34,7 @@ from hermes_realtime.integration.voice_tail import (
 )
 
 _CONCRETE_PATH = type(Path())
+_STORE = "voice-companion.db"
 
 
 def settle_archive_claim(tail: Path, home: Path) -> str:
@@ -44,9 +46,10 @@ def settle_archive_claim(tail: Path, home: Path) -> str:
     if type(tail) is not _CONCRETE_PATH or type(home) is not _CONCRETE_PATH:
         raise TypeError("the tail and the Hermes home must be exact pathlib Paths")
     try:
-        if not tail.exists():
-            return "no_claim"
+        tail.lstat()
         owner = lock_run_record(tail)
+    except FileNotFoundError:
+        return "no_claim"
     except OSError:
         return "tail_unreadable"
     if owner is None:
@@ -88,15 +91,40 @@ def _settle(tail: Path, home: Path) -> str:
     return "released"
 
 
+def _names(folder: Path) -> frozenset[str]:
+    """Every name in ``folder``. Only a listing shows that something is absent."""
+    with os.scandir(folder) as entries:
+        return frozenset(entry.name for entry in entries)
+
+
+def _stores(plugin_data: Path) -> list[Path]:
+    """The companion store of every plugin folder that holds one, or a part of one."""
+    stores = []
+    with os.scandir(plugin_data) as folders:
+        for folder in folders:
+            if folder.is_file(follow_symlinks=False):
+                continue
+            store = Path(folder.path) / _STORE
+            parts = {name for name in _names(store.parent) if name.startswith(_STORE)}
+            if parts:
+                # Opening a store that is gone would make a new one beside what it left.
+                if _STORE not in parts:
+                    raise FileNotFoundError(_STORE)
+                stores.append(store)
+    return stores
+
+
 def _holds(home: Path, conversation_id: str) -> str | None:
     """What this home may hold for the conversation, or None when it is shown to hold nothing."""
-    database = home / "state.db"
-    stores = sorted((home / "plugin-data").glob("*/voice-companion.db"))
+    names = _names(home)
+    # A log it left behind counts too: rows may be in it and nowhere else.
+    database = any(name.startswith("state.db") for name in names)
+    stores = _stores(home / "plugin-data") if "plugin-data" in names else []
     if len(stores) > 1:
         return "store_ambiguous"
     if not stores:
         # A database without its companion store may hold rows whose binding was lost.
-        return "store_missing" if database.exists() else None
+        return "store_missing" if database else None
     store = CompanionStore(stores[0])
     try:
         if store.deletion(conversation_id) is not None:
@@ -109,12 +137,14 @@ def _holds(home: Path, conversation_id: str) -> str | None:
             return "deleted"
         if record.quarantine is not None:
             return "quarantined"
+        # A pending state without a cursor is a creation that never finished: it has no row, and
+        # the companion finishes it.
         if record.pending is not None and record.pending.cursor is not None:
             return "pending"
         if record.committed is not None and record.committed.cursor is not None:
             return "held"
     # After a lost store the companion makes a new one with a fresh record, so an empty
     # record proves nothing while the database still holds rows of this conversation.
-    if database.exists() and database_holds_voice_rows(database, conversation_id):
+    if database and database_holds_voice_rows(home / "state.db", conversation_id):
         return "rows_without_record"
     return None

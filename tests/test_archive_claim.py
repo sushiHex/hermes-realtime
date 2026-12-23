@@ -13,8 +13,9 @@ import importlib.util
 import json
 import shutil
 import sqlite3
+import subprocess
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -450,6 +451,139 @@ async def test_any_other_state_of_the_home_resets_nothing(
     saved = tail.read_bytes()
     assert settle_archive_claim(tail, home) == expected
     assert tail.read_bytes() == saved
+
+
+@contextlib.contextmanager
+def _denied(path: Path) -> Iterator[None]:
+    """Windows lets nobody read ``path`` or what it holds; the owner can still undo that."""
+    if sys.platform != "win32":
+        pytest.skip("Windows access control")
+    everyone = "*S-1-1-0"
+
+    def change(*arguments: str) -> None:
+        subprocess.run(["icacls", str(path), *arguments], check=True, capture_output=True)
+
+    inherited = "(OI)(CI)" if path.is_dir() else ""
+    change("/deny", f"{everyone}:{inherited}(RD,X,RA,REA)")
+    try:
+        yield
+    finally:
+        change("/remove:d", everyone)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("denied", "expected"),
+    [
+        ("plugin-data", "store_unreadable"),
+        ("plugin-data/hermes-realtime", "store_unreadable"),
+        ("plugin-data/hermes-realtime/voice-companion.db", "store_unreadable"),
+        ("plugin-data/another", "store_unreadable"),
+        ("state.db", "store_unreadable"),
+        (".", "store_unreadable"),
+        ("..", "tail_unreadable"),
+    ],
+)
+async def test_what_cannot_be_read_is_never_taken_for_absent(
+    tail: Path, home: Path, tmp_path: Path, denied: str, expected: str
+) -> None:
+    await _claimed(tail, tmp_path)
+    assert await _run(tail, home, "Three") == "identity"  # A fresh record, which would release.
+    if denied.endswith("another"):
+        second = home / denied / "voice-companion.db"
+        second.parent.mkdir()
+        shutil.copyfile(_store_path(home), second)
+    saved = tail.read_bytes()
+    with _denied((home / denied).resolve()):
+        assert settle_archive_claim(tail, home) == expected
+    assert tail.read_bytes() == saved
+
+
+@pytest.mark.asyncio
+async def test_a_folder_that_cannot_be_listed_may_hold_a_store(
+    tail: Path, home: Path, tmp_path: Path
+) -> None:
+    """No store and no database is seen: only the folder says that something may be there."""
+    await _claimed(tail, tmp_path)
+    folder = _store_path(home).parent
+    folder.mkdir(parents=True)
+    saved = tail.read_bytes()
+    for unreadable in (folder, folder.parent):
+        with _denied(unreadable):
+            assert settle_archive_claim(tail, home) == "store_unreadable"
+        assert tail.read_bytes() == saved
+    assert settle_archive_claim(tail, home) == "released"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("left", "expected"),
+    [
+        ("state.db-wal", "store_missing"),
+        ("state.db-journal", "store_missing"),
+        ("plugin-data/hermes-realtime/voice-companion.db-journal", "store_unreadable"),
+    ],
+)
+async def test_what_a_lost_file_left_behind_still_counts(
+    tail: Path, home: Path, tmp_path: Path, left: str, expected: str
+) -> None:
+    await _claimed(tail, tmp_path)
+    (home / left).parent.mkdir(parents=True, exist_ok=True)
+    (home / left).write_bytes(b"rows not yet moved into the file that is gone")
+    saved = tail.read_bytes()
+    assert settle_archive_claim(tail, home) == expected
+    assert tail.read_bytes() == saved
+
+
+@pytest.mark.asyncio
+async def test_an_empty_store_does_not_answer_for_a_database_that_left_its_log(
+    tail: Path, home: Path, tmp_path: Path
+) -> None:
+    await _claimed(tail, tmp_path)
+    assert await _run(tail, home, "Three") == "identity"
+    (home / "state.db").unlink()
+    (home / "state.db-wal").write_bytes(b"rows")
+    saved = tail.read_bytes()
+    assert settle_archive_claim(tail, home) == "store_unreadable"
+    assert tail.read_bytes() == saved
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dies_at", ["create_session", "promote"])
+async def test_a_creation_that_never_finished_covers_no_row(
+    tail: Path, home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dies_at: str
+) -> None:
+    """The first start died while the archive was being created: a pending state, and no row."""
+    await _claimed(tail, tmp_path)
+
+    class Killed(BaseException):
+        pass
+
+    def crash(*_arguments: object) -> None:
+        raise Killed
+
+    owner = HermesArchivePort if dies_at == "create_session" else CompanionStore
+    writer = VoiceTailWriter(tail, conversation_ids=lambda: "conv")
+    context = ConversationContextStore(on_change=writer.update)
+    await writer.open(context)
+    context.record_user_transcript(Transcript(text="Three", final=True))
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, dies_at, crash)
+        with contextlib.suppress(Killed):
+            async with _companion(home) as service:
+                await service.archive(archive_event(await writer.next_batch()))
+    await writer.close()
+    with contextlib.closing(CompanionStore(_store_path(home))) as store:
+        record = store.read("conv")
+        assert record is not None and record.committed is None
+        assert record.pending is not None and record.pending.cursor is None
+
+    assert settle_archive_claim(tail, home) == "released"
+    # The companion finishes the creation, takes the rows, and opens on them again.
+    assert await _run(tail, home, "Four") is None
+    assert _stored(home) == [(2, "Three", [0, 1]), (3, "Four", None)]
+    assert await _run(tail, home, "Five") is None
+    assert _archive(tail).cursor == 4
 
 
 def test_a_store_without_a_database_answers_for_itself(tail: Path, home: Path) -> None:
