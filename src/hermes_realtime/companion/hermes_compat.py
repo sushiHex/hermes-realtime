@@ -23,6 +23,7 @@ import importlib
 import inspect
 import json
 import os
+import sqlite3
 import stat
 import threading
 import time
@@ -43,6 +44,7 @@ from hermes_realtime.companion.integrity import (
     plan_archive,
     platform_message_id,
     project,
+    validate_conversation_id,
     voice_metadata,
 )
 from hermes_realtime.companion.review import ReviewRequest, review_snapshot_admitted
@@ -597,6 +599,25 @@ def copies_absent(db: Any, session_ids: tuple[str, ...], copies: tuple[str, ...]
         )
 
     return bool(_method(_session_db(db), "SessionDB._execute_write")(read))
+
+
+def database_holds_voice_rows(database: Path, conversation_id: str) -> bool:
+    """Whether a stopped profile's ``state.db`` holds any archived row of this conversation.
+
+    It reads the file itself, without Hermes, for a caller that runs before any gateway.
+    """
+
+    validate_conversation_id(conversation_id)
+    with contextlib.closing(
+        sqlite3.connect(f"{database.absolute().as_uri()}?mode=ro", uri=True, timeout=5.0)
+    ) as connection:
+        # Compared as a prefix: an id may hold "_", which LIKE would read as any character.
+        prefix = f"voice:{conversation_id}:"
+        return connection.execute(
+            "SELECT 1 FROM messages WHERE platform_message_id IS NOT NULL "
+            "AND substr(platform_message_id, 1, ?) = ? LIMIT 1",
+            (len(prefix), prefix),
+        ).fetchone() is not None
 
 
 def open_session_db() -> Any:
