@@ -92,9 +92,9 @@ shows the prompt once more; answer it the same way.
 Local media still works under those Block rules. With them in place (measured on LiveKit
 1.13.4), the native integration tests and the real-Chrome self-acceptance gate pass, and every ICE
 candidate pair LiveKit selected was UDP to port 7882 with both ends on this computer's own
-adapter addresses (LAN, Tailscale,
-WSL and link-local, IPv4 and IPv6). The client and the server are the same host, so that
-traffic is not subject to the inbound filter, while the same ports stay blocked to every other
+adapter addresses (LAN, Tailscale, WSL and
+link-local, IPv4 and IPv6). The client and the server are the same host, so that traffic is not
+subject to the inbound filter, while the same ports stay blocked to every other
 machine. No allow rule is needed.
 
 Windows Firewall applies a Block rule over any Allow rule for the same traffic, so those Block
