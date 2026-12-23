@@ -358,7 +358,8 @@ tail are durable. A version-4 tail's intent moves into the record, which keeps o
 the 64 a request may fill for it. An unreadable record is reported as `unknown`, with a
 `[voice-deletes]` marker, never as idle, and is rewritten as that known loss, never as empty.
 A delete of a conversation no archive batch ever left the host for completes locally, since
-no companion can hold it. There is no voice deletion command.
+no companion can hold it. An outbox that no longer holds row 0 does not show that, so its
+delete waits for the companion. There is no voice deletion command.
 
 The record holds up to 64 pending deletes and the newest one verified complete. The sender
 holds its companion link open and resends every pending delete each round, so one that stays

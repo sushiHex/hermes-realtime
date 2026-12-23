@@ -679,6 +679,20 @@ A backend outage never silences the voice.
 - **What the MVP resumes.** Not tasks: a restart stops the background runs a crashed process
   left running and says so. It resumes the bounded voice tail locally, while Hermes holds the
   archived conversation. These limits belong in #159's statement of the MVP, not hidden.
+- **One Hermes home per saved conversation.** An archive is only worth its record of what it
+  holds, so the preview serves every copy from one Hermes home beside the saved conversation:
+  session database, companion store, memory and learned skills last, and each start replaces
+  only the inputs its copy supplies. The saved conversation's claim on archived rows is dropped
+  only when that home is shown to hold none of them: its companion store records no stored,
+  pending, quarantined or deleted row and the database has none, or there is neither store nor
+  database. In every other case nothing is reset, the start says why, and the companion refuses
+  a mismatch as before. Rows archived only in an earlier copy's home are not imported; they
+  stay a recorded gap. Deleting a conversation never reaches earlier copies' folders. Two
+  limits matter more in a home that lasts, both in #712: a conversation holds at most 4,096
+  archived rows, and a Hermes update that adds a message column changes every row's
+  fingerprint and so quarantines the conversation. Hermes itself resumes scheduled jobs, board
+  tasks and undelivered delegations it finds in its home. The tools a voice job is allowed
+  cannot create any, and that restriction is now what keeps a task from resuming.
 - **Memory egress.** Voice text reaches built-in memory only; no external memory provider
   receives it. The companion builds its review parent with `skip_memory=True`, so no external
   provider exists on the review path. A run carries a voice tail only on a profile whose memory
@@ -701,7 +715,9 @@ A backend outage never silences the voice.
   and while any remains, or a `/branch` copy still names a chain session or frozen copy, the
   delete stays pending. A copy made later from a frozen copy is tracked only while that source
   exists. A delete for a conversation the companion never bound is refused, never completed;
-  one no archive batch ever left the host for completes on the host. Evidence capture keeps its
+  one no archive batch ever left the host for completes on the host, unless its first row is
+  already gone: that gap may stand for rows an earlier copy's home archived, so the delete
+  waits for the companion. Evidence capture keeps its
   own transcript copy, so the voice delete control is unavailable while capture is on; a spool
   an earlier capture-enabled run left is not detected.
   Hermes run records also remain; terminal records are pruned 24 hours after their last status

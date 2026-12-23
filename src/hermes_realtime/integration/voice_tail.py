@@ -301,6 +301,27 @@ def voice_tail_bytes(view: DurableConversation, archive: ArchiveOutbox) -> bytes
     return json.dumps(document, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
 
+def without_archive_claim(archive: ArchiveOutbox) -> ArchiveOutbox:
+    """The same outbox, claiming no archived row: rows 0 through the cursor become a gap.
+
+    For an archive shown to hold none of them. Every waiting row is kept, except that only a
+    user row can carry a gap, so answers waiting before the first one join it. Review ranges
+    name rows the archive never had, so none of them survives.
+    """
+    if archive.cursor is None:
+        raise ValueError("this outbox claims no archived row")
+    rows = archive.rows
+    while rows and rows[0].role != "user":
+        rows = rows[1:]
+    if rows:
+        rows = (replace(rows[0], gap_before=(0, rows[0].seq - 1)), *rows[1:])
+        gap = archive.gap
+    else:
+        gap = (0, archive.next_seq - 1)
+    return replace(
+        archive, cursor=None, rows=rows, frozen=0, gap=gap, review=ReviewProgress())
+
+
 def _identity(value: object) -> bool:
     return type(value) is int and 0 <= value <= MAX_IDENTITY
 
@@ -939,9 +960,14 @@ class VoiceTailWriter:
             or new_id == old[0]
         ):
             raise ValueError("replacement conversation id is invalid")
-        # A batch is frozen durably before it is sent, so with no frozen batch and no
-        # acknowledgment none ever left this host: the companion never held this binding.
-        offered = self._cursor is not None or self._frozen > 0
+        # A batch is frozen durably before it is sent, so with no frozen batch, no
+        # acknowledgment and row 0 still here, none ever left this host. A gap from row 0 is
+        # also what a dropped claim leaves (``without_archive_claim``): another Hermes home
+        # may hold those rows, so only the companion may call their delete complete.
+        gap = self._outbox[0].gap_before if self._outbox else self._gap
+        offered = (
+            self._cursor is not None or self._frozen > 0 or gap is not None and gap[0] == 0
+        )
         # All changes before the first suspension run on the event loop as one transition.
         store.clear_voice_history()
         self._retire(new_id, old[1] + 1, previous=old)
@@ -1548,4 +1574,5 @@ __all__ = [
     "parse_voice_tail",
     "row_wire_bound",
     "voice_tail_bytes",
+    "without_archive_claim",
 ]

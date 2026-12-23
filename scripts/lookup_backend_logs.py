@@ -1,6 +1,7 @@
 """Bounded private child output; delegates all process ownership to Processes."""
 
 import json
+import os
 import re
 import subprocess
 import threading
@@ -299,12 +300,14 @@ class CappedProcesses:
     def __getattr__(self, name: Any) -> Any:
         return getattr(self.owner, name)
 
-    def spawn(self, name: Any, argv: Any, *, env: Any, cwd: Any = None, log: Any) -> Any:
+    def spawn(self, name: Any, argv: Any, *, env: Any, cwd: Any = None, log: Any,
+              inherit: Any = None) -> Any:
+        """Start one owned root. It alone is given the open handle ``inherit``."""
         witness = CappedCapture(self.directory / (name + ".private.log"))
         self.captures[name] = witness
         if name in self.owner.roots:
             raise RuntimeError("owned launch already attempted")
-        return self._launch(name, argv, env, cwd, witness)
+        return self._launch(name, argv, env, cwd, witness, inherit)
 
     def respawn(self, name: Any, argv: Any, *, env: Any, cwd: Any = None, log: Any) -> Any:
         """Start the successor of an owned root that has exited; anything else is refused.
@@ -323,16 +326,26 @@ class CappedProcesses:
         del self.owner.roots[name]
         return self._launch(name, argv, env, cwd, witness)
 
-    def _launch(self, name: Any, argv: Any, env: Any, cwd: Any, witness: Any) -> Any:
-        process = subprocess.Popen(
-            argv,
-            env=dict(env),
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
-        )
+    def _launch(self, name: Any, argv: Any, env: Any, cwd: Any, witness: Any,
+                inherit: Any = None) -> Any:
+        startup = None
+        if inherit is not None:
+            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [inherit]})
+            os.set_handle_inheritable(inherit, True)
+        try:
+            process = subprocess.Popen(
+                argv,
+                env=dict(env),
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                startupinfo=startup,
+                creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP,
+            )
+        finally:
+            if inherit is not None:
+                os.set_handle_inheritable(inherit, False)
         self.owner.roots[name] = process
         self._pipes.append(process)
         self.owner._record()

@@ -36,7 +36,7 @@ TIERS: tuple[frozenset[str], ...] = (
     # The outside: transports, providers, surfaces and the Hermes side.
     frozenset({"client", "companion", "integration", "livekit", "providers", "testing"}),
     # Composition roots: the only place the outside is wired together.
-    frozenset({"hermes_plugin", "host_launcher", "launcher"}),
+    frozenset({"archive_claim", "hermes_plugin", "host_launcher", "launcher"}),
 )
 
 # How an import is reached. All three are dependencies of the design: a function-level

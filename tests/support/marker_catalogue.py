@@ -695,6 +695,7 @@ UNPROVEN_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
             "*: call: stop_preview(args.output)",
             "category: subscript: result['category']",
             "ports: call: _owned_ports(plan)",
+            "state: call: archive_claim.settle_archive_claim(_conversation_store(plan), home)",
         ),
         "voice-preview-host-failure": (
             "failure_kind: subscript: _failure_status(error)['failure_kind']",

@@ -133,7 +133,8 @@ class SessionDB:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(db_path, isolation_level=None, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.executescript(SCHEMA)
+        if not self._conn.execute("SELECT 1 FROM sqlite_master").fetchone():
+            self._conn.executescript(SCHEMA)
 
     def close(self) -> None:
         self._conn.close()

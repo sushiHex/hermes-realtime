@@ -62,6 +62,7 @@ def dev_service_case(tmp_path, monkeypatch):
         "health_calls": 0,
         "host_http_calls": 0,
         "spawned": [],
+        "inherited": {},
         "host_stop": {"hang": False, "exit_code": 0, "poll_error": False},
     }
     pids = {"gateway": 41001, "livekit": 41002, "host": 41003}
@@ -69,7 +70,8 @@ def dev_service_case(tmp_path, monkeypatch):
         state["tcp"][port] = False
 
     monkeypatch.setattr(preview_cutover.sys, "platform", "win32")
-    monkeypatch.setattr(preview_cutover, "_active_plan", lambda _path: (plan, None, profile))
+    prepared = {"config_sha256": preview_cutover.digest(profile / "config.yaml")}
+    monkeypatch.setattr(preview_cutover, "_active_plan", lambda _path: (plan, prepared, profile))
     monkeypatch.setattr(preview_cutover, "preflight", lambda *_args: None)
 
     def tcp_accepting(port: int) -> bool:
@@ -108,6 +110,8 @@ def dev_service_case(tmp_path, monkeypatch):
         return [str(executable), str(port)]
 
     monkeypatch.setattr(preview_cutover, "_livekit_command", livekit_command)
+    # tests/test_preview_archive_home.py runs the real one.
+    monkeypatch.setattr(preview_cutover, "_prepare_archive_home", lambda *_args: profile)
     monkeypatch.setattr(preview_cutover, "_gateway_environment", lambda *_args: {})
     monkeypatch.setattr(preview_cutover, "_host_environment", lambda *_args: {})
     monkeypatch.setattr(
@@ -137,8 +141,9 @@ def dev_service_case(tmp_path, monkeypatch):
             self.owned = owned
             self.roots = {}
 
-        def spawn(self, name, _argv, *, env, cwd=None, log=None):
+        def spawn(self, name, _argv, *, env, cwd=None, log=None, inherit=None):
             assert name in pids
+            state["inherited"][name] = inherit
             assert type(env) is dict
             pid = pids[name]
             process = _FakeProcess(pid)

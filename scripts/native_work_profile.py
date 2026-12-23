@@ -176,7 +176,8 @@ def _operator_values(config: dict[str, Any]) -> dict[str, Any]:
     Also without the providers Hermes is told to hide: naming one there chooses nothing.
     """
     values = {name: value for name, value in config.items() if name != "mcp_servers"}
-    for section, name in (("terminal", "cwd"), ("model_catalog", "excluded_providers")):
+    for section, name in (("terminal", "cwd"), ("model_catalog", "excluded_providers"),
+                          ("skills", "external_dirs")):
         if type(values.get(section)) is dict:
             values[section] = values[section] | {name: None}
     plugins, entries, entry, settings = _plugin_sections(config)
