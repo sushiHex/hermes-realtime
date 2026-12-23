@@ -137,7 +137,7 @@ def test_copy_is_the_exact_committed_text_and_never_the_working_tree(
     assert report == {
         "sha256": hashlib.sha256(raw).hexdigest(), "name": "demo", "commit": revision,
         "tree": document["tree"], "files": 4, "text_bytes": text_bytes, "snapshot_bytes": len(raw),
-        "left_out": [],
+        "included": sorted(entries), "left_out": [],
     }
 
 
@@ -195,7 +195,7 @@ def test_login_and_secret_names_are_left_out_unread_in_any_case_and_in_folders(
 
 
 def test_links_submodules_binary_and_oversize_files_are_left_out_with_a_reason(
-    repository, output, monkeypatch,
+    repository, output, monkeypatch, capsys,
 ):
     monkeypatch.setattr(project_snapshot, "MAX_FILE_BYTES", 64)
     revision = commit(repository, {
@@ -212,6 +212,7 @@ def test_links_submodules_binary_and_oversize_files_are_left_out_with_a_reason(
     assert build(repository, revision, output) == 0
     document = json.loads(output.read_bytes())
     assert [row["path"] for row in document["files"]] == ["kept.txt"]
+    assert json.loads(capsys.readouterr().out)["included"] == ["kept.txt"]
     assert document["left_out"] == [
         {"path": ".env", "reason": "symlink"},
         {"path": "auth.json", "reason": "secret_name"},

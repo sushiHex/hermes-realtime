@@ -1,9 +1,10 @@
 """Build one fixed copy of a project's committed text for the background worker to read.
 
-An operator names a repository and a full commit id, reviews the printed list of what was
-left out, and pins the printed SHA-256 in the plugin's ``project_snapshot`` setting. Only
-committed objects of that commit are read, through git plumbing that applies no hook, filter
-or textconv. A limit refuses the whole build: a file is never dropped to make the rest fit.
+An operator names a repository and a full commit id, reviews the printed lists of what was
+included and left out, and pins the printed SHA-256 in the plugin's ``project_snapshot``
+setting. Only committed objects of that commit are read, through git plumbing that applies no
+hook, filter or textconv. A limit refuses the whole build: a file is never dropped to make the
+rest fit.
 """
 
 from __future__ import annotations
@@ -201,7 +202,9 @@ def build(repository: Path, commit: str, name: str) -> tuple[bytes, dict[str, An
     ).encode("utf-8")
     if len(raw) > MAX_SNAPSHOT_BYTES:
         raise SnapshotRefusal("snapshot_size")
+    # The long list goes first, so the hash and what was left out stay in view on a terminal.
     return raw, {
+        "included": [row["path"] for row in files],
         "sha256": hashlib.sha256(raw).hexdigest(), "name": name, "commit": commit, "tree": tree,
         "files": len(files), "text_bytes": text_bytes, "snapshot_bytes": len(raw),
         "left_out": left_out,

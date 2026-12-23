@@ -636,7 +636,7 @@ def test_every_included_file_of_this_repository_reads_back_as_git_shows_it(tmp_p
         start = page.get("next_start")
     tracked = git("ls-tree", "-r", "-z", "--name-only", revision).decode().split("\0")[:-1]
     assert sorted(files + [row["path"] for row in report["left_out"]]) == sorted(tracked)
-    assert len(files) == report["files"] > 500
+    assert files == report["included"] and len(files) == report["files"] > 500
 
     for index in range(0, len(files), 100):
         batch = files[index:index + 100]
