@@ -1,4 +1,4 @@
-"""The two close waits owed by the evidence writer: their window, and what an expiry says (#689).
+"""The waits owed by the evidence writer: their window, and what an expiry says (#689).
 
 Every scenario is a timeline of gaps between finished items. The clock moves only when the
 waiter sleeps, and each item finishes exactly when its gap ends, on the real writer thread. So
@@ -20,7 +20,11 @@ import pytest
 
 from hermes_realtime.evidence import admission as a
 from hermes_realtime.evidence import runtime as r
-from hermes_realtime.evidence.models import DrainDisposition
+from hermes_realtime.evidence.models import (
+    AppendDisposition,
+    BindingCloseReason,
+    DrainDisposition,
+)
 from hermes_realtime.production_observation import RolloverCloseObservationV1
 
 _PREFIX = "[evidence-writer-wait] "
@@ -106,11 +110,16 @@ class _Close:
         )
         self.runtime._writer = self.writer
         self.runtime._admission = SimpleNamespace(
-            final_admission_ordinal=0, request_drain=lambda _authority: drain
+            final_admission_ordinal=0,
+            request_drain=lambda _authority: drain,
+            invalidate_binding=lambda _authority: AppendDisposition.SESSION_TAINTED,
         )
         self.runtime._lifecycle_owner = SimpleNamespace(
-            mint_drain_authority=lambda **_: object(), retire_drain_lineage=lambda: None
+            mint_drain_authority=lambda **_: object(),
+            retire_drain_lineage=lambda: None,
+            close_binding=lambda _reason: object(),
         )
+        self.runtime._published = True
         if rollover:
             ticket = SimpleNamespace(event=self.signals["rollover"])
             self.runtime._active_rollover = (SimpleNamespace(ticket=ticket), None)
@@ -153,9 +162,13 @@ class _Close:
         """How long the last opened wait has lasted on the timeline."""
         return self.now - self.opened_at[-1]
 
-    async def refused(self, wait: str) -> RuntimeError:
+    async def stop(self) -> None:
+        """What Stop, reload and inactivity call during a session, while a page may wait."""
+        await self.runtime.invalidate_active_binding(BindingCloseReason.CLIENT_CLOSED)
+
+    async def refused(self, wait: str, *, live: bool = False) -> RuntimeError:
         with pytest.raises(RuntimeError) as raised:
-            await self.runtime.close()
+            await (self.stop() if live else self.runtime.close())
         assert type(raised.value) is RuntimeError
         assert str(raised.value) == _REFUSALS[wait]
         assert self.runtime._closed is False
@@ -206,7 +219,7 @@ def _hung(wait: str) -> list[list[_Finish]]:
         ({"close_timeout_seconds": 0.5}, 0.5, 0.5),
     ],
 )
-async def test_only_the_two_writer_waits_get_the_longer_default(
+async def test_only_the_writer_waits_of_a_close_get_the_longer_default(
     closing, monkeypatch, options, stage, progress
 ):
     close = closing(
@@ -228,11 +241,59 @@ async def test_only_the_two_writer_waits_get_the_longer_default(
 
 
 @pytest.mark.asyncio
-async def test_retiring_an_epoch_drains_longer_and_joins_as_before(closing):
-    close = closing([_Finish(9.0, signals="drain")], rollover=False)
-    await close.runtime._retire_invalidated_epoch()
-    assert (close.windows, close.joins) == ([10.0], [2.0])
+async def test_a_live_retirement_drains_and_joins_with_the_stage_limit(closing, capsys):
+    close = closing([_Finish(1.9), _Finish(1.9, lane="drain", signals="drain")], rollover=False)
+    await close.stop()
+    assert (close.windows, close.joins) == ([2.0], [2.0])
     assert close.runtime._writer is None
+    assert _lines(capsys) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "live", "closes"),
+    [({}, 2.0, 10.0), ({"close_timeout_seconds": 3.0}, 3.0, 3.0)],
+)
+async def test_a_close_that_begins_before_a_live_drain_does_not_lengthen_it(
+    closing, capsys, options, live, closes
+):
+    """Stop still waits for retention cleanup when close begins, and only then drains."""
+    drained = [_Finish(closes - 0.5, lane="drain", signals="drain")]
+    close = closing(_silent(), _silent(), _silent(), drained, rollover=False, **options)
+    runtime = close.runtime
+    cancelled, cleaned = asyncio.Event(), asyncio.Event()
+
+    async def retention():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+            await cleaned.wait()
+
+    runtime._retention_task = asyncio.create_task(retention())
+    await _REAL_SLEEP(0)
+    async with asyncio.timeout(_HANG_SECONDS):
+        stop = asyncio.create_task(close.stop())
+        await cancelled.wait()
+        shutdown = asyncio.create_task(runtime.close())
+        while not runtime._closing:
+            await _REAL_SLEEP(0)
+        assert close.windows == []
+        cleaned.set()
+        with pytest.raises(RuntimeError, match=_REFUSALS["drain"]):
+            await stop
+        with pytest.raises(ExceptionGroup) as refused:
+            await shutdown
+    assert [str(error) for error in refused.value.exceptions] == [_REFUSALS["drain"]] * 2
+    # The live drain, the recovery that close starts for it, and the drain of close itself.
+    assert close.windows == [live, closes, closes]
+    assert [line["window_ms"] for line in _lines(capsys)] == [
+        live * 1000, closes * 1000, closes * 1000,
+    ]
+    # A retried close starts another recovery, again with the window of a close.
+    await runtime.close()
+    assert runtime._closed is True
+    assert close.windows == [live, closes, closes, closes]
 
 
 @pytest.mark.parametrize(
@@ -268,11 +329,25 @@ async def test_a_slow_writer_that_keeps_finishing_items_now_closes(closing, caps
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("wait", ["rollover", "drain"])
-@pytest.mark.parametrize(("options", "window"), [({}, 10.0), ({"close_timeout_seconds": 2.0}, 2.0)])
-async def test_a_hung_writer_is_refused_at_the_window(closing, capsys, wait, options, window):
-    close = closing(*_hung(wait), **options)
-    refusal = await close.refused(wait)
+@pytest.mark.parametrize(
+    ("wait", "live", "options", "window"),
+    [
+        ("rollover", False, {}, 10.0),
+        ("drain", False, {}, 10.0),
+        ("drain", True, {}, 2.0),
+        ("rollover", False, {"close_timeout_seconds": 3.0}, 3.0),
+        ("drain", False, {"close_timeout_seconds": 3.0}, 3.0),
+        ("drain", True, {"close_timeout_seconds": 3.0}, 3.0),
+    ],
+)
+async def test_a_hung_writer_is_refused_at_the_window(
+    closing, capsys, wait, live, options, window
+):
+    """A live retirement is refused as early as before: a browser session waits for it."""
+    waits = [_silent()] if live else _hung(wait)
+    close = closing(*waits, rollover=not live, **options)
+    refusal = await close.refused(wait, live=live)
+    assert close.windows[-1] == window
     assert window < close.waited < window + _POLL_SECONDS
 
     [line] = _lines(capsys)
@@ -292,7 +367,7 @@ async def test_a_hung_writer_is_refused_at_the_window(closing, capsys, wait, opt
         for record in close.runtime.production_observations.records()
         if type(record) is RolloverCloseObservationV1
     ]
-    assert settled == [wait == "drain"]
+    assert settled == ([] if live else [wait == "drain"])
 
 
 @pytest.mark.asyncio
@@ -312,7 +387,11 @@ async def test_silence_after_late_progress_is_refused_one_window_later(closing, 
     [
         ([_Finish(10.5, signals="rollover")], 10_500),
         ([_Finish(10.5, signals="rollover"), _Finish(0.01)], 10_500),
-        ([_Finish(10.5, signals="rollover", runs_on=True)], 10_600),
+        # The signal ends the gap, whether its item has finished since or not.
+        ([_Finish(10.5, signals="rollover", runs_on=True)], 10_500),
+        ([_Finish(10.5, signals="rollover", runs_on=True), _Finish(0.05)], 10_500),
+        # So does a late item that finished before the signal came.
+        ([_Finish(10.3), _Finish(0.2, signals="rollover")], 10_300),
     ],
 )
 async def test_a_completion_after_a_missed_deadline_does_not_revive_the_wait(
@@ -322,6 +401,21 @@ async def test_a_completion_after_a_missed_deadline_does_not_revive_the_wait(
     close = closing(late, first_sleep=10.6)
     await close.refused("rollover")
     assert close.waited == pytest.approx(10.6)
+    [line] = _lines(capsys)
+    assert (line["category"], line["finished"], line["longest_gap_ms"]) == ("stalled", 0, gap)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("timeline", "gap"),
+    [([_Finish(10.2, lane="drain", signals="drain")], 10_200), (_silent(), 60_000)],
+)
+async def test_the_longest_gap_tells_how_long_the_writer_was_silent_not_the_loop(
+    closing, capsys, timeline, gap
+):
+    """The loop is held for 60 s. A drain is never credited, so only its signal has a time."""
+    close = closing(timeline, rollover=False, first_sleep=60.0)
+    await close.refused("drain")
     [line] = _lines(capsys)
     assert (line["category"], line["finished"], line["longest_gap_ms"]) == ("stalled", 0, gap)
 

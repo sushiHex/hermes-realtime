@@ -153,7 +153,7 @@ _ArchivedResult = tuple[
 _PROGRESS_END = re.compile(r"(?:stalled|capped) at [0-9]{1,3} of [0-9]{1,3}")
 
 
-# The evidence runtime's note on a close it refused because its writer stopped finishing
+# The evidence runtime's note on a wait it refused because its writer stopped finishing
 # items (#689). The runtime prints the same facts, but the worker's output is discarded.
 _WRITER_WAIT_EXPIRED = re.compile(
     r'writer wait expired: \{"category":"(?:stalled|ceiling)","finished":[0-9]{1,9},'

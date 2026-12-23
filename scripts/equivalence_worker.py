@@ -50,7 +50,7 @@ def _redirect_diagnostics() -> None:
 
 
 def _expired_writer_waits(error: BaseException) -> list[str]:
-    """The evidence runtime's notes on its expired close waits, oldest first.
+    """The evidence runtime's notes on its expired writer waits, oldest first.
 
     A refused close is retried, so the first refusal is often only the context of the
     last, and a close with several failures raises them as a group.

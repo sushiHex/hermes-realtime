@@ -1438,7 +1438,11 @@ def test_the_host_import_check_fails_setup_with_its_category(
     assert raised.value.notes["exit_code"] == 1
 @pytest.mark.parametrize(
     ("name", "category"),
-    [("speech-consumer-cleanup", "retained"), ("speech-cleanup-refusal", "pending")],
+    [
+        ("speech-consumer-cleanup", "retained"),
+        ("speech-cleanup-refusal", "pending"),
+        ("evidence-writer-wait", "stalled"),
+    ],
 )
 def test_cleanup_markers_retain_bounded_refusal_evidence(name: str, category: str) -> None:
     payload = {"version": 1, "category": category, "pending": 1}

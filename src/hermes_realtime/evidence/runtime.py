@@ -97,8 +97,8 @@ from .models import (
 )
 
 _CLOSE_STAGE_TIMEOUT_SECONDS = 2.0
-# How long the two close waits owed by the writer last without a finished ordered item.
-# One commit on a healthy hosted disk has taken 2.5 s, and one silent gap 8.4 s (#689).
+# How long close itself waits for the writer without a finished ordered item. One commit
+# on a healthy hosted disk has taken 2.5 s, and one silent gap 8.4 s (#689).
 _WRITER_PROGRESS_TIMEOUT_SECONDS = 10.0
 # A close stage or owner observation that outlasts five minutes is a hang on any
 # storage, so a caller may lengthen a bound only up to this ceiling.
@@ -617,7 +617,7 @@ class _WriterStallWaitV1:
     """
 
     __slots__ = (
-        "_ceiling", "_deadline", "_expired", "_finished", "_lock", "_longest_gap",
+        "_ceiling", "_deadline", "_expired_at", "_finished", "_lock", "_longest_gap",
         "_progressed", "_window",
     )
 
@@ -627,7 +627,7 @@ class _WriterStallWaitV1:
         self._window = window
         self._deadline = started + window
         self._ceiling = started + _MAX_OWNER_WAIT_SECONDS
-        self._expired = False
+        self._expired_at: float | None = None
         self._progressed = started
         self._finished = 0
         self._longest_gap = 0.0
@@ -641,29 +641,34 @@ class _WriterStallWaitV1:
         """The deadline now; with ``expire``, latch it if passed, else ``None``."""
 
         with self._lock:
-            if expire and not self._expired:
+            if expire and self._expired_at is None:
                 now = monotonic()
                 if now <= self._deadline:
                     return None
-                self._expire(now)
+                self._expired_at = now
             return self._deadline
 
-    def expiry(self) -> tuple[bool, int, int]:
-        """For a refused wait: hit the ceiling, items finished in time, longest gap in ms."""
+    def expiry(self, signalled: float | None) -> tuple[bool, int, int]:
+        """For a refused wait: hit the ceiling, items finished in time, longest gap in ms.
+
+        The gap that ended the wait counts as well. It lasted until ``signalled``, the time
+        of a late signal, however late the loop looked: the writer credits ordered items,
+        never a drain. It lasted until now only if nothing was signalled.
+        """
 
         with self._lock:
-            if not self._expired:
-                # Refused by a late signal whose item the writer has not credited yet.
-                self._expire(monotonic())
+            ended = monotonic() if self._expired_at is None else self._expired_at
+            if signalled is not None:
+                ended = min(ended, signalled)
             return (
                 self._progressed + self._window > self._ceiling,
                 self._finished,
-                round(self._longest_gap * 1000),
+                round(max(self._longest_gap, ended - self._progressed) * 1000),
             )
 
     def _credit(self, finished: float) -> None:
         # The caller holds the lock.
-        if self._expired:
+        if self._expired_at is not None:
             return
         if finished <= self._deadline:
             self._deadline = min(finished + self._window, self._ceiling)
@@ -671,12 +676,7 @@ class _WriterStallWaitV1:
             self._progressed = finished
             self._finished += 1
         else:
-            self._expire(finished)
-
-    def _expire(self, moment: float) -> None:
-        # The caller holds the lock. The gap that ended the wait counts as well.
-        self._expired = True
-        self._longest_gap = max(self._longest_gap, moment - self._progressed)
+            self._expired_at = finished
 
 
 class EvidenceWriterRuntimeOwnerV1:
@@ -799,9 +799,11 @@ class HostEvidenceRuntimeV1:
                 raise ValueError("production observation view and recorder must share one owner")
         assert production_observation_recorder is not None
         self._database = database
-        # Bounds the rollover handoff and the writer join in total.
+        # Bounds the rollover handoff and the writer join in total, and the drain of a live
+        # epoch retirement while the writer finishes nothing.
         self._close_timeout_seconds = stage_timeout
-        # Bounds rollover settlement and the drain while the writer finishes nothing.
+        # Bounds the waits that close itself starts while the writer finishes nothing:
+        # rollover settlement, its own drain and the drain of a retirement it retries.
         self._writer_progress_timeout_seconds = writer_progress_timeout
         self._qualification_checkpoint_channel = _current_qualification_checkpoint_channel()
         self._qualification_drain_checkpoint_emitted = False
@@ -968,14 +970,17 @@ class HostEvidenceRuntimeV1:
             if operation is None or (
                 operation.done() and (operation.cancelled() or operation.exception() is not None)
             ):
+                # The short limit: Stop and a rebind wait here under the session's start lock,
+                # and the page waits only a few seconds. It is chosen now, not when the
+                # drain starts, because a close may begin in between.
                 operation = asyncio.create_task(
-                    self._retire_invalidated_epoch(),
+                    self._retire_invalidated_epoch(window_seconds=self._close_timeout_seconds),
                     name="host-evidence-runtime-epoch-retirement",
                 )
                 self._invalidation_operation = operation
         await asyncio.shield(operation)
 
-    async def _retire_invalidated_epoch(self) -> None:
+    async def _retire_invalidated_epoch(self, *, window_seconds: float) -> None:
         """Stop the tainted owner before a later consent creates a fresh epoch."""
 
         retention = self._retention_task
@@ -985,7 +990,7 @@ class HostEvidenceRuntimeV1:
             await asyncio.gather(retention, return_exceptions=True)
         writer = self._writer
         if writer is not None:
-            await self._drain_before_writer_stop()
+            await self._drain_before_writer_stop(window_seconds=window_seconds)
             stopped = await asyncio.to_thread(writer.close, self._close_timeout_seconds)
             if not stopped:
                 raise RuntimeError("evidence writer did not stop before close timeout")
@@ -2285,6 +2290,7 @@ class HostEvidenceRuntimeV1:
                     active_rollover[0].ticket.event,
                     wait="rollover",
                     refusal="capacity rollover did not settle before close timeout",
+                    window_seconds=self._writer_progress_timeout_seconds,
                 )
             except RuntimeError:
                 # The wait expired, or a dead writer can never signal the ticket.
@@ -2380,7 +2386,9 @@ class HostEvidenceRuntimeV1:
         writer = self._writer
         if writer is not None:
             try:
-                await self._drain_before_writer_stop()
+                await self._drain_before_writer_stop(
+                    window_seconds=self._writer_progress_timeout_seconds
+                )
             except BaseException as error:
                 errors.append(error)
                 self._observe_close_stage(
@@ -2581,7 +2589,9 @@ class HostEvidenceRuntimeV1:
                     recovery = retirement
                 else:
                     recovery = asyncio.create_task(
-                        self._retire_invalidated_epoch(),
+                        self._retire_invalidated_epoch(
+                            window_seconds=self._writer_progress_timeout_seconds
+                        ),
                         name="host-evidence-runtime-close-epoch-recovery",
                     )
                     self._invalidation_operation = recovery
@@ -2620,7 +2630,9 @@ class HostEvidenceRuntimeV1:
             self._pending_consent_projection_reservation = None
             self._release_pending_consent_projection = None
 
-    async def _wait_for_writer(self, event: Event, *, wait: str, refusal: str) -> None:
+    async def _wait_for_writer(
+        self, event: Event, *, wait: str, refusal: str, window_seconds: float
+    ) -> None:
         """Wait for a signal the writer owes, or refuse and say how it fell behind.
 
         The refusal carries the printed facts as a note too: a qualification worker
@@ -2630,7 +2642,7 @@ class HostEvidenceRuntimeV1:
         opened: list[_WriterStallWaitV1] = []
         if await _wait_for_thread_signal(
             event,
-            timeout_seconds=self._writer_progress_timeout_seconds,
+            timeout_seconds=window_seconds,
             writer=self._writer,
             opened=opened,
         ):
@@ -2639,7 +2651,7 @@ class HostEvidenceRuntimeV1:
         observation = None
         try:
             if opened:
-                capped, finished, longest_gap_ms = opened[0].expiry()
+                capped, finished, longest_gap_ms = opened[0].expiry(_ticket_signal_time(event))
                 observation = json.dumps(
                     {
                         "version": 1,
@@ -2647,9 +2659,7 @@ class HostEvidenceRuntimeV1:
                         "category": "ceiling" if capped else "stalled",
                         "finished": int(finished),
                         "longest_gap_ms": int(longest_gap_ms),
-                        "window_ms": int(
-                            round(self._writer_progress_timeout_seconds * 1000)
-                        ),
+                        "window_ms": int(round(window_seconds * 1000)),
                     },
                     separators=(",", ":"),
                     sort_keys=True,
@@ -2662,7 +2672,7 @@ class HostEvidenceRuntimeV1:
                 with suppress(Exception):
                     print(_WRITER_WAIT_OBSERVATION_PREFIX + observation, flush=True)
 
-    async def _drain_before_writer_stop(self) -> None:
+    async def _drain_before_writer_stop(self, *, window_seconds: float) -> None:
         """Use the admission owner's one terminal drain before stopping its consumer."""
 
         async with self._state_lock:
@@ -2699,6 +2709,7 @@ class HostEvidenceRuntimeV1:
             ticket.terminal_event,
             wait="drain",
             refusal="evidence drain did not stop before close timeout",
+            window_seconds=window_seconds,
         )
         if ticket.disposition is not DrainDisposition.STOPPED:
             raise RuntimeError("evidence drain did not reach terminal stopped state")

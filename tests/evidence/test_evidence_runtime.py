@@ -3550,7 +3550,7 @@ def test_host_evidence_runtime_validates_its_close_timeout(tmp_path: Path, inval
         )
 
 
-def test_host_evidence_runtime_close_timeout_defaults_to_two_seconds(tmp_path: Path) -> None:
+def test_host_evidence_runtime_close_stages_default_to_two_seconds(tmp_path: Path) -> None:
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
 
     runtime = HostEvidenceRuntimeV1(
