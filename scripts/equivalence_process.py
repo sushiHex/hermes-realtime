@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -149,6 +150,13 @@ _ArchivedResult = tuple[
 ]
 
 
+_PROGRESS_END = re.compile(r"(?:stalled|capped) at [0-9]{1,3} of [0-9]{1,3}")
+
+
+class _ProgressTimeout(TimeoutError):
+    """A wait on progress ended early; its whole text matches ``_PROGRESS_END``."""
+
+
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise ValueError(message)
@@ -245,8 +253,7 @@ def _archived_failure_message(stage: str, failure: Any) -> str:
     """Keep abort evidence after child cleanup without opening the frame to arbitrary text."""
     malformed = "archived worker failed with malformed diagnostics"
     if (type(failure) is not dict
-            or set(failure) not in ({"failure", "sourceLine"},
-                                    {"failure", "sourceLine", "diagnostic"})
+            or set(failure) - {"diagnostic", "progress"} != {"failure", "sourceLine"}
             or type(failure["failure"]) is not str
             or failure["failure"] not in {"assertion", "timeout", "runtime", "value", "os", "other"}
             or type(failure["sourceLine"]) is not int or not 0 <= failure["sourceLine"] <= 100_000):
@@ -266,6 +273,11 @@ def _archived_failure_message(stage: str, failure: Any) -> str:
             suffix += f" [rollover first: {diagnostic['rolloverFirst']}]"
         if "rolloverRetry" in diagnostic:
             suffix += f" [rollover retry: {diagnostic['rolloverRetry']}]"
+    if "progress" in failure:
+        progress = failure["progress"]
+        if type(progress) is not str or _PROGRESS_END.fullmatch(progress) is None:
+            return malformed
+        suffix += f" [{progress}]"
     return (f"archived worker failed during {stage}: {failure['failure']} "
             f"at source line {failure['sourceLine']}" + suffix)
 

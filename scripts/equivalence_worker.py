@@ -21,6 +21,7 @@ from scripts.deterministic_equivalence import ARMS_V1
 from scripts.equivalence_process import (
     _DIAGNOSTIC_STAGES,
     _bound_owned_close_diagnostic,
+    _ProgressTimeout,
     _read_frame,
     _require,
     _require_ack,
@@ -49,7 +50,7 @@ def _redirect_diagnostics() -> None:
 def _failure_observation(scenario: str, error: BaseException, source_line: int) -> dict[str, Any]:
     failure_kinds: dict[type[BaseException], str] = {
         AssertionError: "assertion", TimeoutError: "timeout", RuntimeError: "runtime",
-        ValueError: "value", OSError: "os",
+        ValueError: "value", OSError: "os", _ProgressTimeout: "timeout",
     }
     observation: dict[str, Any] = {
         "failure": failure_kinds.get(type(error), "other"), "sourceLine": source_line,
@@ -57,6 +58,13 @@ def _failure_observation(scenario: str, error: BaseException, source_line: int) 
     diagnostic = _bound_owned_close_diagnostic(error)
     if diagnostic is not None and diagnostic["stage"] in _DIAGNOSTIC_STAGES.get(scenario, ()):
         observation["diagnostic"] = diagnostic
+    # A stuck writer fails the close as well, and that error replaces the wait's own.
+    cause: BaseException | None = error
+    for _ in range(8):
+        if type(cause) is _ProgressTimeout:
+            observation["progress"] = str(cause)
+            break
+        cause = None if cause is None else cause.__context__
     return observation
 
 

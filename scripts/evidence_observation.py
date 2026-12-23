@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import sqlite3
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import datetime, timedelta
@@ -15,7 +16,7 @@ from pathlib import Path
 from threading import current_thread
 from typing import Any, cast
 
-from scripts.equivalence_process import _require
+from scripts.equivalence_process import _ProgressTimeout, _require
 
 
 def _commit(key: bytes, domain: str, value: str | bytes) -> str:
@@ -633,6 +634,37 @@ class _ObserveThreadOwners:
             "dispatcher_bound": True,
             "sqlite_clean": not self.failed and self.transport._sticky_fault is None,
         }
+
+
+async def _wait_for_progress(count: Callable[[], int], target: int) -> None:
+    """Wait for durable writes for as long as they keep coming, not for a total time (#612).
+
+    Both limits apply only while writes are missing: finished writes pass however late they
+    are seen, for example after the machine paused. 20 s without a rise is a stall, and a rise
+    first seen after that does not renew it. The wait is capped at 120 s, twice what 59 commits
+    need at the slowest hosted rate, about 1 s each.
+    """
+    clock = asyncio.get_running_loop().time
+    started = last = clock()
+    seen = 0
+    category = ""
+    try:
+        while (current := count()) < target:
+            now = clock()
+            if now >= started + 120:
+                category = "capped"
+            elif now >= last + 20:
+                category = "stalled"
+            if category:
+                raise _ProgressTimeout(f"{category} at {current} of {target}")
+            if current > seen:
+                seen, last = current, now
+            await asyncio.sleep(0.01)
+    finally:
+        if category:
+            print("[progress-wait] " + json.dumps({
+                "category": category, "completed": current, "target": target,
+            }, separators=(",", ":")), file=sys.stderr, flush=True)
 
 
 def _data_version(connection: sqlite3.Connection) -> int:

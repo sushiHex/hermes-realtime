@@ -1148,6 +1148,8 @@ async def test_full_host_capacity_saturation_reports_record_binding_and_release(
 ) -> None:
     """A real batched turn reaches 64 records before physical or aggregate-byte capacity."""
 
+    from scripts.evidence_observation import _wait_for_progress
+
     suffix, port = uuid.uuid4().hex[:10], _available_port()
     database = tmp_path / suffix / "capture-v1.sqlite3"
     database.parent.mkdir()
@@ -1240,15 +1242,13 @@ async def test_full_host_capacity_saturation_reports_record_binding_and_release(
         )
         transports[0].release.set()
         await _wait_event(port=port, origin=origin, token=token, kind="assistant_turn_completed")
-        async with asyncio.timeout(20):
-            while (
-                sum(
-                    item[0] == "ordinary_completed"
-                    for item in _capacity_vector(composition.capacity_observations(running))
-                )
-                < 59
-            ):
-                await asyncio.sleep(0.05)
+        await _wait_for_progress(
+            lambda: sum(
+                item[0] == "ordinary_completed"
+                for item in _capacity_vector(composition.capacity_observations(running))
+            ),
+            59,
+        )
         await composition.close_host(running)
         final_vector = _capacity_vector(composition.capacity_observations(running))
         assert final_vector[-1] == ("drain_terminal", "none", 0, 0, 0, True)

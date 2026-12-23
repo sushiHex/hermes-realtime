@@ -428,6 +428,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "presentation-credential-refused": {
         "src/hermes_realtime/integration/presentation_transport.py": 1,
     },
+    "progress-wait": {
+        "scripts/evidence_observation.py": 1,
+    },
     "project-snapshot-refused": {
         "scripts/project_snapshot.py": 1,
         "src/hermes_realtime/integration/project_reading.py": 1,
@@ -626,6 +629,11 @@ UNPROVEN_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
             "readiness_attempts: other: (row['readiness_attempted'] for row in rows)",
             "scenario_id: attribute: value.scenario_id",
             "source_binding: call: source_binding()",
+        ),
+    },
+    "scripts/evidence_observation.py": {
+        "progress-wait": (
+            "completed: call: count()",
         ),
     },
     "scripts/hermes_session_latency.py": {
