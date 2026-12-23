@@ -21,7 +21,7 @@ _DRIVE_FIXED = 3
 # Hermes first shows a model only 60 characters of the first sentence, which is just that long.
 _DESCRIPTION = (
     "Free disk space, memory, uptime and time of this Windows PC. Takes no arguments. Only "
-    "fixed drives are listed, not network drives or USB sticks. Sizes use Windows Explorer's units."
+    "fixed drives are listed, not network drives or USB sticks. A TB is 1024 GB."
 )
 
 _Refusal = Literal[
@@ -48,7 +48,7 @@ def _kernel32() -> Any:
 
 
 def _size(value: int) -> str:
-    """Give the unit Windows Explorer shows; the rounded size decides, so 1024.0 GB is 1.00 TB."""
+    """Use TB from 1024 GB up; the rounded size decides, so 1024.0 GB is 1.00 TB."""
     gigabytes = f"{value / 2**30:.1f}"
     return f"{value / 2**40:.2f} TB" if float(gigabytes) >= 1024 else f"{gigabytes} GB"
 
@@ -64,8 +64,13 @@ def _amounts(filled: int, total: int, free: int) -> dict[str, str]:
 def _record() -> dict[str, object]:
     windows = _kernel32()
     drives = []
+    target = ctypes.create_unicode_buffer(1024)
     for letter in string.ascii_uppercase:
         root = f"{letter}:\\"
+        # A letter made with subst repeats another drive, or waits for a share that is gone.
+        if windows.QueryDosDeviceW(root[:2], target, len(target)) and (
+                target.value.startswith("\\??\\")):
+            continue
         if windows.GetDriveTypeW(root) != _DRIVE_FIXED:
             continue
         free, total = ctypes.c_uint64(), ctypes.c_uint64()

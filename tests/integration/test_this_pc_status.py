@@ -30,17 +30,24 @@ ON = {THIS_PC_TOOL: True, "read_only_tools": True}
 
 
 class Windows:
-    """The four questions the tool asks Windows, answered from ``drives`` and fixed numbers.
+    """The five questions the tool asks Windows, answered from ``drives`` and fixed numbers.
 
     ``drives`` gives each letter its kind and, for a fixed one, total and free bytes or None
     when it cannot be read. Windows leaves whatever was there in the output of a failed call.
     """
 
-    def __init__(self, drives, memory=(64 * GB, 16 * GB), uptime_ms=0):
+    def __init__(self, drives, memory=(64 * GB, 16 * GB), uptime_ms=0, substituted=None):
         self.drives, self.memory, self.uptime_ms = drives, memory, uptime_ms
+        self.substituted = substituted or {}
+
+    def QueryDosDeviceW(self, letter, target, size):
+        assert re.fullmatch("[A-Z]:", letter) and len(target) == size
+        target.value = self.substituted.get(letter[0], "\\Device\\HarddiskVolume3")
+        return len(target.value) + 2
 
     def GetDriveTypeW(self, root):
         assert re.fullmatch(r"[A-Z]:\\", root)
+        assert root[0] not in self.substituted, "this question can wait 20 seconds on a dead share"
         return self.drives.get(root[0], (1,))[0]
 
     def GetDiskFreeSpaceExW(self, root, free, total, _):
@@ -102,7 +109,7 @@ def ask(tool, monkeypatch):
 
 def test_the_record_is_exactly_these_ready_made_values(ask):
     system = Windows(
-        # A disk sold as one terabyte, and one of eight; Explorer counts them in 1024s.
+        # A disk sold as one terabyte, and one of eight, counted in 1024s.
         {"C": (FIXED, (1_000_204_886_016, 132_499_000_000)), "D": (FIXED, (8001 * 10**9, 0))},
         memory=(68_633_227_264, 28_894_000_000),
         # Past 2**32 milliseconds, where the older 32-bit counter starts again.
@@ -131,7 +138,7 @@ def test_the_record_is_exactly_these_ready_made_values(ask):
         (3734.2 * GB, "3.65 TB"),
     ],
 )
-def test_drives_and_memory_change_to_terabytes_where_windows_explorer_does(ask, size, said):
+def test_drives_and_memory_change_to_terabytes_at_1024_gigabytes(ask, size, said):
     amounts = (int(size), int(size))
     record = json.loads(ask(Windows({"C": (FIXED, amounts)}, memory=amounts)))
     expected = {"total": said, "free": said}
@@ -150,6 +157,13 @@ def test_the_time_is_local_and_says_its_weekday_and_offset(ask):
 @pytest.mark.parametrize("kind", OTHER_KINDS)
 def test_only_a_fixed_drive_is_listed_or_asked_for_its_size(ask, kind):
     record = json.loads(ask(Windows({"C": (FIXED, (2 * GB, GB)), "E": (kind, None)})))
+    assert [drive["drive"] for drive in record["fixed_drives"]] == ["C:"]
+
+
+@pytest.mark.parametrize("target", [r"\??\C:\Windows", r"\??\UNC\server\share"])
+def test_a_letter_that_only_stands_for_a_folder_is_left_out_without_asking_it(ask, target):
+    drives = {"C": (FIXED, (2 * GB, GB)), "S": (FIXED, (2 * GB, GB))}
+    record = json.loads(ask(Windows(drives, substituted={"S": target})))
     assert [drive["drive"] for drive in record["fixed_drives"]] == ["C:"]
 
 

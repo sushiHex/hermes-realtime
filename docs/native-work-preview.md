@@ -452,6 +452,9 @@ clone. Git LFS files are copied as their small pointer text. A refused build, or
 when a gateway starts, writes one `[project-snapshot-refused]` line to stderr with its `kind`.
 
 Text a job reads stays in Hermes's session records, so deleting the copy does not delete it.
+With a small context window, more than four full results at once also make Hermes write whole
+results to its `cache/spillover` folder. The tool asks the model not to do that; nothing
+enforces it.
 
 ### Reading this PC's basic numbers
 
@@ -460,18 +463,17 @@ To let background work answer questions such as "how much free disk space do I h
 is off by default. **The numbers go to the model provider:** total and free space of each fixed
 drive, total and free memory, how long Windows has been running, and the local date and time with
 its UTC offset. The `this_pc_status` tool takes no arguments and returns nothing else: no files,
-programs, drive labels, or account, computer or network names. Network drives and USB sticks are
-not listed, an external hard disk may count as fixed, and a drive that cannot be read is listed as
-`unreadable`. Sizes use the units Windows Explorer shows: GB of 1024 MB, and TB from 1024 GB up.
+programs, drive labels, or account, computer or network names. The same job may also search the
+web, and nothing stops the model from putting a number in a search or an address. Network drives,
+USB sticks and `subst` letters are not listed, an external hard disk may count as fixed, and a
+drive that cannot be read is listed as `unreadable`. A drive that does not answer holds up the
+whole result until Hermes gives up on the call. Sizes are in GB of 1024 MB, and in TB from 1024 GB up.
 Memory is what Windows can use, a little less than is installed. With Fast Startup on, shutting
 down does not set the running time back to zero, but a restart does. Staging adds the
 `hermes-realtime-this-pc` toolset, and validation refuses the setting or the toolset alone. If a
 gateway starts with a wrong value, without `read_only_tools` or off Windows, the plugin does not
 load and writes one `[this-pc-status-refused]` line to stderr with its `kind`. The
 `read_only_tools` block is then missing too, so stop that gateway.
-With a small context window, more than four full results at once also make Hermes write whole
-results to its `cache/spillover` folder. The tool asks the model not to do that; nothing
-enforces it.
 
 ## Commands
 
