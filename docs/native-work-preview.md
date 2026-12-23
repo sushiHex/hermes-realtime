@@ -88,10 +88,11 @@ Two Hermes runtimes hand the whole turn to another program that runs its own too
 plugin cannot block anything: the Codex app server and GitHub Copilot over ACP. Staging and
 preflight refuse a profile with `codex_app_server`, `copilot-acp` or an `acp://` address in
 any value, even inside a longer name or a sentence. Only `model_catalog.excluded_providers`
-may name one, because it hides a provider. They read neither `.env` nor what a `${NAME}`
-reference stands for, which Hermes fills in when it loads the profile. So write provider
-names, API modes and addresses out in `config.yaml`, and set `model.provider` there: without
-it, Hermes takes `HERMES_INFERENCE_PROVIDER` from `.env`.
+may name one, because it hides a provider, and so may the path of a
+[project copy](#reading-one-project), because it only names a file. They read neither `.env`
+nor what a `${NAME}` reference stands for, which Hermes fills in when it loads the profile.
+So write provider names, API modes and addresses out in `config.yaml`, and set
+`model.provider` there: without it, Hermes takes `HERMES_INFERENCE_PROVIDER` from `.env`.
 
 They also refuse a profile whose `skills.inline_shell` is anything but absent or `false`:
 with it on, a companion review could save a skill holding a shell command and run it by
@@ -106,6 +107,9 @@ ones:
 | `working_folder_refused` | `terminal.cwd`, or a `terminal` section that is not a mapping |
 | `model_runtime_refused` | A value that names one of the two runtimes |
 | `skill_commands_refused` | `skills.inline_shell`, or a `skills` section that is not a mapping |
+| `project_snapshot_refused` | `project_snapshot` that is malformed or under the plugin's old `config` key, or whose copy is missing or changed |
+| `project_web_evidence_refused` | A project copy without `web_evidence: true` |
+| `project_agent_settings_refused` | A project copy with `agent.stall_guards` or `agent.intent_ack_continuation` on or missing, or an `agent` section that is not a mapping |
 
 An output prepared before these rules existed cannot be finalized or launched. Prepare again
 into a new output.
@@ -382,7 +386,7 @@ python scripts/project_snapshot.py build --repository "<absolute-top-folder>" --
 Then set `project_snapshot` in the source profile's `plugins.entries.hermes-realtime.settings`
 to `{"path": "<absolute-new-file>", "sha256": "<printed-sha256>"}`, with forward slashes in the
 path. Staging adds the `hermes-realtime-project` toolset, and validation refuses the setting or
-the toolset alone. It also refuses a copy that is missing or changed (`project_snapshot_refused`).
+the toolset alone. It also refuses a copy that is missing or changed.
 
 One job may use the project copy or the web, never both, so that project text cannot leave in a
 web address. The job's first project or web call decides, even if that call fails, and it holds
@@ -397,8 +401,8 @@ The copy therefore needs `web_evidence` set to `true`, with its `presentation`
 Staging also sets `agent.stall_guards` and `agent.intent_ack_continuation` to `false`. With
 either on, Hermes can tell a worker to go on after a short reply that already counted as the
 job's answer, and every later project call would then be refused. Preflight refuses a project
-copy without web evidence (`project_web_evidence_refused`) or with either agent setting on or
-missing (`project_agent_settings_refused`).
+copy without web evidence, or with either agent setting on or missing. The categories of these
+refusals are in the table [above](#prerequisites).
 
 Symbolic links, submodules, binary files, files over 1 MiB and files whose name or folder marks
 a login or secret file are left out. Only names are checked: a secret inside an ordinary file

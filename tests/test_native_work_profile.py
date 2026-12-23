@@ -220,6 +220,7 @@ def test_staging_takes_a_section_named_without_a_value_as_an_empty_one(server, t
     (("plugins", "entries"), "plugin_settings_refused"),
     (("plugins", "entries", "hermes-realtime"), "plugin_settings_refused"),
     (("plugins", "entries", "hermes-realtime", "settings"), "plugin_settings_refused"),
+    (("plugins", "entries", "hermes-realtime", "config"), "plugin_settings_refused"),
 ], ids=lambda value: ".".join(value) if type(value) is tuple else "")
 def test_staging_and_preflight_refuse_a_section_that_is_not_a_mapping(
     server, path, category, value
@@ -489,6 +490,8 @@ def test_a_project_snapshot_setting_selects_the_only_additional_toolset_shape(se
     config = build(original, server)
     assert original == before
     assert config["platform_toolsets"]["api_server"] == _PROJECT
+    assert set(config["plugins"]) == {"enabled", "entries", "hook_callback_timeout"}
+    assert config["plugins"]["hook_callback_timeout"] == 0
     settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
     assert settings["project_snapshot"] == (
         before["plugins"]["entries"]["hermes-realtime"]["settings"]["project_snapshot"]
@@ -563,6 +566,34 @@ def test_only_a_project_copy_stops_hermes_from_prolonging_a_finished_answer(serv
     }
     assert original["agent"]["stall_guards"] is True
     assert "agent" not in build(base_config(), server)
+    # In YAML a bare `agent:` is null.
+    config = build(project_config(tmp_path) | {"agent": None}, server)
+    assert config["agent"] == {"stall_guards": False, "intent_ack_continuation": False}
+
+
+@pytest.mark.parametrize("value", [[], ["x"], "", "x", 0, 1, False, True])
+def test_a_project_copy_is_refused_when_the_agent_section_is_not_a_mapping(
+    server, tmp_path, value
+):
+    staged = build(project_config(tmp_path), server) | {"agent": value}
+    assert_project_snapshot_refused(staged, server, "project_agent_settings_refused")
+    with pytest.raises(NativeProfileRefusal) as refused:
+        build(project_config(tmp_path) | {"agent": value}, server)
+    assert refused.value.args == ("project_agent_settings_refused",)
+
+
+def test_the_project_copy_may_be_in_a_folder_named_like_a_runtime(server, tmp_path):
+    folder = tmp_path / "copilot-acp" / "codex_app_server"
+    folder.mkdir(parents=True)
+    config = build(project_config(folder), server)
+    settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
+    assert settings["project_snapshot"]["path"].startswith(str(folder))
+    # Only that path is left out of the search, not what stands beside it.
+    settings["presentation"] = {"synthetic": "copilot-acp"}
+    assert_project_snapshot_refused(config, server, "model_runtime_refused")
+    settings["presentation"] = {}
+    config["plugins"]["entries"]["hermes-realtime"]["synthetic"] = "acp://copilot"
+    assert_project_snapshot_refused(config, server, "model_runtime_refused")
 
 
 @pytest.mark.parametrize("value", [True, "auto", "off", None, 0, "missing"])

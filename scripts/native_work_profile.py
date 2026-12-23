@@ -171,7 +171,7 @@ def _names_an_unguarded_runtime(value: object) -> bool:
 
 
 def _operator_values(config: dict[str, Any]) -> dict[str, Any]:
-    """The config without the paths staging adds, which have their own checks.
+    """The config without the paths staging adds or the project copy's, which have own checks.
 
     Also without the providers Hermes is told to hide: naming one there chooses nothing.
     """
@@ -179,6 +179,9 @@ def _operator_values(config: dict[str, Any]) -> dict[str, Any]:
     for section, name in (("terminal", "cwd"), ("model_catalog", "excluded_providers")):
         if type(values.get(section)) is dict:
             values[section] = values[section] | {name: None}
+    plugins, entries, entry, settings = _plugin_sections(config)
+    entry = entry | {"settings": settings | {"project_snapshot": None}}
+    values["plugins"] = plugins | {"entries": entries | {"hermes-realtime": entry}}
     return values
 
 
@@ -210,7 +213,8 @@ def build_native_work_profile(
         "hook_callback_timeout": 0,
     }
     if "project_snapshot" in settings:
-        config.setdefault("agent", {}).update(_ONE_ANSWER)
+        config["agent"] = _section(
+            config, "agent", "project_agent_settings_refused") | _ONE_ANSWER
     terminal = _section(config, "terminal", "working_folder_refused")
     working_folder.mkdir(exist_ok=True)
     config["terminal"] = terminal | {"cwd": str(working_folder)}
@@ -244,11 +248,10 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
         or settings.get("read_only_tools") is not True
     ):
         raise NativeProfileRefusal("plugin_settings_refused")
-    agent = config.get("agent")
-    if "project_snapshot" in settings and (
-        type(agent) is not dict or any(agent.get(name) is not False for name in _ONE_ANSWER)
-    ):
-        raise NativeProfileRefusal("project_agent_settings_refused")
+    if "project_snapshot" in settings:
+        agent = _section(config, "agent", "project_agent_settings_refused")
+        if any(agent.get(name) is not False for name in _ONE_ANSWER):
+            raise NativeProfileRefusal("project_agent_settings_refused")
     _require_empty_working_folder(config)
     if _names_an_unguarded_runtime(_operator_values(config)):
         raise NativeProfileRefusal("model_runtime_refused")
