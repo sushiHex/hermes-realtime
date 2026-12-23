@@ -1,6 +1,7 @@
 """Retained file authority must reject aliasing and expire with its owner."""
 
 import os
+import stat
 from hashlib import sha256
 
 import pytest
@@ -106,3 +107,66 @@ def test_file_seals_preserve_ordinary_windows_resource_names(tmp_path, member):
         assert sealed_file_bytes(receipt, member, 1024) == b"synthetic resource"
         with pytest.raises(OSError):
             (tmp_path / member).write_bytes(b"changed")
+
+
+def _grow(folder):
+    """Add files until Windows reports a new size for the folder itself."""
+    before = os.stat(folder).st_size
+    for index in range(2000):
+        (folder / f"neighbour-{index:04d}-{'x' * 40}").write_bytes(b"")
+        if os.stat(folder).st_size != before:
+            return
+    pytest.fail("folder size never changed")
+
+
+def _nested_root(tmp_path):
+    root = tmp_path / "outer" / "shared" / "inputs"
+    (root / "sub").mkdir(parents=True)
+    (root / "sub/member.bin").write_bytes(b"synthetic")
+    return root
+
+
+@pytest.mark.parametrize("levels_up", [1, 2])
+def test_growth_of_a_folder_above_the_root_does_not_break_the_seal(tmp_path, levels_up):
+    from scripts.qualification_file_seals import retain_file_seals
+
+    root = _nested_root(tmp_path)
+    with retain_file_seals(root, ("sub/member.bin",)):
+        _grow(root.parents[levels_up - 1])
+
+
+@pytest.mark.parametrize("folder", ["", "sub"])
+def test_growth_of_the_sealed_tree_is_refused_by_size(tmp_path, folder):
+    from scripts.qualification_file_seals import retain_file_seals
+
+    root = _nested_root(tmp_path)
+    with (
+        pytest.raises(ValueError) as refused,
+        retain_file_seals(root, ("sub/member.bin",)),
+    ):
+        _grow(root / folder)
+    # The whole message: a fixed word, never a path or a value.
+    assert str(refused.value) == "retained file identity changed: size"
+
+
+def test_attribute_change_above_the_root_is_still_refused(tmp_path):
+    from scripts.qualification_file_seals import retain_file_seals
+
+    root = _nested_root(tmp_path)
+    try:
+        with (
+            pytest.raises(ValueError) as refused,
+            retain_file_seals(root, ("sub/member.bin",)),
+        ):
+            os.chmod(root.parent, stat.S_IREAD)
+    finally:
+        os.chmod(root.parent, stat.S_IREAD | stat.S_IWRITE)
+    assert str(refused.value) == "retained file identity changed: attributes"
+
+
+def test_a_folder_above_the_root_still_cannot_be_renamed_or_replaced(tmp_path):
+    from scripts.qualification_file_seals import retain_file_seals
+
+    root = _nested_root(tmp_path)
+    with retain_file_seals(root, ("sub/member.bin",)), pytest.raises(OSError):
+        root.parent.rename(tmp_path / "moved")
