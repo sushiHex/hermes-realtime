@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import json
 
 import pytest
 
@@ -204,6 +205,48 @@ def test_profile_refuses_a_working_folder_that_is_not_an_empty_folder(server, tm
             folder.write_text("synthetic", encoding="utf-8")
     with pytest.raises(ValueError, match="native working folder refused"):
         validate_native_work_profile(config, server)
+
+
+_ROUTE = {"base_url": "https://example.invalid/v1", "default_model": "synthetic-model"}
+
+
+@pytest.mark.parametrize("change", [
+    {"model": {"default": "m", "provider": "openai", "openai_runtime": "codex_app_server"}},
+    {"model": {"default": "m", "provider": "openai", "openai_runtime": " Codex_App_Server "}},
+    {"model": {"default": "m", "provider": "custom", "api_mode": "codex_app_server"}},
+    {"providers": {"mine": _ROUTE | {"api_mode": "codex_app_server"}}},
+    {"providers": {"mine": _ROUTE | {"transport": "codex_app_server"}}},
+    {"custom_providers": [_ROUTE | {"name": "mine", "api_mode": "codex_app_server"}]},
+    {"model": {"default": "m", "provider": "copilot-acp"}},
+    {"model": {"default": "m", "provider": " Copilot-ACP "}},
+    {"model": {"default": "m", "provider": "github-copilot-acp"}},
+    {"model": {"default": "m", "provider": "copilot-acp-agent"}},
+    {"model": {"default": "m", "provider": "custom", "base_url": "acp://copilot"}},
+    {"model": {"default": "m", "provider": "custom", "base_url": "ACP+TCP://127.0.0.1:1"}},
+    {"fallback_providers": [{"provider": "custom"}, {"provider": "copilot-acp"}]},
+    {"fallback_model": {"provider": "copilot-acp", "model": "m"}},
+    {"auxiliary": {"web_extract": {"provider": "copilot-acp"}}},
+    {"HERMES_INFERENCE_PROVIDER": "copilot-acp"},
+], ids=lambda change: json.dumps(change)[:60])
+def test_profile_refuses_a_runtime_that_never_asks_the_tool_guard(server, change):
+    with pytest.raises(ValueError, match="native model runtime refused"):
+        build(base_config() | change, server)
+    config = build(base_config(), server) | change
+    with pytest.raises(ValueError, match="native model runtime refused"):
+        validate_native_work_profile(config, server)
+
+
+@pytest.mark.parametrize("change", [
+    {"model": {"default": "m", "provider": "custom", "openai_runtime": "auto"}},
+    {"model": {"default": "m", "provider": "custom:mine"},
+     "providers": {"mine": _ROUTE | {"api_mode": "codex_responses"}}},
+    {"model": {"default": "m", "provider": "copilot"}},
+    # Hermes's own default setting: how it compacts such a session, not a choice of one.
+    {"compression": {"codex_app_server_auto": "native"}},
+])
+def test_profile_keeps_every_other_model_route(server, change):
+    config = build(base_config() | change, server)
+    assert {key: config[key] for key in change} == change
 
 
 _SECRET = "synthetic-memory-secret-value"

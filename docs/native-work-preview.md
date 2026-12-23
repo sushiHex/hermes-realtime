@@ -71,6 +71,12 @@ arguments from blocked ones, so Hermes does not look them up at all. That second
 not cover a call that Hermes gives up on after a timeout or a stop: nothing is added to its
 result, but Hermes still resolves the path, over the network if it names another host.
 
+Two Hermes runtimes hand the whole turn to another program that runs its own tools, where the
+plugin cannot block anything: the Codex app server and GitHub Copilot over ACP. Staging and
+preflight refuse a profile with `codex_app_server`, `copilot-acp` or an `acp://` address as
+any value. They do not read `.env`, so set `model.provider` in `config.yaml`: without it,
+Hermes takes `HERMES_INFERENCE_PROVIDER` from there.
+
 **Codex CLI.** `executables.codex` is the absolute path to an installed Codex CLI
 executable. Release qualification verifies `rust-v0.145.0`, whose Windows package
 (`codex-package-x86_64-pc-windows-msvc.tar.gz`) it admits by archive SHA-256

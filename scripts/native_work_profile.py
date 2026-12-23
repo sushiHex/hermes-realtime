@@ -103,6 +103,21 @@ def _require_empty_working_folder(config: dict[str, Any]) -> None:
         raise ValueError("native working folder refused")
 
 
+# Hermes hands a whole turn to these programs, and they run their own tools: the plugin's
+# block is never asked. The main model, named providers, fallbacks and helper models can each
+# select one, by several keys, so no value anywhere in the config may name one.
+_UNGUARDED_RUNTIMES = ("codex_app_server", "copilot-acp", "acp://", "acp+tcp://")
+
+
+def _names_an_unguarded_runtime(value: object) -> bool:
+    if type(value) is dict:
+        return any(_names_an_unguarded_runtime(item) for item in value.values())
+    if type(value) is list:
+        return any(_names_an_unguarded_runtime(item) for item in value)
+    return type(value) is str and any(
+        runtime in value.casefold() for runtime in _UNGUARDED_RUNTIMES)
+
+
 def build_native_work_profile(
     base: dict[str, Any], server: StatusServer, working_folder: Path
 ) -> dict[str, Any]:
@@ -147,6 +162,8 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
     ):
         raise ValueError("native plugin capability refused")
     _require_empty_working_folder(config)
+    if _names_an_unguarded_runtime(config):
+        raise ValueError("native model runtime refused")
     web_evidence_selected(config)
     memory_provider_inspection(config)
     return {
