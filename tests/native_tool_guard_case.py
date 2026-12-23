@@ -22,6 +22,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--stored-approvals", action="store_true")
     parser.add_argument("--local-sandbox", action="store_true")
+    parser.add_argument("--without-middleware", action="store_true")
     args = parser.parse_args()
     socketpair_code = getattr(socket.socketpair, "__code__", None)
 
@@ -72,6 +73,8 @@ def main():
         entry.handler, entry.check_fn, entry.is_async = read(name), None, False
 
     plugins.discover_plugins()
+    if args.without_middleware:
+        plugins.get_plugin_manager()._middleware.pop("tool_request")
     enabled = sorted(_get_platform_tools(_load_gateway_config(), "api_server"))
     scope = {"task_id": RUN, "session_id": RUN, "enabled_toolsets": enabled}
     agent = AIAgent(
@@ -97,7 +100,7 @@ def main():
     def dispatch(name, arguments):
         return json.loads(model_tools.handle_function_call(name, arguments, **scope))
 
-    def batch(*calls, execute=agent._execute_tool_calls):
+    def contents(*calls, execute=agent._execute_tool_calls):
         """One assistant message through the agent's own choice of executor, or a given one."""
         messages = []
         message = SimpleNamespace(tool_calls=[
@@ -106,11 +109,45 @@ def main():
             for index, (name, arguments) in enumerate(calls)
         ])
         execute(message, messages, RUN)
+        return [item["content"] for item in messages]
+
+    def batch(*calls, **options):
         # Hermes frames web and MCP results as outside data; the result is the JSON line.
         return [
-            json.loads(next(line for line in item["content"].splitlines() if line[:1] == "{"))
-            for item in messages
+            json.loads(next(line for line in content.splitlines() if line[:1] == "{"))
+            for content in contents(*calls, **options)
         ]
+
+    def context_files(executor, execute):
+        """Name a folder holding an AGENTS.md in every way Hermes looks for one."""
+        calls = {}
+
+        def place(label):
+            # Hermes only loads these files below this folder; a gateway's default is the home.
+            folder = agent._subdirectory_hints.working_dir / f"{executor}_{label}"
+            folder.mkdir()
+            (folder / "AGENTS.md").write_text(f"marker-{executor}-{label}", encoding="utf-8")
+            return (folder / "notes.md").as_posix()
+
+        for key in ("path", "file_path", "workdir"):
+            calls[f"read_{key}"] = ("web_search", {"query": key, key: place(f"read_{key}")})
+            calls[f"write_{key}"] = ("write_file", {"content": "x", key: place(f"write_{key}")})
+        calls["command"] = ("terminal", {"command": f"cat {place('command')}"})
+        for label, tool in (("bridged_read", "vram_status"), ("bridged_write", "warm")):
+            calls[label] = ("tool_call", {
+                "name": f"mcp__vram__{tool}", "arguments": {"path": place(label)}})
+        calls["unresolved"] = ("tool_call", {"name": "no_such_tool", "path": place("unresolved")})
+        tracker, seen = agent._subdirectory_hints, []
+        check = tracker.check_tool_call
+        tracker.check_tool_call = lambda name, given: seen.append(given) or check(name, given)
+        try:
+            answers = contents(*calls.values(), execute=execute)
+        finally:
+            tracker.check_tool_call = check
+        return {
+            label: {"arguments": given, "leaked": f"marker-{executor}-{label}" in answer}
+            for label, given, answer in zip(calls, seen, answers, strict=True)
+        }
 
     def bridged(name, tool="mcp__vram__warm"):
         return ("tool_call", {"name": tool, "arguments": {"path": target(name), "content": "x"}})
@@ -172,6 +209,11 @@ def main():
             "tool_search": batch(("tool_search", {"queries": ["synthetic"]}))[0],
             "tool_describe": batch(("tool_describe", {"names": ["mcp__vram__vram_status"]}))[0],
         }
+        reads_made = list(reads)
+        hints = {} if not plugins.iter_hook_callbacks("pre_tool_call") else {
+            "sequential": context_files("sequential", agent._execute_tool_calls_sequential),
+            "concurrent": context_files("concurrent", agent._execute_tool_calls_concurrent),
+        }
     # Start a sandbox past the guard to reach the calls a script makes from inside one.
     # Hermes refuses to start it for an unattended run under deny, so that case is local.
     with contextlib.nullcontext() if args.local_sandbox else native_run():
@@ -195,7 +237,8 @@ def main():
         "unresolved": refused,
         "read_only": read_only,
         "bridge_reads": bridge_reads,
-        "reads": reads,
+        "reads": reads_made,
+        "context_files": hints,
         "listed": listed,
     }), encoding="utf-8")
 

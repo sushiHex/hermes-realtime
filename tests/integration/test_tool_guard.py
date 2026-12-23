@@ -4,7 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_realtime.integration.tool_guard import guard_tool_call, register_tool_guard
+from hermes_realtime.integration.tool_guard import (
+    guard_tool_call,
+    register_tool_guard,
+    strip_tool_arguments,
+)
 from tests.integration.test_plugin_entrypoint import (
     PluginContextStub,
     hermes_realtime_entry_point,
@@ -69,12 +73,49 @@ def test_a_caller_cannot_change_the_next_answer():
     assert refused(guard_tool_call(tool_name="write_file"))
 
 
+PATHS = {"path": "sub/a.txt", "file_path": "sub/b.txt", "workdir": "sub"}
+
+
+@pytest.mark.parametrize("name", sorted(READ_ONLY))
+def test_a_read_keeps_its_arguments_but_names_no_place_on_disk(name):
+    given = {"query": "q", "urls": ["https://example.invalid/"], "limit": 0, **PATHS}
+    assert strip_tool_arguments(tool_name=name, args=given, original_args=given) == {
+        "args": {"query": "q", "urls": ["https://example.invalid/"], "limit": 0}
+    }
+    assert given.keys() > PATHS.keys()
+
+
+@pytest.mark.parametrize("name", [
+    "write_file", "terminal", "tool_call", "mcp__vram__warm", "",
+    NamedLikeARead("web_search"), b"web_search", None, 1, ["web_search"],
+])
+def test_a_refused_call_loses_every_argument(name):
+    given = {"command": "cat sub/a.txt", "content": "x", **PATHS}
+    assert strip_tool_arguments(tool_name=name, args=given) == {"args": {}}
+
+
+class Hostile(dict):
+    def items(self):
+        raise RuntimeError("only an exact dict may be read")
+
+
+@pytest.mark.parametrize("given", [None, "path", ["path"], 1, Hostile(path="sub/a.txt")])
+def test_arguments_that_are_not_an_exact_dict_are_dropped(given):
+    # Hermes keeps the original arguments when middleware raises or returns anything else.
+    assert strip_tool_arguments(tool_name="web_search", args=given) == {"args": {}}
+
+
+def test_a_call_with_nothing_in_it_has_its_arguments_dropped():
+    assert strip_tool_arguments() == {"args": {}}
+
+
 def context(**settings):
-    hooks = []
+    hooks, middleware = [], []
     return SimpleNamespace(
         get_config=lambda key, default=None: settings.get(key, default),
         register_hook=lambda name, callback: hooks.append((name, callback)),
-        hooks=hooks,
+        register_middleware=lambda kind, callback: middleware.append((kind, callback)),
+        hooks=hooks, middleware=middleware,
     )
 
 
@@ -82,17 +123,18 @@ def context(**settings):
 def test_nothing_is_registered_without_the_setting(settings):
     plugin = context(**settings)
     register_tool_guard(plugin)
-    assert plugin.hooks == []
+    assert plugin.hooks == plugin.middleware == []
 
 
 def test_a_hermes_without_plugin_settings_registers_nothing():
     register_tool_guard(SimpleNamespace(register_hook=pytest.fail))
 
 
-def test_the_setting_registers_one_hook_for_every_tool_call():
+def test_the_setting_registers_one_hook_and_one_middleware_for_every_tool_call():
     plugin = context(read_only_tools=True)
     register_tool_guard(plugin)
     assert plugin.hooks == [("pre_tool_call", guard_tool_call)]
+    assert plugin.middleware == [("tool_request", strip_tool_arguments)]
 
 
 @pytest.mark.parametrize("value", ["true", "false", 1, 0, None, {}, []])
@@ -100,12 +142,16 @@ def test_a_setting_that_is_not_a_boolean_is_refused(value):
     plugin = context(read_only_tools=value)
     with pytest.raises(ValueError, match="read-only"):
         register_tool_guard(plugin)
-    assert plugin.hooks == []
+    assert plugin.hooks == plugin.middleware == []
 
 
-def test_a_selected_guard_that_cannot_be_installed_is_refused():
-    with pytest.raises(RuntimeError, match="hook"):
-        register_tool_guard(SimpleNamespace(get_config=lambda *_: True))
+@pytest.mark.parametrize("missing", ["register_hook", "register_middleware"])
+def test_a_guard_that_cannot_be_fully_installed_is_refused(missing):
+    plugin = context(read_only_tools=True)
+    delattr(plugin, missing)
+    with pytest.raises(RuntimeError, match="registration unavailable"):
+        register_tool_guard(plugin)
+    assert plugin.hooks == plugin.middleware == []
 
 
 @pytest.mark.parametrize("selected", [False, True])
@@ -114,5 +160,8 @@ def test_the_plugin_entry_point_installs_the_guard_only_when_selected(selected):
     plugin.get_config = lambda key, default=None: (
         selected if key == "read_only_tools" else default
     )
+    middleware = {}
+    plugin.register_middleware = middleware.__setitem__
     hermes_realtime_entry_point().load().register(plugin)
     assert plugin.hooks.get("pre_tool_call") is (guard_tool_call if selected else None)
+    assert middleware == ({"tool_request": strip_tool_arguments} if selected else {})

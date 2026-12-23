@@ -59,6 +59,11 @@ except web search, web extract, `vram_status` and Hermes's two tool-list helpers
 Nothing can approve a blocked call. The block also covers the memory and skill tools, so
 Hermes's background reviews in that gateway cannot save anything.
 
+After a tool call, Hermes looks for an `AGENTS.md`, `CLAUDE.md` or `.cursorrules` near any
+file location in the arguments and adds it to the result. With `read_only_tools` on, the
+plugin removes those locations from allowed calls and all arguments from blocked ones. This
+does not cover an allowed call that Hermes gives up on after a timeout or a stop.
+
 **Codex CLI.** `executables.codex` is the absolute path to an installed Codex CLI
 executable. Release qualification verifies `rust-v0.145.0`, whose Windows package
 (`codex-package-x86_64-pc-windows-msvc.tar.gz`) it admits by archive SHA-256
