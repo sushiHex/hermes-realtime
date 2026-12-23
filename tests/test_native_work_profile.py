@@ -249,6 +249,24 @@ def test_profile_keeps_every_other_model_route(server, change):
     assert {key: config[key] for key in change} == change
 
 
+@pytest.mark.parametrize("skills", [
+    {"inline_shell": True}, {"inline_shell": "false"}, {"inline_shell": None},
+    {"inline_shell": 0}, {"inline_shell": 1}, {"inline_shell": []}, None, [], "inline_shell",
+])
+def test_profile_refuses_skills_that_may_run_shell_commands(server, skills):
+    # A review may save a skill and view it, and Hermes takes any truthy value as on.
+    with pytest.raises(ValueError, match="native skill commands refused"):
+        build(base_config() | {"skills": skills}, server)
+    config = build(base_config(), server) | {"skills": skills}
+    with pytest.raises(ValueError, match="native skill commands refused"):
+        validate_native_work_profile(config, server)
+
+
+@pytest.mark.parametrize("skills", [{}, {"inline_shell": False}, {"template_vars": True}])
+def test_profile_keeps_skills_that_run_nothing(server, skills):
+    assert build(base_config() | {"skills": skills}, server)["skills"] == skills
+
+
 _SECRET = "synthetic-memory-secret-value"
 
 

@@ -164,6 +164,10 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
     _require_empty_working_folder(config)
     if _names_an_unguarded_runtime(config):
         raise ValueError("native model runtime refused")
+    # With this on, viewing a skill runs the commands in it, and a review may write skills.
+    skills = config.get("skills", {})
+    if type(skills) is not dict or skills.get("inline_shell", False) is not False:
+        raise ValueError("native skill commands refused")
     web_evidence_selected(config)
     memory_provider_inspection(config)
     return {

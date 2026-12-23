@@ -77,6 +77,10 @@ preflight refuse a profile with `codex_app_server`, `copilot-acp` or an `acp://`
 any value. They do not read `.env`, so set `model.provider` in `config.yaml`: without it,
 Hermes takes `HERMES_INFERENCE_PROVIDER` from there.
 
+They also refuse a profile whose `skills.inline_shell` is anything but absent or `false`:
+with it on, a companion review could save a skill holding a shell command and run it by
+viewing it.
+
 **Codex CLI.** `executables.codex` is the absolute path to an installed Codex CLI
 executable. Release qualification verifies `rust-v0.145.0`, whose Windows package
 (`codex-package-x86_64-pc-windows-msvc.tar.gz`) it admits by archive SHA-256
