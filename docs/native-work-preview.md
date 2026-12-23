@@ -55,7 +55,8 @@ profile exposes only its `vram_status` tool.
 
 Staging also sets the plugin's `read_only_tools` setting to `true`, and preflight refuses
 a profile without it. The plugin then blocks every Hermes tool call in that gateway
-except web search, web extract, `vram_status` and Hermes's two tool-list helpers.
+except web search, web extract, `vram_status`, Hermes's two tool-list helpers and, only with
+a [project copy](#reading-one-project) configured, the three project tools.
 Nothing can approve a blocked call. The block also covers the memory and skill tools, with
 one exception: while a voice companion review is running, that review may use `memory`,
 `skills_list`, `skill_view` and `skill_manage`, and still nothing else. A background job, or
@@ -355,12 +356,29 @@ to `{"path": "<absolute-new-file>", "sha256": "<printed-sha256>"}`, with forward
 path. Staging adds the `hermes-realtime-project` toolset, and validation refuses the setting or
 the toolset alone. It also refuses a copy that is missing or changed (`project_snapshot_refused`).
 
+One job may use the project copy or the web, never both, so that project text cannot leave in a
+web address. The job's first project or web call decides, even if that call fails, and it holds
+until the job ends. A call of the other kind does not run: the worker is told what was not done,
+and you can ask for that part as a separate job. `vram_status` and the tool-list helpers count as
+neither, and a call that cannot be tied to one running job gets neither. The rule covers tool
+calls only. The voice model writes each job's request, so a web job's request can still repeat
+something an earlier project job answered.
+
+The copy therefore needs `web_evidence` set to `true`, with its `presentation`
+([native web evidence](native-web-evidence.md)), and `read_only_tools`, which staging sets.
+Staging also sets `agent.stall_guards` and `agent.intent_ack_continuation` to `false`. With
+either on, Hermes can tell a worker to go on after a short reply that already counted as the
+job's answer, and every later project call would then be refused. Preflight refuses a project
+copy without web evidence (`project_web_evidence_refused`) or with either agent setting on or
+missing (`project_agent_settings_refused`).
+
 Symbolic links, submodules, binary files, files over 1 MiB and files whose name or folder marks
 a login or secret file are left out. Only names are checked: a secret inside an ordinary file
 is copied, so look for such files in `included` before you approve the copy. Every result
 labels project text as untrusted data; the label is a warning to the model, not a barrier. The
-worker reads that commit until you pin a new copy. If the copy is missing or changed, the
-plugin registers nothing and does not load.
+worker reads that commit until you pin a new copy. If the copy is missing or changed when a
+gateway starts, the plugin registers nothing and does not load. The `read_only_tools` block is
+then missing too, so stop that gateway.
 
 A build is refused as a whole, with one word: more than 4,096 files (`file_count`); more than
 32 MiB of files up to 1 MiB each, binary files included (`total_size`); a finished copy over

@@ -42,8 +42,8 @@ Version 1 (no `reason`) is no longer accepted.
 | Disposition | `reason` | Meaning |
 | --- | --- | --- |
 | `presented` | `null` | The bounded passage-backed formatter produced the published output. |
-| `no_web` | `null` | No web tool was observed; ordinary native output is preserved. |
-| `mixed_ungrounded` | `null` | Web and other effect tools were used; ordinary output is preserved without a grounding claim. |
+| `no_web` | `null` | No web tool ran, which includes a project job whose web call was refused before it ran; ordinary native output is preserved. |
+| `mixed_ungrounded` | `null` | Web and other effect tools were used, or a web job's project call was refused; ordinary output is preserved without a grounding claim. |
 | `ungrounded` | `unobserved` | No middleware call observed the final answer of a no-web or mixed run; ordinary output is preserved without a grounding claim. |
 | `refused` | one refusal reason | Evidence capture or presentation could not establish this contract; the host withholds the result. |
 
@@ -85,8 +85,14 @@ and `source_changed`; `too_long` asks for a shorter answer instead. A host older
 its plugin does not know `too_long`, reads the attestation as unbound and shows the
 unverified notice: that skew fails closed and is not otherwise handled.
 
+With a [project copy](native-work-preview.md#reading-one-project) configured, this plugin also
+decides, before each web or project call, which of the two the run may use. A call that comes
+after its run was closed is refused and the run is attested `refused`, but that refusal prints
+no `[web-evidence]` line with phase `tool-binding`.
+
 Tool discovery metadata does not make a run mixed. Attempted, failed or malformed
-web retrieval cannot be classified as `no_web`. Missing, evicted, malformed,
+web retrieval cannot be classified as `no_web`, except a web call that was refused before it
+ran because its job had started with project files. Missing, evicted, malformed,
 duplicated or mismatched metadata is unavailable; it never permits a raw-draft
 fallback. Non-presented dispositions have no input/catalog hashes and zero
 evidence counts. Run records write version 3 when this selection is pending;
