@@ -41,6 +41,7 @@ from hermes_realtime.integration.run_record import (
 )
 from hermes_realtime.integration.voice_archive import VoiceArchiveSender, archive_event
 from hermes_realtime.integration.voice_deletes import VoiceDeletes, voice_deletes_bytes
+from hermes_realtime.integration.voice_forget import VoiceForgetSender
 from hermes_realtime.integration.voice_tail import (
     ArchiveOutbox,
     OutboxRow,
@@ -74,13 +75,16 @@ _NOTHING_HEARD = DurableConversation(messages=(), prior_work=False)
 class _Link:
     """The companion bridge without its socket: the same events, in the same process."""
 
-    capabilities = frozenset({"voice_archive"})
+    capabilities = frozenset({"voice_archive", "voice_forget"})
 
     def __init__(self, service: VoiceCompanionService) -> None:
         self._service = service
 
     async def archive(self, event: Any) -> Any:
         return await self._service.archive(event)
+
+    async def forget(self, event: Any) -> Any:
+        return await self._service.forget(event)
 
     async def close(self) -> None:
         return None
@@ -464,8 +468,8 @@ def _denied(path: Path) -> Iterator[None]:
         subprocess.run(["icacls", str(path), *arguments], check=True, capture_output=True)
 
     inherited = "(OI)(CI)" if path.is_dir() else ""
-    change("/deny", f"{everyone}:{inherited}(RD,X,RA,REA)")
     try:
+        change("/deny", f"{everyone}:{inherited}(RD,X,RA,REA)")
         yield
     finally:
         change("/remove:d", everyone)
@@ -632,6 +636,50 @@ async def test_a_released_conversation_is_not_reported_deleted_by_the_host_alone
     assert old == ("conv", 0)
     assert writer.pending_deletes == (old,) and writer.delete_outcome is None
     await writer.close()
+
+
+@pytest.mark.asyncio
+async def test_a_delete_that_stays_pending_holds_up_no_later_conversation(
+    tail: Path, home: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The companion never held the deleted conversation, so it refuses the delete for good."""
+    await _claimed(tail, tmp_path)
+    assert settle_archive_claim(tail, home) == "released"
+    writer = VoiceTailWriter(tail, conversation_ids=lambda: "next")
+    context = ConversationContextStore(on_change=writer.update)
+    await writer.open(context)
+    old = await writer.request_forget(context)
+    capsys.readouterr()
+    refused = 0
+    async with _companion(home) as service:
+
+        async def connect() -> _Link:
+            return _Link(service)
+
+        async def again(_seconds: float) -> None:
+            nonlocal refused
+            refused += 1
+            await asyncio.sleep(0)
+
+        deletes = VoiceForgetSender(writer, connect, sleep=again)
+        archive = VoiceArchiveSender(writer, connect, sleep=_no_sleep)
+        deletes.start()
+        archive.start()
+        try:
+            await _until(lambda: refused > 0)
+            for text in ("Four", "Five"):
+                context.record_user_transcript(Transcript(text=text, final=True))
+                await _until(lambda: not writer._outbox)
+            before = refused
+            await _until(lambda: refused > before)
+        finally:
+            await archive.close()
+            await deletes.close()
+            await writer.close()
+    assert archive.fence is None
+    assert _stored(home) == [(0, "Four", None), (1, "Five", None)]
+    assert writer.pending_deletes == (old,)
+    assert "[voice-forget-send] " in capsys.readouterr().out
 
 
 # --- the tail itself -------------------------------------------------------------------------

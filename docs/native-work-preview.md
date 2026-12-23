@@ -681,7 +681,9 @@ Limits:
   before the companion settles it, because an earlier copy may hold the rows. The saved
   conversation cannot tell that from one that lost its first row before anything was sent, as
   when too many rows were waiting, so a delete of that one waits for the companion too, and
-  stays pending if the companion never held the conversation.
+  stays pending if the companion never held the conversation. Until such a delete completes,
+  the page keeps showing `pending`, and it uses one of the 64 places for pending deletes. It
+  does not hold up archiving of the next conversation.
 - **One conversation holds at most 4,096 archived rows** (#712). A home that lasts can
   reach that; archiving of the conversation then stops.
 - **A Hermes update that adds a column to its message table** changes how stored rows are
