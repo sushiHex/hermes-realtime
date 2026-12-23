@@ -551,7 +551,9 @@ owner may still be running. Inspect its receipts before retrying. Failures print
 `inspect_previous_and_new_receipts`; consult the private preparation/result receipts
 and use the existing `stop` command for any new owner still running. Failed
 preparation leaves the destination for inspection; choose a new destination for a
-later attempt. Saved state is never copied, deleted, adopted or reset by recovery.
+later attempt. Recovery never copies, deletes, adopts or resets saved state; the launch it
+makes settles the archive claim like any other start
+([the shared Hermes home](#the-hermes-home-every-copy-shares)).
 
 Synthetic tests exercise recorded abandoned-run recovery through the actual
 preparation and finalization functions, with process observations, preflight and
@@ -610,9 +612,69 @@ are the operator's to avoid:
 - **Do not put it in a synced folder** (a cloud-drive client, a backup agent that
   replaces files). The lock and the atomic replace are not dependable there.
 
-The Hermes run record (`hermes-runs-v1.json`) stays in each run's own `state/`.
-Each run stages a fresh Hermes home, so a record that outlived the run would replay
-a pending entry against a home that has no idempotency record of it.
+The Hermes run record (`hermes-runs-v1.json`) stays in each run's own `state/`. A
+task never outlives the run that started it, so no later run has one to settle.
+
+#### The Hermes home every copy shares
+
+The gateway of every copy is served from one Hermes home, `<state_root>/hermes-home`.
+Updating the preview changes the copy, not that home. It holds:
+
+- what Hermes wrote: its session database with the archived voice conversation and the
+  background task sessions, the companion's record of which voice rows are stored, memory,
+  the skills a review learned with their usage records, run status, caches and logs;
+- the inputs of the copy that started last: `config.yaml`, `.env`, `SOUL.md`, `hooks` and
+  `plugins`. Each start replaces them, and removes one the copy no longer has. A start that
+  is interrupted there is completed by the next. `.env` is a credential, so protect
+  `state_root` like a run directory.
+
+The copy's own skills stay in the copy. Its staged config names that folder first in
+`skills.external_dirs`, before any the source profile named. A voice review can read those
+skills and cannot change them, and a skill the next copy drops is gone. A review cannot
+learn a skill under a name a copy already supplies. If a copy brings a name Hermes had
+already learned, both stay and Hermes refuses to load that name until one is renamed.
+
+`serve` locks the home (`hermes-home.lock`) before it uses up the run directory, and
+refuses with `archive_home_held` while another run has it. The lock is given back only when
+the owner and everything it started are gone, also after the owner was killed, so a start
+in the first moment after a stop can be refused. Run it again. `archive_home_directory`,
+`archive_home_lock_file` and `archive_home_input` mean that the home, its lock file or an
+installed input is a link or not what it should be; nothing was followed or removed.
+
+The saved conversation remembers which rows an archive holds. At each start, one
+`[voice-preview]` line with category `archive_claim` says how that memory compares with the
+home. Voice starts whatever it says.
+
+| `state` | Meaning | Archiving |
+| --- | --- | --- |
+| `no_claim` | No row is claimed | Works |
+| `held` | The home has stored rows of this conversation | Continues after them |
+| `pending` | The last run ended while a row was being stored | The companion settles it |
+| `released` | The home is shown to hold nothing of it; the claim was dropped | Starts again, with a gap |
+| `store_missing`, `rows_without_record` | A database without its companion record | Refused |
+| `store_ambiguous`, `store_unreadable` | More than one companion store, or one nobody can read | Refused |
+| `quarantined`, `deleted` | The companion stopped or deleted this conversation | Refused |
+| `delete_pending` | A delete is still to be carried out | The host carries it out |
+| `tail_held`, `tail_unreadable`, `tail_unwritable` | The saved conversation could not be settled | As it was |
+
+Only `released` changes anything. The rows not yet archived are kept, and the claimed ones
+become a recorded gap in the archive. This happens once when a preview made by an earlier
+version is updated: rows archived only in that copy's own home are not carried over. They
+stay in that copy, and the gap says they are missing here.
+
+Limits:
+
+- **Deleting a conversation reaches this home only.** The folders of earlier copies keep
+  what they archived. Remove those folders to remove it.
+- **One conversation holds at most 4,096 archived rows** (#712). A home that lasts can
+  reach that; archiving of the conversation then stops.
+- **A Hermes update that adds a column to its message table** changes how stored rows are
+  recognised, and the conversation is quarantined (#712).
+- **Learned skills age.** After a week Hermes's own housekeeping may archive a learned skill
+  that was not used for 90 days. It does not delete it.
+- **Do not use this home with Hermes directly.** Voice background jobs cannot create a
+  scheduled job, a board task or a delegation, so a start finds none to resume. Hermes would
+  run one that something else put there.
 
 #### Adopting a conversation saved by an earlier version
 

@@ -679,6 +679,20 @@ A backend outage never silences the voice.
 - **What the MVP resumes.** Not tasks: a restart stops the background runs a crashed process
   left running and says so. It resumes the bounded voice tail locally, while Hermes holds the
   archived conversation. These limits belong in #159's statement of the MVP, not hidden.
+- **One Hermes home per saved conversation.** An archive is only worth its record of what it
+  holds, so the preview serves every copy from one Hermes home beside the saved conversation:
+  session database, companion store, memory and learned skills last, and each start replaces
+  only the inputs its copy supplies. The saved conversation's claim on archived rows is dropped
+  only when that home is shown to hold none of them: its companion store records no stored,
+  pending, quarantined or deleted row and the database has none, or there is neither store nor
+  database. In every other case nothing is reset, the start says why, and the companion refuses
+  a mismatch as before. Rows archived only in an earlier copy's home are not imported; they
+  stay a recorded gap. Deleting a conversation never reaches earlier copies' folders. Two
+  limits matter more in a home that lasts, both in #712: a conversation holds at most 4,096
+  archived rows, and a Hermes update that adds a message column changes every row's
+  fingerprint and so quarantines the conversation. Hermes itself resumes scheduled jobs, board
+  tasks and undelivered delegations it finds in its home. Voice jobs cannot create any, so no
+  task resumes, and that restriction is now what keeps it so.
 - **Memory egress.** Voice text reaches built-in memory only; no external memory provider
   receives it. The companion builds its review parent with `skip_memory=True`, so no external
   provider exists on the review path. A run carries a voice tail only on a profile whose memory
