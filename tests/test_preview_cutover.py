@@ -8,6 +8,7 @@ import os
 import socket
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -3161,6 +3162,19 @@ def test_shipped_native_examples_satisfy_the_offline_validators(tmp_path):
     state.mkdir()
     server = StatusServer(launcher, hashlib.sha256(launcher.read_bytes()).hexdigest(), state)
     build_native_work_profile(config, server, tmp_path / "empty")
+
+
+def test_the_example_plan_names_the_locked_speech_versions():
+    # `prepare` refuses a plan whose versions are not the installed ones, and setup installs these.
+    speech = json.loads(
+        (_EXAMPLES / "preview-plan.example.json").read_text(encoding="utf-8"))["speech"]
+    lock = tomllib.loads((_EXAMPLES.parent / "uv.lock").read_text(encoding="utf-8"))
+    locked = {package["name"]: package.get("version") for package in lock["package"]}
+    assert {
+        "moonshine-voice": speech["moonshine_version"],
+        "kokoro-onnx": speech["kokoro_version"],
+        "onnxruntime": speech["onnxruntime_version"],
+    } == {name: locked[name] for name in ("moonshine-voice", "kokoro-onnx", "onnxruntime")}
 
 
 @pytest.mark.parametrize(
