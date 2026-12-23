@@ -556,11 +556,11 @@ def test_list_pages_through_every_path_and_counts_what_was_left_out(call, tmp_pa
 def test_search_is_literal_and_reports_each_matching_line_once(call):
     assert call("project_search", text="a.b") == {
         "matches": [{"file": "docs/guide.md", "line": 1, "column": 1, "text": "a.b matches"}],
-        "total_matches": 1, "more_matches": False, "searched_files": 5,
+        "total_matches": 1, "more_matches": False, "searched_files": 5, "left_out_files": 5,
     }
     assert call("project_search", text="hello") == {
         "matches": [{"file": "README.md", "line": 3, "column": 1, "text": "hello again"}],
-        "total_matches": 1, "more_matches": False, "searched_files": 5,
+        "total_matches": 1, "more_matches": False, "searched_files": 5, "left_out_files": 5,
     }
     both = call("project_search", text="hello", ignore_case=True)
     assert [match["line"] for match in both["matches"]] == [2, 3]
@@ -580,8 +580,21 @@ def test_search_says_when_more_matches_exist_and_counts_them_all(tmp_path):
     assert [match["line"] for match in result["matches"]] == list(range(1, 51))
     assert call("project_search", text="hit", prefix="b") == {
         "matches": [{"file": "b.txt", "line": 2, "column": 1, "text": "hit"}],
-        "total_matches": 1, "more_matches": False, "searched_files": 1,
+        "total_matches": 1, "more_matches": False, "searched_files": 1, "left_out_files": 0,
     }
+
+
+@pytest.mark.parametrize(("prefix", "searched", "left_out"), [
+    ("", 5, 5), ("l", 0, 2), ("vendored", 0, 1), ("src/", 2, 0),
+])
+def test_no_matches_still_says_how_many_files_could_not_be_searched(
+    call, prefix, searched, left_out,
+):
+    assert call("project_search", text="nowhere", prefix=prefix) == {
+        "matches": [], "total_matches": 0, "more_matches": False,
+        "searched_files": searched, "left_out_files": left_out,
+    }
+    assert call("project_list", prefix=prefix)["left_out_files"] == left_out
 
 
 def test_search_marks_a_shortened_line_and_its_column_reads_the_rest(tmp_path):
