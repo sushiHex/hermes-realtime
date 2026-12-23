@@ -615,6 +615,25 @@ def test_a_position_recorded_without_a_database_still_keeps_the_claim(
     assert settle_archive_claim(tail, home) == "held"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_a_released_conversation_is_not_reported_deleted_by_the_host_alone(
+    tail: Path, home: Path, tmp_path: Path, waiting: bool
+) -> None:
+    """The earlier copy still holds the rows, so no delete is complete before one is sent."""
+    await _claimed(tail, tmp_path)
+    if waiting:
+        assert await _run(tail, None, "Three") is None
+    assert settle_archive_claim(tail, home) == "released"
+    writer = VoiceTailWriter(tail, conversation_ids=lambda: "next")
+    context = ConversationContextStore(on_change=writer.update)
+    await writer.open(context)
+    old = await writer.request_forget(context)
+    assert old == ("conv", 0)
+    assert writer.pending_deletes == (old,) and writer.delete_outcome is None
+    await writer.close()
+
+
 # --- the tail itself -------------------------------------------------------------------------
 
 

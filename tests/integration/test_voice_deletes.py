@@ -640,6 +640,25 @@ async def test_a_delete_of_a_conversation_no_batch_ever_left_completes_locally(
 
 
 @pytest.mark.asyncio
+async def test_a_delete_after_row_0_was_discarded_unsent_stays_pending(tmp_path: Path) -> None:
+    """A gap from row 0 may stand for rows another home archived; the tail cannot tell."""
+    writer = VoiceTailWriter(
+        tmp_path / "voice-tail.json", conversation_ids=_ids("a", "b"),
+        max_outbox_rows=2, max_batch_rows=1,
+    )
+    store = ConversationContextStore(on_change=writer.update)
+    await writer.open(store)
+    for number in range(3):
+        store.record_user_transcript(Transcript(text=f"never sent {number}", final=True))
+    assert [(row.seq, row.gap_before) for row in writer._outbox] == [(1, (0, 0)), (2, None)]
+
+    old = await writer.request_forget(store)
+
+    assert writer.pending_deletes == (old,) and writer.delete_outcome is None
+    await writer.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tail", ["missing", "corrupt", "legacy"])
 @pytest.mark.parametrize("newest", ["outcome", "pending", "live"])
 async def test_reset_tail_delete_completion_supersedes_recorded_outcome(
