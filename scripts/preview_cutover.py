@@ -1699,11 +1699,12 @@ def _archive_home(plan: PreviewPlanV1) -> Path:
     return plan.state_root / "hermes-home"
 
 
-def _lock_archive_home(plan: PreviewPlanV1) -> int:
-    """Own the home until this process ends, or refuse. Returns the handle that says so.
+def _lock_archive_home(plan: PreviewPlanV1) -> None:
+    """Own the home until this process ends, however it ends, or refuse.
 
-    The lock file is opened without sharing, so the lock is an open handle and not a byte
-    range: another process can hold it on, as ``_home_keeper`` does.
+    The lock is a handle that shares nothing and is never closed here. Windows closes it with
+    the process and then ends the Job, so after a kill the gateway and its children may take
+    a moment longer to be gone than the lock.
     """
     import _winapi
 
@@ -1713,75 +1714,13 @@ def _lock_archive_home(plan: PreviewPlanV1) -> int:
     path = home.with_name(home.name + ".lock")
     require(_absent(path) or (path.is_file() and not _is_link(path)), "archive_home_lock_file")
     try:
-        return _winapi.CreateFile(
+        _winapi.CreateFile(
             str(path), _winapi.GENERIC_READ | _winapi.GENERIC_WRITE,
             0, 0, 4, 0, 0,  # No sharing, default security, OPEN_ALWAYS.
         )
     except OSError as error:
         held = error.winerror == 32  # ERROR_SHARING_VIOLATION
         raise PreviewRefusal("archive_home_held" if held else "archive_home_lock") from None
-
-
-def _start_home_keeper() -> subprocess.Popen[bytes]:
-    """Start the keeper. Call it before the Job exists, or the keeper would end with it."""
-    return subprocess.Popen(
-        [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "home-keeper"],
-        env=_base_environment(),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-    )
-
-
-def _keep_home_locked(keeper: subprocess.Popen[bytes], containment: Any, lock: int) -> None:
-    """Hand the lock and the Job to the keeper; nothing may write to the home before this."""
-    assert keeper.stdin is not None and keeper.stdout is not None
-    try:
-        keeper.stdin.write(f"{os.getpid()} {containment._job} {lock}\n".encode("ascii"))
-        keeper.stdin.flush()
-        answer = keeper.stdout.readline(16)
-    except OSError:
-        answer = b""
-    require(answer.strip() == b"held", "archive_home_keeper")
-
-
-def _home_keeper() -> int:
-    """Hold the home's lock until its owner and everything the owner started are gone.
-
-    An owner that is killed takes its own handles with it, and the Job then ends the gateway
-    and its children a moment later. In that moment the next start could lock and write the
-    home they still have open. This process stands outside the Job with a second handle on
-    both: once the owner is gone it ends the Job, waits until no process is left in it, and
-    only then exits, which gives the lock back. If this process dies first, the owner's own
-    handles still hold the lock and still end the Job.
-    """
-    import _winapi
-    import ctypes
-
-    words = sys.stdin.buffer.readline(128).split()
-    if len(words) != 3:
-        return 1  # The owner ended before it handed anything over.
-    pid, job_handle, lock_handle = (int(word) for word in words)
-    # PROCESS_DUP_HANDLE and SYNCHRONIZE.
-    owner = _winapi.OpenProcess(0x00100040, False, pid)
-    job, _lock = (
-        _winapi.DuplicateHandle(
-            owner, handle, _winapi.GetCurrentProcess(), 0, False, _winapi.DUPLICATE_SAME_ACCESS)
-        for handle in (job_handle, lock_handle)
-    )
-    print("held", flush=True)
-    _winapi.WaitForSingleObject(owner, _winapi.INFINITE)
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    accounting = (ctypes.c_uint32 * 12)()  # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
-    while True:
-        kernel.TerminateJobObject(ctypes.c_void_p(job), 1)
-        read = kernel.QueryInformationJobObject(
-            ctypes.c_void_p(job), 1, accounting, ctypes.sizeof(accounting), None)
-        if read and accounting[10] == 0:  # ActiveProcesses
-            return 0
-        time.sleep(0.02)
 
 
 def _install_profile_inputs(profile: Path, home: Path, config_sha256: str) -> None:
@@ -2905,8 +2844,9 @@ def serve(active_path: Path) -> int:
         protected_before = _endpoint_snapshot(plan, plan.ports["protected"])
     except BaseException:
         protected_before = None
-    # Never closed here: it is given back when this process ends, and the keeper has its own.
-    home_lock = _lock_archive_home(plan)
+    # After the checks above: they refuse while an earlier run still holds its host locks or
+    # ports. Before the exclusive create below: a start that is refused uses up no run.
+    _lock_archive_home(plan)
     with (output / "supervisor.pid.private.txt").open("x", encoding="ascii") as stream:
         stream.write(str(os.getpid()) + "\n")
     from scripts import local_livekit
@@ -2934,9 +2874,7 @@ def serve(active_path: Path) -> int:
             assert_independent_owner(interpreter=plan.executables["host_python"])
         except PreviewOwnerLaunchRefusal as error:
             raise PreviewRefusal(error.category) from None
-        keeper = _start_home_keeper()
         containment = Containment()
-        _keep_home_locked(keeper, containment, home_lock)
         gateway_home = _prepare_archive_home(plan, profile, prepared["config_sha256"])
         owned = Processes(output)
         processes = CappedProcesses(owned, output)
@@ -3335,7 +3273,6 @@ def main(argv: list[str] | None = None) -> int:
     host_child_parser.add_argument("--active", type=Path, required=True)
     gateway_child_parser = commands.add_parser("gateway-child", help=argparse.SUPPRESS)
     gateway_child_parser.add_argument("--active", type=Path, required=True)
-    commands.add_parser("home-keeper", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         if args.command == "preflight":
@@ -3379,8 +3316,6 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "stop":
             emit(stop_preview(args.output))
             return 0
-        if args.command == "home-keeper":
-            return _home_keeper()
         if args.command == "gateway-child":
             return _gateway_child(args.active)
         if args.command == "host-child":

@@ -635,9 +635,10 @@ learn a skill under a name a copy already supplies. If a copy brings a name Herm
 already learned, both stay and Hermes refuses to load that name until one is renamed.
 
 `serve` locks the home (`hermes-home.lock`) before it uses up the run directory, and
-refuses with `archive_home_held` while another run has it. The lock is given back only when
-the owner and everything it started are gone, also after the owner was killed, so a start
-in the first moment after a stop can be refused. Run it again. `archive_home_directory`,
+refuses with `archive_home_held` while another run has it. Windows gives the lock back when
+the owner ends, however it ends. After an owner was killed, the processes it had started wrote
+nothing more but kept files in the home open for up to 76 ms after the lock was free, as
+measured; a start that fails in that moment is repeated with a new copy. `archive_home_directory`,
 `archive_home_lock_file` and `archive_home_input` mean that the home, its lock file or an
 installed input is a link or not what it should be; nothing was followed or removed.
 

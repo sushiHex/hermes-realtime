@@ -6,10 +6,8 @@ conversation and lasts, so archived voice rows, learned skills and memory outliv
 
 from __future__ import annotations
 
-import ast
 import contextlib
 import hashlib
-import inspect
 import json
 import os
 import shutil
@@ -299,8 +297,12 @@ def test_the_gateway_is_served_from_the_lasting_home_and_the_host_from_the_copy(
     lasting = case.plan.state_root / "hermes-home"
     monkeypatch.setattr(
         preview_cutover, "_prepare_archive_home", record("prepare", lambda *_: lasting))
-    monkeypatch.setattr(preview_cutover, "_start_home_keeper", record("keeper", lambda: None))
-    monkeypatch.setattr(preview_cutover, "_keep_home_locked", record("held", lambda *_: None))
+    for name, function in (
+        ("state root", "_require_state_root_available"), ("ports", "_endpoint_snapshot"),
+        ("udp ports", "_bound_udp_count"), ("lock", "_lock_archive_home"),
+    ):
+        monkeypatch.setattr(
+            preview_cutover, function, record(name, getattr(preview_cutover, function)))
     monkeypatch.setattr(
         preview_cutover, "_gateway_environment",
         record("gateway", lambda home, _port: homes.setdefault("gateway", home) and {}))
@@ -309,8 +311,10 @@ def test_the_gateway_is_served_from_the_lasting_home_and_the_host_from_the_copy(
         record("host", lambda _plan, home: homes.setdefault("host", home) and {}))
     assert preview_cutover.serve(case.plan.output / "active.private.json") == 0
     assert homes == {"gateway": lasting, "host": case.profile}
-    # The home is locked for good before anything is written to it.
-    assert order == ["keeper", "held", "prepare", "gateway", "host"]
+    # An earlier run on the same ports has let go of them before the home can be locked, and
+    # nothing is written to the home before it is.
+    first = list(dict.fromkeys(order))
+    assert first == ["state root", "ports", "udp ports", "lock", "prepare", "gateway", "host"]
 
 
 def test_all_six_home_variables_move_together():
@@ -320,29 +324,23 @@ def test_all_six_home_variables_move_together():
     assert {name for name, value in environment.items() if value == str(home)} == names
 
 
-def _line(tree: ast.AST, call: str) -> int:
-    (line,) = [
-        node.lineno for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and ast.unparse(node) == call
-    ]
-    return line
+@_WINDOWS
+def test_a_run_that_cannot_have_the_home_is_not_used_up(dev_service_case):  # noqa: F811
+    import _winapi
 
-
-def test_a_run_that_cannot_have_the_home_is_not_used_up():
-    """Refused before the exclusive create that makes a run single-use; taken after every
-    other check, so a refused start never holds it."""
-    tree = ast.parse(inspect.getsource(preview_cutover.serve))
-    pid_line = max(
-        node.lineno for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and node.value == "supervisor.pid.private.txt"
-    )
-    assert (
-        _line(tree, "_require_state_root_available(plan)")
-        < _line(tree, "_lock_archive_home(plan)")
-        < pid_line
-        < _line(tree, "_start_home_keeper()")
-        < _line(tree, "Containment()")
-    )
+    plan = dev_service_case.plan
+    plan.state_root.mkdir(exist_ok=True)
+    held = _winapi.CreateFile(
+        str(plan.state_root / "hermes-home.lock"), _winapi.GENERIC_READ, 0, 0, 4, 0, 0)
+    before = _tree_snapshot(plan.output)
+    try:
+        with pytest.raises(preview_cutover.PreviewRefusal, match="archive_home_held"):
+            preview_cutover.serve(plan.output / "active.private.json")
+    finally:
+        _winapi.CloseHandle(held)
+    assert _tree_snapshot(plan.output) == before
+    assert not (plan.state_root / "hermes-home").exists()
+    assert preview_cutover.serve(plan.output / "active.private.json") == 0
 
 
 # --- the lock, with real processes -----------------------------------------------------------
@@ -356,7 +354,7 @@ sys.path.insert(0, str(script.parents[1]))
 from scripts import preview_cutover
 from scripts.rehearse_desktop_mvp import Containment
 try:
-    lock = preview_cutover._lock_archive_home(SimpleNamespace(state_root=root))
+    preview_cutover._lock_archive_home(SimpleNamespace(state_root=root))
 except preview_cutover.PreviewRefusal as refusal:
     print(refusal.args[0], flush=True)
     raise SystemExit(3)
@@ -364,18 +362,13 @@ if mode == "lock":
     print("locked", flush=True)
     sys.stdin.readline()
     raise SystemExit(0)
-keeper = preview_cutover._start_home_keeper()
 job = Containment()
-preview_cutover._keep_home_locked(keeper, job, lock)
 # A gateway and a child of its own, which only the Job ends.
 child = "import subprocess,sys,time;" \\
     "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(600)']);" \\
     "print(child.pid,flush=True);time.sleep(600)"
 gateway = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True)
-print(keeper.pid, gateway.pid, gateway.stdout.readline().strip(), flush=True)
-if mode == "exits":
-    sys.stdin.readline()
-    raise SystemExit(0)
+print(gateway.pid, gateway.stdout.readline().strip(), flush=True)
 time.sleep(600)
 """
 
@@ -437,100 +430,19 @@ def _started(pid: int) -> int | None:
 
 
 @_WINDOWS
-def test_the_lock_outlasts_a_killed_owner_until_nothing_it_started_is_left(tmp_path, owners):
-    """The keeper is stopped first, so what happens is fixed: with the owner dead and the
-    keeper unable to act, the home stays held and nothing can have been let go early."""
-    import ctypes
-
-    owner = owners("dies")
-    keeper, gateway, grandchild = (int(pid) for pid in _said(owner).split())
-    kernel, native = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("ntdll")
-    kernel.OpenProcess.restype = ctypes.c_void_p
-    tree = [keeper, *_children(keeper)]
-    handles = [ctypes.c_void_p(kernel.OpenProcess(0x0800, False, pid)) for pid in tree]
-    assert all(handle.value for handle in handles)
-    for handle in handles:
-        assert native.NtSuspendProcess(handle) == 0
-    try:
-        owner.kill()
-        owner.wait(timeout=30)
-        assert _said(owners("lock")) == "archive_home_held"
-        assert _started(gateway) is not None and _started(grandchild) is not None
-    finally:
-        for handle in handles:
-            native.NtResumeProcess(handle)
-            kernel.CloseHandle(handle)
+def test_a_killed_owner_gives_the_home_back_and_leaves_nothing_running(tmp_path, owners):
+    owner = owners("serves")
+    started = [int(pid) for pid in _said(owner).split()]
+    assert len(started) == 2 and all(_started(pid) is not None for pid in started)
+    assert _said(owners("lock")) == "archive_home_held"
+    owner.kill()
+    owner.wait(timeout=30)
+    assert _said(owners("lock")) == "locked"
+    # The Job ends what the owner started; when it is gone is Windows's to say.
     deadline = time.monotonic() + 60
-    while (answer := _said(owners("lock"))) != "locked":
-        assert answer == "archive_home_held" and time.monotonic() < deadline
-    assert [_started(pid) for pid in (gateway, grandchild)] == [None, None]
-
-
-@_WINDOWS
-def test_the_keeper_waits_until_the_job_reports_no_process(monkeypatch, capsys):
-    """Ending a Job is asked for, not done, when the call returns."""
-    import _winapi
-    import ctypes
-    import io
-    from types import SimpleNamespace
-
-    alive, ended = [None, 2, 1, 0], []
-
-    def query(_job, _kind, accounting, _size, _returned):
-        count = alive.pop(0)
-        accounting[10] = count or 0
-        return count is not None  # A query that fails says nothing about who is left.
-
-    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_options: SimpleNamespace(
-        TerminateJobObject=lambda *_args: ended.append(1), QueryInformationJobObject=query))
-    monkeypatch.setattr(_winapi, "OpenProcess", lambda *_args: 7)
-    monkeypatch.setattr(_winapi, "DuplicateHandle", lambda *_args: 8)
-    monkeypatch.setattr(_winapi, "WaitForSingleObject", lambda *_args: 0)
-    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"1 2 3\n")))
-    assert preview_cutover._home_keeper() == 0
-    assert alive == [] and len(ended) == 4
-    assert capsys.readouterr().out == "held\n"
-
-
-def _children(pid: int) -> list[int]:
-    from scripts.rehearse_desktop_mvp import process_table
-
-    return [child for child, (parent, _) in process_table().items() if parent == pid]
-
-
-@_WINDOWS
-def test_the_keeper_ends_with_an_owner_that_ends_normally(tmp_path, owners):
-    owner = owners("exits")
-    keeper, gateway, grandchild = (int(pid) for pid in _said(owner).split())
-    assert owner.stdin is not None
-    owner.stdin.write("\n")
-    owner.stdin.flush()
-    assert owner.wait(timeout=30) == 0
-    deadline = time.monotonic() + 60
-    while any(_started(pid) is not None for pid in (keeper, gateway, grandchild)):
+    while any(_started(pid) is not None for pid in started):
         assert time.monotonic() < deadline
         time.sleep(0.02)
-    assert _said(owners("lock")) == "locked"
-
-
-@_WINDOWS
-def test_a_keeper_that_does_not_answer_refuses_the_start(monkeypatch):
-    keeper = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.readline()"],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-    )
-    from types import SimpleNamespace
-
-    with pytest.raises(preview_cutover.PreviewRefusal, match="archive_home_keeper"):
-        preview_cutover._keep_home_locked(keeper, SimpleNamespace(_job=1), 1)
-    keeper.wait(timeout=30)
-    # Already gone: the same refusal, not a broken pipe.
-    with pytest.raises(preview_cutover.PreviewRefusal, match="archive_home_keeper"):
-        preview_cutover._keep_home_locked(keeper, SimpleNamespace(_job=1), 1)
-    for stream in (keeper.stdin, keeper.stdout):
-        if stream is not None:
-            with contextlib.suppress(OSError):
-                stream.close()
 
 
 @_WINDOWS

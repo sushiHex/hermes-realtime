@@ -109,10 +109,7 @@ def dev_service_case(tmp_path, monkeypatch):
         return [str(executable), str(port)]
 
     monkeypatch.setattr(preview_cutover, "_livekit_command", livekit_command)
-    # The home's keeper and the runtime that settles the claim are real processes and code;
-    # tests/test_preview_archive_home.py runs them.
-    monkeypatch.setattr(preview_cutover, "_start_home_keeper", lambda: None)
-    monkeypatch.setattr(preview_cutover, "_keep_home_locked", lambda *_args: None)
+    # tests/test_preview_archive_home.py runs the real one.
     monkeypatch.setattr(preview_cutover, "_prepare_archive_home", lambda *_args: profile)
     monkeypatch.setattr(preview_cutover, "_gateway_environment", lambda *_args: {})
     monkeypatch.setattr(preview_cutover, "_host_environment", lambda *_args: {})
