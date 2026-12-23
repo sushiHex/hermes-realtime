@@ -20,6 +20,8 @@ from typing import Any, cast
 from scripts.deterministic_equivalence import ARMS_V1
 from scripts.equivalence_process import (
     _DIAGNOSTIC_STAGES,
+    _MAX_WRITER_WAITS,
+    _WRITER_WAIT_EXPIRED,
     _bound_owned_close_diagnostic,
     _ProgressTimeout,
     _read_frame,
@@ -47,6 +49,30 @@ def _redirect_diagnostics() -> None:
     sys.stdout = sys.stderr = os.fdopen(os.dup(1), "w", encoding="utf-8")
 
 
+def _expired_writer_waits(error: BaseException) -> list[str]:
+    """The evidence runtime's notes on its expired writer waits, oldest first.
+
+    A refused close is retried, so the first refusal is often only the context of the
+    last, and a close with several failures raises them as a group.
+    """
+    seen: list[BaseException] = []
+    waits: list[str] = []
+
+    def visit(item: BaseException | None) -> None:
+        if item is None or len(seen) >= 32 or any(item is known for known in seen):
+            return
+        seen.append(item)
+        visit(item.__context__)
+        for member in item.exceptions if isinstance(item, BaseExceptionGroup) else ():
+            visit(member)
+        notes = getattr(item, "__notes__", None)
+        waits.extend(note for note in (notes if type(notes) is list else ())
+                     if type(note) is str and _WRITER_WAIT_EXPIRED.fullmatch(note))
+
+    visit(error)
+    return waits[-_MAX_WRITER_WAITS:]
+
+
 def _failure_observation(scenario: str, error: BaseException, source_line: int) -> dict[str, Any]:
     failure_kinds: dict[type[BaseException], str] = {
         AssertionError: "assertion", TimeoutError: "timeout", RuntimeError: "runtime",
@@ -65,6 +91,9 @@ def _failure_observation(scenario: str, error: BaseException, source_line: int) 
             observation["progress"] = str(cause)
             break
         cause = None if cause is None else cause.__context__
+    writer_waits = _expired_writer_waits(error)
+    if writer_waits:
+        observation["writerWaits"] = writer_waits
     return observation
 
 

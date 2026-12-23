@@ -123,6 +123,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "consent-activation": {
         "src/hermes_realtime/evidence/runtime.py": 1,
     },
+    "evidence-writer-wait": {
+        "src/hermes_realtime/evidence/runtime.py": 1,
+    },
     "conversation-operation-admission": {
         "src/hermes_realtime/evidence/admission.py": 1,
     },

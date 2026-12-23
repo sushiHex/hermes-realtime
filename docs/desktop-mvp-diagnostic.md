@@ -483,9 +483,9 @@ From the gateway (the companion runs inside it):
 
 The host also prints one plain line, not a marker, after a crash left runs behind:
 `NOTICE: a previous session left Hermes background work behind: ...`, with counts only.
-`[consent-activation]` (evidence capture) and `[qualification-checkpoint]` (qualification runs)
-do not occur in this profile. A category not described here is still a finding: record it
-verbatim.
+`[consent-activation]` and `[evidence-writer-wait]` (evidence capture) and
+`[qualification-checkpoint]` (qualification runs) do not occur in this profile. A category not
+described here is still a finding: record it verbatim.
 
 ### Timings
 

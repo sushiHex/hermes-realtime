@@ -3550,7 +3550,7 @@ def test_host_evidence_runtime_validates_its_close_timeout(tmp_path: Path, inval
         )
 
 
-def test_host_evidence_runtime_close_timeout_defaults_to_two_seconds(tmp_path: Path) -> None:
+def test_host_evidence_runtime_close_stages_default_to_two_seconds(tmp_path: Path) -> None:
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
 
     runtime = HostEvidenceRuntimeV1(
@@ -3636,7 +3636,7 @@ async def test_host_evidence_close_honours_its_close_timeout(
 
         monkeypatch.setattr(writer, "close", close)
 
-        # The held drain outlives the configured bound, not the two-second default.
+        # The held drain outlives the configured bound, not the ten-second default.
         with pytest.raises(RuntimeError, match="evidence drain did not stop"):
             await asyncio.wait_for(runtime.close(), 1.0)
         assert runtime._closed is False

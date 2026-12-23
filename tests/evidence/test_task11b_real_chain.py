@@ -788,7 +788,14 @@ async def test_conflicting_real_terminal_owners_cannot_split_rollover_lineage(
 
     database = tmp_path / "capture-v1.sqlite3"
     command = _create_epoch()
-    runtime = HostEvidenceRuntimeV1(database=database, owner_generation=24, retention_hours=24)
+    runtime = HostEvidenceRuntimeV1(
+        database=database,
+        owner_generation=24,
+        retention_hours=24,
+        # The live retirement below does real disk work, and its 2 s default is too short
+        # for a slow healthy disk (#689). This test is about lineage, not about that limit.
+        close_timeout_seconds=10.0,
+    )
     diagnostic = RolloverDiagnostics(runtime, monkeypatch)
     await _activate(runtime, command)
     admission = runtime.evidence_admission
@@ -958,7 +965,9 @@ async def test_two_real_maximum_turns_roll_over_through_runtime_writer_and_sqlit
 
 
 @pytest.mark.asyncio
-async def test_close_records_real_rollover_pending_at_deadline(tmp_path: Path) -> None:
+async def test_close_records_real_rollover_pending_at_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from hermes_realtime.evidence.runtime import HostEvidenceRuntimeV1
     from hermes_realtime.production_observation import (
         CloseStageObservationV1,
@@ -978,8 +987,12 @@ async def test_close_records_real_rollover_pending_at_deadline(tmp_path: Path) -
         _settle_maximum_proactive(runtime)
         assert await asyncio.to_thread(entered.wait, _ROLLOVER_ENTRY_TIMEOUT_SECONDS)
 
-        with pytest.raises(RuntimeError, match="capacity rollover did not settle"):
-            await runtime.close()
+        # The held writer finishes nothing, so a short window refuses it just as surely.
+        # The close below keeps the product window for its real disk work.
+        with monkeypatch.context() as patched:
+            patched.setattr(runtime, "_writer_progress_timeout_seconds", 0.5)
+            with pytest.raises(RuntimeError, match="capacity rollover did not settle"):
+                await runtime.close()
         records = runtime.production_observations.records()
         assert not any(type(record) is CloseStageObservationV1 for record in records)
         assert [
@@ -1063,15 +1076,17 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
         retention_hours=24,
     )
     sqlite_transport = runtime.create_sqlite_transport()
-    rollover_entered = threading.Event()
+    rollover_committed = threading.Event()
     release_rollover = threading.Event()
 
     class DelayedRolloverTransport:
         def rollover_session(self, command):  # type: ignore[no-untyped-def]
-            rollover_entered.set()
+            # The disk work comes first, so the short window below never times the disk.
+            disposition = sqlite_transport.rollover_session(command)
+            rollover_committed.set()
             if not release_rollover.wait(2.0):
                 raise RuntimeError("test did not release the real rollover")
-            return sqlite_transport.rollover_session(command)
+            return disposition
 
         def __getattr__(self, name: str):  # type: ignore[no-untyped-def]
             return getattr(sqlite_transport, name)
@@ -1084,23 +1099,31 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
     assert closing.disposition is m.AppendDisposition.SESSION_CLOSING
     runtime.operation_scheduler.release(operation)
 
-    with _rollover_snapshot_on_timeout(runtime, "rollover entry wait"):
+    with _rollover_snapshot_on_timeout(runtime, "rollover commit wait"):
         async with asyncio.timeout(_ROLLOVER_ENTRY_TIMEOUT_SECONDS):
-            while not rollover_entered.is_set():
+            while not rollover_committed.is_set():
                 await asyncio.sleep(0.001)
 
+    active_rollover = runtime._active_rollover
+    assert active_rollover is not None
     original_wait = runtime_module._wait_for_thread_signal
     close_wait_entered = asyncio.Event()
+    close_waits: list[tuple[object, float | None]] = []
 
-    async def observe_close_wait(event, *, timeout_seconds, writer=None):  # type: ignore[no-untyped-def]
+    async def observe_close_wait(event, **wait):  # type: ignore[no-untyped-def]
+        close_waits.append((event, wait["timeout_seconds"]))
         close_wait_entered.set()
-        return await original_wait(event, timeout_seconds=timeout_seconds, writer=writer)
+        return await original_wait(event, **wait)
 
     monkeypatch.setattr(runtime_module, "_wait_for_thread_signal", observe_close_wait)
-    close_task = asyncio.create_task(runtime.close())
     try:
         with _rollover_snapshot_on_timeout(runtime, "close wait"):
-            await asyncio.wait_for(close_wait_entered.wait(), timeout=2.0)
+            with monkeypatch.context() as patched:
+                # Only the rollover wait is short: the loop stall below must outlast it.
+                # The drain gets the product window for its real disk work.
+                patched.setattr(runtime, "_writer_progress_timeout_seconds", 2.0)
+                close_task = asyncio.create_task(runtime.close())
+                await asyncio.wait_for(close_wait_entered.wait(), timeout=2.0)
             release_rollover.set()
             time.sleep(2.1)
             await close_task
@@ -1108,6 +1131,9 @@ async def test_close_accepts_real_rollover_completed_before_deadline_during_loop
         release_rollover.set()
 
     assert close_task.result() is None
+    # The stall outlasted the rollover's own wait, and only the drain followed it.
+    assert close_waits[0] == (active_rollover[0].ticket.event, 2.0)
+    assert [seconds for _event, seconds in close_waits[1:]] == [10.0]
     records = runtime.production_observations.records()
     assert [
         record for record in records if type(record) is RolloverCloseObservationV1
