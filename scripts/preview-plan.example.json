@@ -60,7 +60,7 @@
   },
   "executables": {
     "codex": "C:/preview/codex/bin/codex.exe",
-    "livekit": "C:/Users/name/AppData/Local/hermes-realtime/tools/livekit-1.13.4/livekit-server.exe",
+    "livekit": "C:/Users/name/AppData/Local/hermes-realtime/tools/livekit-1.14.1/livekit-server.exe",
     "host_python": "C:/preview/hermes-realtime/.venv/Scripts/python.exe"
   },
   "host_options": {

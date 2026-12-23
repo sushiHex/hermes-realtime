@@ -3164,10 +3164,13 @@ def test_shipped_native_examples_satisfy_the_offline_validators(tmp_path):
     build_native_work_profile(config, server, tmp_path / "empty")
 
 
-def test_the_example_plan_names_the_locked_speech_versions():
-    # `prepare` refuses a plan whose versions are not the installed ones, and setup installs these.
-    speech = json.loads(
-        (_EXAMPLES / "preview-plan.example.json").read_text(encoding="utf-8"))["speech"]
+def test_the_example_plan_names_the_versions_that_setup_installs():
+    # `prepare` refuses other speech versions, and a launch refuses another LiveKit server.
+    from scripts import local_livekit
+
+    plan = json.loads((_EXAMPLES / "preview-plan.example.json").read_text(encoding="utf-8"))
+    assert f"/livekit-{local_livekit.VERSION}/" in plan["executables"]["livekit"]
+    speech = plan["speech"]
     lock = tomllib.loads((_EXAMPLES.parent / "uv.lock").read_text(encoding="utf-8"))
     locked = {package["name"]: package.get("version") for package in lock["package"]}
     assert {
