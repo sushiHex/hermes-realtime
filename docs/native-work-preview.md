@@ -327,11 +327,11 @@ to `{"path": "<absolute-new-file>", "sha256": "<printed-sha256>"}`. Staging adds
 `hermes-realtime-project` toolset, and validation refuses the setting or the toolset alone.
 
 Symbolic links, submodules, binary files, files over 1 MiB and files whose name or folder marks
-a login or secret file are left out. Only names are checked: a secret inside an ordinary file is
-copied, so look for such files in `included` before you approve the copy. Every result labels project text as
-untrusted data; the label is a warning to the model, not a barrier. The worker reads that
-commit until you pin a new copy. If the copy is missing or changed, the plugin registers
-nothing and does not load.
+a login or secret file are left out. Only names are checked: a secret inside an ordinary file
+is copied, so look for such files in `included` before you approve the copy. Every result
+labels project text as untrusted data; the label is a warning to the model, not a barrier. The
+worker reads that commit until you pin a new copy. If the copy is missing or changed, the
+plugin registers nothing and does not load.
 
 Text a job reads stays in Hermes's session records, so deleting the copy does not delete it.
 With a small context window, more than four full results at once also make Hermes write whole
