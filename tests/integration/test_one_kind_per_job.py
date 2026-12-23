@@ -45,11 +45,16 @@ NO_JOB = (
     "Not done: this call could not be tied to one running job, so it may use neither project "
     "files nor the web. The user can ask again as a new job."
 )
+LINE = '[hermes-tool-guard] {"category":"blocked","kind":"%s","version":1}'
 session = contextvars.ContextVar("session", default="")
 
 
 def refusal_of(tool):
     return WEB_REFUSED if tool in WEB_TOOLS else PROJECT_REFUSED
+
+
+def guard_lines(capsys):
+    return [line for line in capsys.readouterr().out.splitlines() if "tool-guard" in line]
 
 
 def in_thread(context, function):
@@ -435,18 +440,47 @@ def test_a_decision_answers_only_the_call_it_was_made_for(tool):
 
 
 @pytest.mark.parametrize("error", [None, OSError], ids=["returned", "raised"])
-@pytest.mark.parametrize("refusal", [None, WEB_REFUSED], ids=["allowed", "refused"])
-def test_a_decision_ends_with_its_call_in_every_copy_of_the_context(refusal, error):
+@pytest.mark.parametrize(("refusal", "answer"), [
+    (None, None), ("web_after_project", WEB_REFUSED),
+], ids=["allowed", "refused"])
+def test_a_decision_ends_with_its_call_in_every_copy_of_the_context(refusal, answer, error):
     def ask():
         return in_thread(copied, lambda: hook("web_search", **IDENTITY))
 
     call = IDENTITY | {"tool_name": "web_search"}
     with contextlib.suppress(OSError), tool_guard.decided(call, refusal):
         copied = contextvars.copy_context()
-        assert ask() == refusal
+        assert ask() == answer
         if error is not None:
             raise error
     assert ask() == NO_JOB
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_a_call_without_a_running_job_leaves_one_line_with_only_its_kind(capsys, tool):
+    with tool_guard.decided(IDENTITY | {"tool_name": tool}, None):
+        assert hook(tool, **IDENTITY) is None
+    assert guard_lines(capsys) == []
+    assert hook(tool, **IDENTITY) == NO_JOB
+    assert guard_lines(capsys) == [LINE % "untied"]
+
+
+def test_a_refusal_of_an_unknown_kind_still_blocks_and_is_not_repeated(capsys):
+    # Hermes runs the call when a hook raises.
+    with tool_guard.decided(IDENTITY | {"tool_name": "web_search"}, "synthetic-private"):
+        assert hook("web_search", **IDENTITY) == NO_JOB
+    assert guard_lines(capsys) == [LINE % "untied"]
+
+
+def test_a_refusal_stands_when_its_line_cannot_be_written():
+    # Hermes runs the call when a hook raises.
+    broken = SimpleNamespace(write=lambda _: 1 // 0, flush=lambda: 1 // 0)
+    call = IDENTITY | {"tool_name": "web_search"}
+    with contextlib.redirect_stdout(broken):
+        with tool_guard.decided(call, "web_after_project"):
+            refused = hook("web_search", **IDENTITY)
+        untied = hook("web_search", **IDENTITY)
+    assert (refused, untied) == (WEB_REFUSED, NO_JOB)
 
 
 class Unequal(str):
@@ -482,8 +516,13 @@ async def test_a_call_made_inside_a_running_call_needs_its_own_decision():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("order", [("project_read", "web_extract"), ("web_search", "project_read")])
-async def test_a_refusal_carries_nothing_from_the_request_the_project_or_the_disk(order, tmp_path):
+@pytest.mark.parametrize(("order", "kind"), [
+    (("project_read", "web_extract"), "web_after_project"),
+    (("web_search", "project_read"), "project_after_web"),
+])
+async def test_a_refusal_carries_nothing_from_the_request_the_project_or_the_disk(
+    capsys, order, kind, tmp_path
+):
     (tmp_path / "AGENTS.md").write_text("private-disk", encoding="utf-8")
     given = {
         "urls": ["https://example.invalid/private-request"], "file": "private-request",
@@ -495,6 +534,7 @@ async def test_a_refusal_carries_nothing_from_the_request_the_project_or_the_dis
     raw = hermes.call(order[1], args=given)
     assert json.loads(raw) == {"error": refusal_of(order[1])}
     assert "private" not in raw and tmp_path.name not in raw
+    assert guard_lines(capsys) == [LINE % kind]
 
 
 @pytest.mark.parametrize("text", [WEB_REFUSED, PROJECT_REFUSED, NO_JOB])

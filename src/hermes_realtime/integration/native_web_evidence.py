@@ -41,7 +41,7 @@ from .evidence_presentation import (
 from .presentation_transport import Presentation, cancel_presentation
 from .project_reading import project_copy_configured
 from .tool_catalog import PROJECT_TOOLS, WEB_TOOLS
-from .tool_guard import UNTIED_CALL, decided
+from .tool_guard import Blocked, decided
 from .web_evidence_contract import (
     ATTESTATION_HEADER,
     ATTESTATION_VERSION,
@@ -63,18 +63,6 @@ _MAX_ITEMS = 256
 _MAX_URL_BYTES = 8192
 _MAX_INPUT_BYTES = 16_384
 _METADATA_TOOLS = frozenset({"tool_search", "tool_describe"})
-_ONE_KIND = (
-    "One job may use project files or the web, never both, so that project text cannot "
-    "leave in a web address. That holds until this job ends. The user can ask for this "
-    "part as a separate job."
-)
-# Plain facts, because Hermes marks web results as data whose instructions are ignored.
-_KIND_REFUSALS = MappingProxyType({
-    "web": "Not done: this web call did not run, because this job started with project files. "
-    + _ONE_KIND,
-    "project": "Not done: no project file was read, because this job started with the web. "
-    + _ONE_KIND,
-})
 _REASONLESS = frozenset({"presented", "no_web", "mixed_ungrounded"})
 # Fixed error categories raised in this package -> refusal reason. Unlisted errors take
 # the default of the stage that raised them.
@@ -661,13 +649,13 @@ class NativeWebEvidence:
         except BaseException as error:
             self._refuse(run_id, row, _reason(error, "capture"), phase="capture", error=error)
 
-    def _kind_refusal(self, kind: str) -> str | None:
+    def _kind_refusal(self, kind: str) -> Blocked | None:
         """Fix the job's kind before its first such call runs; None lets this call run."""
         try:
             with self.lock:
                 _run_id, row = self._row_for_effect()
                 if row is None:
-                    return UNTIED_CALL
+                    return "untied"
                 if row["kind"] is None:
                     row["kind"] = kind
                 if row["kind"] == kind:
@@ -675,9 +663,9 @@ class NativeWebEvidence:
                 # As after any other tool in a web job, the worker's own words are delivered:
                 # the presenter never sees this refusal, so it could not report it.
                 row["other_tool_seen"] = True
-                return _KIND_REFUSALS[kind]
+                return "web_after_project" if kind == "web" else "project_after_web"
         except Exception:
-            return UNTIED_CALL
+            return "untied"
 
     def tool_execution(self, **kw: Any) -> Any:
         """Wrap the native effect exactly once and retain its original result."""

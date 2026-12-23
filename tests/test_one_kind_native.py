@@ -14,7 +14,7 @@ from hermes_realtime.integration.tool_guard import _REFUSAL
 from scripts.native_run_witness import result_object
 from tests.integration.test_one_kind_per_job import NO_JOB, refusal_of
 from tests.integration.test_project_reading import document, setting
-from tests.test_tool_guard_native import PYTHON, SOURCE, run_process
+from tests.test_tool_guard_native import LINE, PYTHON, SOURCE, run_process
 
 pytestmark = pytest.mark.skipif(
     not (SOURCE and PYTHON), reason="HERMES_PROOF_SOURCE and HERMES_PROOF_PYTHON are not set"
@@ -80,6 +80,16 @@ def test_one_job_uses_one_kind_and_a_refusal_brings_nothing_back(tmp_path, inlin
     assert value["undecided_ran"] == []
     assert result_object("web_search", value["late"]) == {"error": NO_JOB}
     assert value["late_ran"] == ["project_read"]
+
+    # One line for each refusal: two undecided calls and the late one; four in each order, two
+    # in each batch, and one a round from each of the two jobs side by side.
+    projects = sum(ran[0].startswith("project") for ran in value["batches"])
+    lines = {
+        LINE % "untied": 3, LINE % "web_after_project": 4 * 4 + 2 * projects + 25,
+        LINE % "project_after_web": 4 * 4 + 2 * (25 - projects) + 25,
+    }
+    # Hermes answers for a busy hook itself, so then the guard has fewer calls to refuse.
+    assert value["lines"] == lines if inline_check else set(value["lines"]) == set(lines)
 
 
 @contextlib.contextmanager

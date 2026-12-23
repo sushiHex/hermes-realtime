@@ -13,6 +13,7 @@ import json
 from collections.abc import Callable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
+from typing import Literal
 
 from .project_reading import project_copy_configured
 from .tool_catalog import PROJECT_TOOLS, WEB_TOOLS
@@ -38,26 +39,39 @@ _UNRESOLVED = (
     "exact name, then try again. web_search and web_extract are called directly, not "
     "through tool_call."
 )
-UNTIED_CALL = (
-    "Not done: this call could not be tied to one running job, so it may use neither project "
-    "files nor the web. The user can ask again as a new job."
+_ONE_KIND = (
+    "One job may use project files or the web, never both, so that project text cannot "
+    "leave in a web address. That holds until this job ends. The user can ask for this "
+    "part as a separate job."
 )
-# Why a call is blocked, as its evidence line names it, and what the model is told.
-_MESSAGES = {"not_read_only": _REFUSAL, "unresolved": _UNRESOLVED}
+# Why a call is blocked, as its evidence line names it, and what the model is told: plain facts,
+# because Hermes marks web results as data whose instructions are ignored.
+Blocked = Literal[
+    "not_read_only", "unresolved", "untied", "web_after_project", "project_after_web"]
+_MESSAGES: dict[Blocked, str] = {
+    "not_read_only": _REFUSAL,
+    "unresolved": _UNRESOLVED,
+    "untied": "Not done: this call could not be tied to one running job, so it may use neither "
+    "project files nor the web. The user can ask again as a new job.",
+    "web_after_project": "Not done: this web call did not run, because this job started with "
+    "project files. " + _ONE_KIND,
+    "project_after_web": "Not done: no project file was read, because this job started with the "
+    "web. " + _ONE_KIND,
+}
 # Hermes gives the middleware and the hook inside it the same values for one call.
 _IDENTITY = ("tool_name", "session_id", "task_id", "turn_id", "api_request_id", "tool_call_id")
 
 
 @dataclass
 class _Decision:
-    """The running call and its refusal, or None to let it run.
+    """The running call and why it is blocked, or None to let it run.
 
     Hermes asks the hook in the call's context or, when hooks have a timeout, on another thread
     with a copy of it. Every copy shares this object, so clearing ``call`` ends them all.
     """
 
     call: tuple[str, ...] | None = None
-    refusal: str | None = None
+    blocked: Blocked | None = None
 
 
 _decision: ContextVar[_Decision | None] = ContextVar(
@@ -76,9 +90,9 @@ def _identity(call: Mapping[str, object]) -> tuple[str, ...] | None:
 
 
 @contextlib.contextmanager
-def decided(call: Mapping[str, object], refusal: str | None) -> Iterator[None]:
-    """Let the hook answer this one call, and no other, with ``refusal`` or by letting it run."""
-    decision = _Decision(_identity(call), refusal)
+def decided(call: Mapping[str, object], blocked: Blocked | None) -> Iterator[None]:
+    """Let the hook answer this one call, and no other: block it, or let it run if None."""
+    decision = _Decision(_identity(call), blocked)
     _decision.set(decision)
     try:
         yield
@@ -107,20 +121,21 @@ class ToolGuard:
         only compares exact strs and reads the review marker and the decision for this call,
         which cannot raise. Writing the evidence line can, so a failure there ends there.
         """
+        kind: Blocked | None = None
         if self._only_reads(tool_name):
             if self.project_copy and tool_name in WEB_TOOLS | PROJECT_TOOLS:
                 decision = _decision.get() or _Decision()
-                decided_call, refusal = decision.call, decision.refusal
+                decided_call, blocked = decision.call, decision.blocked
                 if decided_call is None or decided_call != _identity(
                         call | {"tool_name": tool_name}):
-                    refusal = UNTIED_CALL
-                if refusal is not None:
-                    return {"action": "block", "message": refusal}
+                    kind = "untied"
+                elif blocked is not None:
+                    kind = blocked if blocked in _MESSAGES else "untied"
+        elif not self._is_review_tool_in_a_review(tool_name):
+            unresolved = type(tool_name) is str and tool_name == "tool_call"
+            kind = "unresolved" if unresolved else "not_read_only"
+        if kind is None:
             return None
-        if self._is_review_tool_in_a_review(tool_name):
-            return None
-        unresolved = type(tool_name) is str and tool_name == "tool_call"
-        kind = "unresolved" if unresolved else "not_read_only"
         try:
             return {"action": "block", "message": _MESSAGES[kind]}
         finally:

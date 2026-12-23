@@ -88,7 +88,9 @@ unverified notice: that skew fails closed and is not otherwise handled.
 With a [project copy](native-work-preview.md#reading-one-project) configured, this plugin also
 decides, before each web or project call, which of the two the run may use. A call that comes
 after its run was closed is refused and the run is attested `refused`, but that refusal prints
-no `[web-evidence]` line with phase `tool-binding`.
+no `[web-evidence]` line with phase `tool-binding`. Every call refused this way leaves one
+`[hermes-tool-guard]` line instead, with only its `kind`: `web_after_project`,
+`project_after_web`, or `untied` for a call that could not be tied to one running job.
 
 Tool discovery metadata does not make a run mixed. Attempted, failed or malformed
 web retrieval cannot be classified as `no_web`, except a web call that was refused before it
