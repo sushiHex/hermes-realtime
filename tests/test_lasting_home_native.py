@@ -45,7 +45,9 @@ def _copy(root: Path, name: str, *skills: str) -> Path:
     return profile
 
 
-def _start(root: Path, profile: Path, **calls: list[str]) -> dict[str, Any]:
+def _start(
+    root: Path, profile: Path, *, install: bool = True, **calls: list[str]
+) -> dict[str, Any]:
     assert SOURCE and PYTHON
     head = subprocess.run(
         ["git", "--no-optional-locks", "rev-parse", "HEAD"], cwd=SOURCE, capture_output=True,
@@ -54,8 +56,9 @@ def _start(root: Path, profile: Path, **calls: list[str]) -> dict[str, Any]:
     assert head == HERMES_BASELINE["commit"]
     home = root / "state" / "hermes-home"
     home.parent.mkdir(exist_ok=True)
-    preview_cutover._install_profile_inputs(
-        profile, home, hashlib.sha256((profile / "config.yaml").read_bytes()).hexdigest())
+    if install:
+        preview_cutover._install_profile_inputs(
+            profile, home, hashlib.sha256((profile / "config.yaml").read_bytes()).hexdigest())
     receipt, log = root / "receipt.json", root / "case.log"
     receipt.unlink(missing_ok=True)
     command = [
@@ -134,3 +137,14 @@ def test_a_copy_that_supplies_a_learned_name_changes_neither(tmp_path: Path) -> 
     # Once the operator renames theirs, the learned one answers again.
     value = _start(tmp_path, _copy(tmp_path, "three", "renamed"), view=["shared-name"])
     assert value["views"]["shared-name"]["success"] is True
+
+
+def test_a_key_hermes_gave_up_on_is_tried_again_after_the_next_install(tmp_path: Path) -> None:
+    profile = _copy(tmp_path, "one")
+    (profile / ".env").write_text("OPENROUTER_API_KEY=synthetic-key\n", encoding="utf-8")
+    assert _start(tmp_path, profile, key=["reject"]) == {"usable": True, "states": ["dead"]}
+    # Hermes remembers it for good: a gateway started on the home as it is has no key.
+    assert _start(tmp_path, profile, install=False, key=["use"]) == {
+        "usable": False, "states": ["dead"]}
+    value = _start(tmp_path, profile, key=["use"])
+    assert value["usable"] is True and value["states"] != ["dead"]

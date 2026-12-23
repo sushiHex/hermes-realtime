@@ -88,6 +88,8 @@ def test_a_start_replaces_the_copys_inputs_and_keeps_what_hermes_wrote(tmp_path)
         "memories/MEMORY.md": "remembered", "state.db": "sessions",
         "plugin-data/hermes-realtime/voice-companion.db": "positions",
     }
+    # Hermes's own notes about the keys an earlier copy supplied go with them.
+    (home / "auth.json").write_text('{"credential_pool": {}}', encoding="utf-8")
     for relative, text in kept.items():
         (home / relative).parent.mkdir(parents=True, exist_ok=True)
         (home / relative).write_text(text, encoding="utf-8")

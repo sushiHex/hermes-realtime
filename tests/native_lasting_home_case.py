@@ -20,8 +20,24 @@ def main():
     parser.add_argument("--attack", nargs="*", default=[])
     parser.add_argument("--view", nargs="*", default=[])
     parser.add_argument("--improve", nargs="*", default=[])
+    parser.add_argument("--key", choices=("use", "reject"))
     arguments = parser.parse_args()
     sys.path.insert(0, str(arguments.hermes_source))
+
+    if arguments.key is not None:
+        from agent.credential_pool import load_pool
+
+        pool = load_pool("openrouter")
+        chosen = pool.select()
+        if arguments.key == "reject":  # What Hermes records when the provider revokes a key.
+            pool.mark_exhausted_and_rotate(
+                status_code=401, error_context={"reason": "invalid_token"},
+                credential_id=chosen.id)
+        arguments.receipt.write_text(json.dumps({
+            "usable": chosen is not None,
+            "states": [entry.last_status for entry in load_pool("openrouter").entries()],
+        }), encoding="utf-8")
+        return
 
     from tools import skill_usage
     from tools.skill_manager_tool import skill_manage

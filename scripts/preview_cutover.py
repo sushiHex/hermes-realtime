@@ -1728,10 +1728,12 @@ def _install_profile_inputs(profile: Path, home: Path, config_sha256: str) -> No
 
     They are removed first, so one this copy no longer supplies does not stay. A start that
     dies anywhere in here is completed by the next one, and none serves the home before.
+    ``auth.json`` goes with them: Hermes notes there which supplied keys it gave up on, and a
+    copy that supplies a key means it to be tried.
     """
     home.mkdir(exist_ok=True)
     names = ("config.yaml", ".env", "SOUL.md", "hooks", "plugins")
-    for name in names:
+    for name in (*names, "auth.json"):
         installed = home / name
         if _absent(installed):
             continue
