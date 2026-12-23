@@ -10,7 +10,6 @@ rest fit.
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import hashlib
 import json
 import os
@@ -32,17 +31,20 @@ MAX_PATH_CHARS = 1_024
 _MAX_LISTING_BYTES = 16 * 1024 * 1024
 _GIT_SECONDS = 60
 
-# Each pattern is compared with every folder name and the file name, in lower case.
-_SECRET_NAMES = (
-    ".env*", "*.env", "auth.json", "token.json", "secrets.json", "secrets.y*ml",
-    "client_secret*.json", "service*account*.json", "*.private.*", "*.tfstate*", "*.tfvars",
-    # Not ``*credentials*``: that also drops ordinary source, test and documentation files.
-    "credentials*", "*credentials", "*credentials*.json", "*credentials*.y*ml",
-    "*credentials*.csv",
-    "*.pem", "*.key", "*.pfx", "*.p12", "*.p8", "*.ppk", "*.jks", "*.keystore", "*.kdbx",
-    "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
-    "[._]netrc", ".npmrc", ".pypirc", ".pgpass", ".htpasswd",
-    ".ssh", ".aws", ".docker", ".kube", ".gnupg",
+# Paths are compared in lower case. A file or folder can mark a login by its own name...
+_COPY = r"(\.(bak|backup|old|local|enc|json|\d+))*"
+_SECRET_NAME = re.compile(
+    r"\.env(?!\.(example|sample|template|dist)$).*|id_(rsa|dsa|ecdsa|ed25519).*"
+    r"|\.(ssh|aws|docker|kube|gnupg)|("
+    r".*\.(pem|key|pfx|p12|p8|ppk|jks|keystore|kdbx|env|tfvars|tfstate|kubeconfig)|kubeconfig"
+    r"|[._]netrc|\.(npmrc|pypirc|pgpass|htpasswd|dockercfg|vault_pass|dev\.vars)|pgpass\.conf"
+    r"|(auth|token)\.json)" + _COPY
+)
+# ...or hold plain data, or have no ending, anywhere under a name that says secret. Source and
+# documentation with such a name stay in.
+_SECRET_WORD = re.compile(r"secret|credential|service[-_]?account|\.private\.")
+_DATA_FILE = re.compile(
+    r"\.?[^.]*|.*\.(json|toml|ini|ya?ml|csv|txt|xml|properties|conf|cfg|log)" + _COPY
 )
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,63}")
 _OBJECT = re.compile(r"[0-9a-f]{40}")
@@ -110,10 +112,10 @@ def _safe_path(raw: bytes) -> str:
 
 
 def _secret_name(path: str) -> bool:
-    return any(
-        part != ".env.example" and fnmatch.fnmatchcase(part, pattern)
-        for part in path.casefold().split("/")
-        for pattern in _SECRET_NAMES
+    parts = path.casefold().split("/")
+    return any(_SECRET_NAME.fullmatch(part) for part in parts) or (
+        _SECRET_WORD.search(path.casefold()) is not None
+        and _DATA_FILE.fullmatch(parts[-1]) is not None
     )
 
 

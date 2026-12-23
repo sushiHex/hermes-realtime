@@ -152,7 +152,7 @@ SECRET_NAMES = [
     ".env", ".ENV", ".env.production", "deploy/.Env.Local", "tls/Server.PEM", "server.Key",
     "store.PFX", "store.p12", "ID_RSA", "id_rsa.pub", "id_ed25519", "id_ed25519-old", ".netrc",
     ".NPMRC", ".pypirc", ".git-credentials", "credentials.json", "Credentials/readme.txt",
-    "nested/CREDENTIALS-old/deep/note.md", "auth.json", "app/Auth.JSON", "key.private.txt",
+    "nested/CREDENTIALS-old/deep/note.ini", "auth.json", "app/Auth.JSON", "key.private.txt",
     "Site.Private.d/plain.txt", "deploy/Staging.ENV", "secrets.yml", "Secrets.YAML",
     "secrets.json", "client_secret_1.json", "service-account.json", "service_account-old.json",
     "serviceAccountKey.json", "token.json", "application_default_credentials.json",
@@ -161,13 +161,24 @@ SECRET_NAMES = [
     "id_ecdsa", "id_ecdsa_sk.pub", "id_dsa", "login.ppk", "AuthKey_1.p8", "release.jks",
     "debug.keystore", "vault.kdbx", ".pgpass", ".htpasswd", "_netrc", ".ssh/config",
     ".aws/config", ".docker/config.json", "home/.kube/config", ".gnupg/pubring.kbx",
+    "gcp-service-account.json", "secret.json", "secret.yaml", ".streamlit/secrets.toml",
+    "secrets.ini", "secrets.properties", "client-secret.xml", "google_client_secret.json",
+    "credential.conf", "app-secrets.cfg", "secrets/api.log", "credentials.yml.enc",
+    "terraform.tfvars.json", "terraform.tfstate.1700000000.backup", ".dockercfg", "kubeconfig",
+    "prod.kubeconfig", ".dev.vars", ".dev.vars.local", ".vault_pass", "pgpass.conf",
+    "prod.env.local", ".env.sample.local", "server.key.bak", "server.pem.old", ".secrets/api",
+    "secrets/db_password.txt",
 ]
 ORDINARY_NAMES = [
     ".env.example", ".Env.Example", "environment.md", "src/codex_access_credentials.py",
     "src/auth.json.md", "docs/private.md", "keys.txt", "my_id_rsa.md",
     "docs/live-credentials.md", "tests/test_presentation_credentials.py", "src/secrets.py",
     "src/token.py", "tokens.json", "docs/service-account.md", "src/ssh/config.py", ".dockerignore",
-    "docker/config.json", "src/env.py",
+    "docker/config.json", "src/env.py", "credentials.py", "internal/credentials/credentials.go",
+    "docs/credentials.md", "src/live-credentials/index.ts", "secrets/README.md", "Foo.private.h",
+    "module.private.modulemap", "types.private.d.ts", ".env.sample", ".env.template", ".env.dist",
+    "kubeconfig.go", "docs/kubeconfig.md", "src/config.env.ts", "src/server.key.ts", "accounts.json",
+    "docs/private.txt",
 ]
 
 
