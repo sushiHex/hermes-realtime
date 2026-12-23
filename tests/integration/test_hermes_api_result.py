@@ -20,6 +20,7 @@ from tests.integration.test_hermes_api_session import (
 )
 
 _REFUSAL = "That task ended without a readable result, so I can't confirm what was done."
+_UNSPOKEN = "I couldn't read the answer aloud. Check the task details."
 _MARKER = "[hermes-result-refusal] "
 _RUN_ID = "run_0123456789abcdef"
 
@@ -114,11 +115,24 @@ _INVALID_RESULTS = [
     ),
     pytest.param(" " + _envelope(), "envelope", id="leading_text"),
     pytest.param(_envelope() + " ", "envelope", id="trailing_text"),
-    pytest.param(
-        _envelope().replace("</voice><detail>", "</voice>\n<detail>"),
-        "envelope",
-        id="between_elements",
-    ),
+    *[
+        pytest.param(
+            _envelope().replace("</voice><detail>", f"</voice>{between}<detail>"),
+            "envelope",
+            id=f"between_elements_{name}",
+        )
+        for name, between in {
+            "text": "\nand\n",
+            "vertical_tab": "\v",
+            "form_feed": "\f",
+            "next_line": "\x85",
+            "no_break_space": "\xa0",
+            "line_separator": "\u2028",
+            "zero_width_space": "\u200b",
+        }.items()
+    ],
+    pytest.param("\n" + _envelope(), "envelope", id="leading_line_break"),
+    pytest.param(_envelope() + "\n", "envelope", id="trailing_line_break"),
     pytest.param(_envelope().replace("<voice>", "<Voice>"), "envelope", id="tag_case"),
     pytest.param(
         "<detail>Detail.</detail><voice>Voice.</voice>", "envelope", id="reversed_elements"
@@ -127,7 +141,6 @@ _INVALID_RESULTS = [
     pytest.param(_envelope(voice=""), "voice", id="empty_voice"),
     pytest.param(_envelope(voice="  "), "voice", id="blank_voice"),
     pytest.param(_envelope(voice=" \u200b\u200d\ufeff "), "voice", id="format_only_voice"),
-    pytest.param(_envelope(voice="x" * 221), "voice", id="long_voice"),
     pytest.param(_envelope(voice="Line one.\nLine two."), "voice", id="voice_newline"),
     pytest.param(_envelope(voice="Line one.\n"), "voice", id="voice_trailing_newline"),
     pytest.param(_envelope(voice="Line one.\u2028Line two."), "voice", id="voice_unicode_line"),
@@ -140,12 +153,59 @@ _INVALID_RESULTS = [
         id="voice_outer_underscore_emphasis",
     ),
     pytest.param(_envelope(voice="__Voice.__"), "voice", id="voice_underscore_strong"),
-    pytest.param(_envelope(voice="`Voice.`"), "voice", id="voice_code"),
     pytest.param(_envelope(voice="[Voice](https://example.com)."), "voice", id="voice_link"),
     pytest.param(_envelope(voice="  # The check passed."), "voice", id="voice_leading_heading"),
     pytest.param(_envelope(voice="  - The check passed."), "voice", id="voice_leading_list"),
     pytest.param(_envelope(voice="~~Voice.~~"), "voice", id="voice_strikethrough"),
     pytest.param(_envelope(voice="[Voice][source]."), "voice", id="voice_reference_link"),
+    # A spoken part that could be replaced for its length and backticks, but for one more flaw.
+    *[
+        pytest.param(_envelope(voice=flaw + " `x`" * 60), "voice", id=f"replaceable_voice_{name}")
+        for name, flaw in {
+            "newline": "Line one.\n",
+            "unicode_line": "Line one.\u2028",
+            "control": "Text\x01",
+            "surrogate": "Text\ud800",
+            "html": "<b>Voice.</b>",
+            "nested_element": "<voice>Voice.",
+            "repeated_element": "Voice.</voice>\n<voice>",
+            "bold": "**Voice.**",
+            "strikethrough": "~~Voice.~~",
+            "link": "[Voice](https://example.com)",
+            "heading": "# Voice.",
+        }.items()
+    ],
+    # The same past the length a spoken part may have: a long one is read to its end.
+    *[
+        pytest.param(_envelope(voice="`x` " * 60 + flaw), "voice", id=f"late_flaw_{name}")
+        for name, flaw in {
+            "unicode_line": "Line one.\u2028",
+            "control": "Text\x01",
+            "html": "<b>Voice.</b>",
+            "bold": "**Voice.**",
+            "strikethrough": "~~Voice.~~",
+            "link": "[Voice](https://example.com)",
+        }.items()
+    ],
+    pytest.param(_envelope(voice=" " * 221), "voice", id="long_blank_voice"),
+    pytest.param(
+        _envelope(voice="`run_0123456789abcdef`" + "x" * 221),
+        "terminal_text",
+        id="replaceable_voice_private_authority",
+    ),
+    *[
+        pytest.param(
+            _envelope(voice="`x`" * 80, detail=detail),
+            "detail",
+            id=f"replaceable_voice_{name}_detail",
+        )
+        for name, detail in {
+            "blank": " ",
+            "long": "x" * 1801,
+            "control": "Text\x01",
+            "nested": "Detail.</detail><voice>Voice.</voice><detail>Detail.",
+        }.items()
+    ],
     pytest.param(_envelope(detail=""), "detail", id="empty_detail"),
     pytest.param(_envelope(detail="  "), "detail", id="blank_detail"),
     pytest.param(_envelope(detail=" \u200b\u200d\ufeff "), "detail", id="format_only_detail"),
@@ -201,6 +261,8 @@ async def test_invalid_api_result_is_never_presented(
     [
         _envelope(voice="x" * 220, detail="x" * 1800),
         _envelope(detail="**Detail**\n\nMore context."),
+        _envelope().replace("</voice><detail>", "</voice>\n<detail>"),
+        _envelope().replace("</voice><detail>", "</voice> \t\r\n\n<detail>"),
         _envelope(voice="  The check passed. "),
         _envelope(voice="release_candidate_build passed."),
         _envelope(voice="release__candidate__build passed."),
@@ -216,6 +278,8 @@ async def test_invalid_api_result_is_never_presented(
     ids=[
         "exact_limits",
         "detail_markup",
+        "line_break_between_elements",
+        "whitespace_between_elements",
         "voice_whitespace",
         "intraword_underscore",
         "intraword_double_underscore",
@@ -378,9 +442,18 @@ async def test_status_readback_uses_the_same_result_acceptance_boundary() -> Non
         await session.close()
 
 
+@pytest.mark.parametrize(
+    ("output", "summary"),
+    [
+        pytest.param(None, _REFUSAL, id="refused"),
+        pytest.param(
+            _envelope(voice="`x`"), _envelope(voice=_UNSPOKEN), id="voice_replaced"
+        ),
+    ],
+)
 @pytest.mark.asyncio
 async def test_diagnostic_sink_failure_does_not_reopen_completed_authority(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, output: str | None, summary: str,
 ) -> None:
     session, authority = _session()
 
@@ -390,11 +463,11 @@ async def test_diagnostic_sink_failure_does_not_reopen_completed_authority(
     monkeypatch.setattr("builtins.print", unavailable)
     try:
         await session._consume_event(
-            authority, {"event": "run.completed", "run_id": _RUN_ID, "output": None}
+            authority, {"event": "run.completed", "run_id": _RUN_ID, "output": output}
         )
         terminal = await session.next_update()
         assert terminal.payload.status is WorkTerminalStatus.COMPLETED
-        assert terminal.payload.summary == _REFUSAL
+        assert terminal.payload.summary == summary
         assert authority.terminal
         assert session._runs_by_task == session._runs_by_api == {}
     finally:

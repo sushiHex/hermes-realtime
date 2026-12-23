@@ -28,6 +28,10 @@ from hermes_realtime.conversation.output_style import (
     SPEECH_WORDING_POLICY,
 )
 from hermes_realtime.conversation.result_projection import (
+    _TAGGED_COMPLETION,
+    UNSPOKEN_RESULT_NOTICE,
+)
+from hermes_realtime.conversation.result_projection import (
     UNUSABLE_RESULT_SUMMARY as _UNUSABLE_RESULT_SUMMARY,
 )
 from hermes_realtime.integration import run_record
@@ -117,11 +121,8 @@ _RESTART_SETTLEMENT_PREFIX = "[hermes-restart-settlement] "
 _RUN_RECORD_LOCK_PREFIX = "[hermes-run-record-lock] "
 _MAX_RUN_RECORD_BYTES = run_record.max_run_record_bytes(_MAX_ACTIVE_RUNS, _MAX_HTTP_BODY_BYTES)
 _RESULT_REFUSAL_PREFIX = "[hermes-result-refusal] "
-_BACKGROUND_RESULT = re.compile(
-    r"<voice>(?P<voice>[\s\S]*?)</voice><detail>(?P<detail>[\s\S]*?)</detail>"
-)
 _BACKGROUND_VOICE_MARKUP = re.compile(
-    r"[<>`]|~~"
+    r"[<>]|~~"
     r"|\[[^\]]*\](?:\([^)]*\)|\[[^\]]*\])"
     r"|\A(?:#{1,6}|[-+*]|\d+[.)])\s"
 )
@@ -1828,8 +1829,13 @@ class HermesApiTaskSession:
 
     @staticmethod
     def _completed_result_text(value: object) -> str:
-        """Accept the requested API envelope or a fixed host notice, never repair model text."""
+        """Accept the requested API envelope or a fixed host notice, never repair model text.
+
+        A spoken part whose only flaws are its length or backticks says nothing against the
+        detail, so the detail is kept unchanged and a fixed notice is spoken instead.
+        """
         category: str | None = "terminal_text"
+        replaced: list[str] = []
         try:
             try:
                 HermesApiTaskSession._bounded_terminal_text(value, "summary")
@@ -1837,14 +1843,13 @@ class HermesApiTaskSession:
                 return _UNUSABLE_RESULT_SUMMARY
             text = cast(str, value)
             category = "envelope"
-            envelope = _BACKGROUND_RESULT.fullmatch(text)
+            envelope = _TAGGED_COMPLETION.fullmatch(text)
             if envelope is None:
                 return _UNUSABLE_RESULT_SUMMARY
             voice, detail = envelope.group("voice", "detail")
             category = "voice"
             if (
                 not _has_result_text(voice)
-                or len(voice) > MAX_PRESENTATION_VOICE_CHARS
                 or _has_result_controls(voice)
                 or voice.splitlines() != [voice]
                 or strip_markdown_emphasis_for_speech(voice) != voice
@@ -1854,6 +1859,13 @@ class HermesApiTaskSession:
             category = "detail"
             if not displayable_detail_text(detail) or len(detail) > MAX_PRESENTATION_DETAIL_CHARS:
                 return _UNUSABLE_RESULT_SUMMARY
+            if "`" in voice:
+                replaced.append("backtick")
+            if len(voice) > MAX_PRESENTATION_VOICE_CHARS:
+                replaced.append("length")
+            if replaced:
+                category = "voice"
+                return f"<voice>{UNSPOKEN_RESULT_NOTICE}</voice><detail>{detail}</detail>"
             category = None
             return text
         finally:
@@ -1864,6 +1876,10 @@ class HermesApiTaskSession:
                     if type(value) is str else 0,
                     "version": 1,
                 }
+                if replaced:
+                    # Only the spoken part was refused. The host delivers the detail; web
+                    # evidence, which asks here about its own answer, withholds it.
+                    evidence["replaced"] = replaced
                 # Refusal reporting must not turn completed work into settlement/cancellation.
                 with contextlib.suppress(OSError, ValueError):
                     print(
