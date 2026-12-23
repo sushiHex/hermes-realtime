@@ -429,15 +429,21 @@ barrier. The worker reads that commit until you pin a new copy. If the copy is m
 when a gateway starts, the plugin registers nothing and does not load. The `read_only_tools`
 block is then missing too, so stop that gateway.
 
-A build is refused as a whole, with one word: more than 4,096 files (`file_count`); more than
-32 MiB of files up to 1 MiB each, binary files included (`total_size`); a finished copy over
-64 MiB (`snapshot_size`); a path with a backslash, colon, control character or invalid UTF-8
-(`path`); a folder inside a repository (`not_top_folder`); an id that is not a commit (`commit`);
-a relative or missing folder, short commit id or unusable name (`arguments`); an output that
-exists or cannot be written (`output_exists`, `output`); or git missing, slow or answering
-unexpectedly (`git_unavailable`, `git_timeout`, `git_output`). `git_failed` means the folder is
-not a repository, lacks that commit, or belongs to another account: `safe.directory` is ignored,
-so use your own clone. Git LFS files are copied as their small pointer text.
+Nothing can be excluded when you build. To drop a file or get under a limit, commit a version
+without it in your own clone and build from that commit.
+
+A build is refused as a whole, with one word: more than 4,096 files, counting those that would be
+left out, such as images (`file_count`); more than 32 MiB of files up to 1 MiB each, those listed
+as `binary` included (`total_size`); a finished copy over 64 MiB (`snapshot_size`); a path with a
+backslash, colon, control character or invalid UTF-8 (`path`); a folder inside a repository
+(`not_top_folder`); an id that is not a commit (`commit`); a relative or missing folder, a
+relative output, a short commit id or an unusable name (`arguments`); an output that exists or
+cannot be written (`output_exists`, `output`); or git missing, slow or answering unexpectedly
+(`git_unavailable`, `git_timeout`, `git_output`). A name is 1 to 64 ASCII letters, digits, dots,
+underscores, hyphens and spaces, and starts with a letter or digit. `git_output` also means a
+partial clone (`--filter`): use a full clone. `git_failed` means the folder is not a repository,
+lacks that commit, or belongs to another account: `safe.directory` is ignored, so use your own
+clone. Git LFS files are copied as their small pointer text.
 
 Text a job reads stays in Hermes's session records, so deleting the copy does not delete it.
 With a small context window, more than four full results at once also make Hermes write whole
