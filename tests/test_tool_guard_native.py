@@ -30,7 +30,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def run_process(tmp_path, script, *options, guarded=True, unattended="deny", yolo=False, **extra):
+def run_process(tmp_path, script, *options, guarded=True, working_folder=True,
+                unattended="deny", yolo=False, **extra):
     head = subprocess.run(
         ["git", "--no-optional-locks", "rev-parse", "HEAD"], cwd=SOURCE, capture_output=True,
         text=True, check=True, timeout=30,
@@ -43,13 +44,16 @@ def run_process(tmp_path, script, *options, guarded=True, unattended="deny", yol
     launcher.write_bytes(b"synthetic-reviewed-launcher")
     server = StatusServer(launcher, hashlib.sha256(launcher.read_bytes()).hexdigest(), work)
     config = build_native_work_profile(
-        json.loads((PROJECT / "scripts/native-profile-config.example.yaml").read_bytes()), server
+        json.loads((PROJECT / "scripts/native-profile-config.example.yaml").read_bytes()), server,
+        home / "empty-working-folder",
     )
     # The validator admits neither change; they are the settings a block must not depend on.
     config["approvals"]["unattended_mode"] = unattended
     config |= {"code_execution": {"mode": "strict"}} | extra
     if not guarded:
         del config["plugins"]["entries"]["hermes-realtime"]["settings"]["read_only_tools"]
+    if not working_folder:
+        del config["terminal"]
     (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
     environment = {
         name: os.environ[name]
@@ -73,12 +77,14 @@ def run_process(tmp_path, script, *options, guarded=True, unattended="deny", yol
     return json.loads(receipt.read_bytes()), {path.stem for path in work.glob("*.txt")}
 
 
-def run_case(tmp_path, *, middleware=True, unattended="deny", yolo=False, **options):
+def run_case(tmp_path, *, middleware=True, abandon=False, unattended="deny", yolo=False,
+             **options):
     value, files = run_process(
         tmp_path, "native_tool_guard_case.py",
         *(["--stored-approvals"] if yolo else []),
         *(["--local-sandbox"] if unattended == "deny" else []),
         *([] if middleware else ["--without-middleware"]),
+        *(["--abandon"] if abandon else []),
         unattended=unattended, yolo=yolo, **options,
     )
     assert (value["unattended_mode"], value["frozen_yolo"]) == (unattended, yolo)
@@ -108,6 +114,8 @@ def test_only_reads_run_whatever_hermes_would_approve(tmp_path, unattended, yolo
             answer == {"error": _REFUSAL} for answer in answers.values()
         )
     assert all("error" not in result for result in value["listed"].values())
+    # Hermes itself left nothing in the staged working folder, so it is still empty.
+    assert value["in_working_folder"] == []
     assert set(value["context_files"]) == {"sequential", "concurrent"}
     for calls in value["context_files"].values():
         assert not any(call["leaked"] for call in calls.values())
@@ -124,6 +132,16 @@ def test_a_blocked_call_still_brings_back_context_files_without_the_middleware(t
     assert files == set()
     for calls in value["context_files"].values():
         assert len(calls) == 10 and all(call["leaked"] for call in calls.values())
+
+
+@pytest.mark.parametrize("working_folder", [True, False])
+def test_only_the_empty_working_folder_covers_a_call_hermes_gives_up_on(tmp_path, working_folder):
+    value, _ = run_case(tmp_path, abandon=True, working_folder=working_folder)
+    # Hermes looks up the original arguments then, whatever the middleware removed.
+    assert value["abandoned"] == {
+        f"{executor}_{reason}": {"answered": False, "leaked": not working_folder}
+        for executor in ("sequential", "concurrent") for reason in ("timeout", "stop")
+    }
 
 
 def test_the_same_calls_write_when_the_setting_is_absent(tmp_path):

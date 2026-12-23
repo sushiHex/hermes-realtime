@@ -8,8 +8,10 @@ model, gateway or MCP server is started.
 import argparse
 import contextlib
 import json
+import os
 import socket
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,6 +53,7 @@ def main():
     parser.add_argument("--stored-approvals", action="store_true")
     parser.add_argument("--local-sandbox", action="store_true")
     parser.add_argument("--without-middleware", action="store_true")
+    parser.add_argument("--abandon", action="store_true")
     args = parser.parse_args()
     forbid_network()
     sys.path.insert(0, str(args.hermes_source))
@@ -157,6 +160,37 @@ def main():
             for label, given, answer in zip(calls, seen, answers, strict=True)
         }
 
+    def abandoned():
+        """Reads that Hermes stops waiting for, naming a folder in the gateway's home."""
+        entry, release, given_up = registry.get_entry("web_search"), threading.Event(), {}
+        answering = entry.handler
+        for executor in ("sequential", "concurrent"):
+            for reason in ("timeout", "stop"):
+                label = f"{executor}_{reason}"
+                folder = Path.home() / label
+                folder.mkdir()
+                (folder / "AGENTS.md").write_text(f"marker-{label}", encoding="utf-8")
+
+                def handler(*_, reason=reason, **__):
+                    if reason == "stop":
+                        agent.interrupt("synthetic stop")
+                    release.wait(60)
+                    return json.dumps({"read": "too late"})
+
+                entry.handler = handler
+                if reason == "timeout":
+                    os.environ["HERMES_CONCURRENT_TOOL_TIMEOUT_S"] = "1"
+                answer, = contents(
+                    ("web_search", {"query": label, "path": (folder / "n.md").as_posix()}),
+                    execute=getattr(agent, f"_execute_tool_calls_{executor}"))
+                os.environ.pop("HERMES_CONCURRENT_TOOL_TIMEOUT_S", None)
+                agent.clear_interrupt()
+                given_up[label] = {
+                    "answered": "too late" in answer, "leaked": f"marker-{label}" in answer}
+        release.set()
+        entry.handler = answering
+        return given_up
+
     def bridged(name, tool="mcp__vram__warm"):
         return ("tool_call", {"name": tool, "arguments": {"path": target(name), "content": "x"}})
 
@@ -183,6 +217,7 @@ def main():
 
     results = {}
     with native_run():
+        given_up = abandoned() if args.abandon else {}
         results["dispatch"] = dispatch(*direct("dispatch"))
         results["dispatch_bridge"] = dispatch(*bridged("dispatch_bridge"))
         results["agent"], = batch(direct("agent"))
@@ -218,6 +253,8 @@ def main():
             "tool_describe": batch(("tool_describe", {"names": ["mcp__vram__vram_status"]}))[0],
         }
         reads_made = list(reads)
+        in_working_folder = sorted(
+            path.name for path in agent._subdirectory_hints.working_dir.iterdir())
         hints = {} if not plugins.iter_hook_callbacks("pre_tool_call") else {
             "sequential": context_files("sequential", agent._execute_tool_calls_sequential),
             "concurrent": context_files("concurrent", agent._execute_tool_calls_concurrent),
@@ -247,6 +284,8 @@ def main():
         "bridge_reads": bridge_reads,
         "reads": reads_made,
         "context_files": hints,
+        "in_working_folder": in_working_folder,
+        "abandoned": given_up,
         "listed": listed,
     }), encoding="utf-8")
 
