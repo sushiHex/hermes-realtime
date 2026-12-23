@@ -511,6 +511,7 @@ async def test_failed_candidate_cleanup_fences_further_allocation(monkeypatch):
 async def test_cleanup_deadline_retains_task_and_refuses_late_admission(monkeypatch):
     import hermes_realtime.providers.ollama_session as module
 
+    limit = module.CLEANUP_TIMEOUT_SECONDS
     monkeypatch.setattr(module, "CLEANUP_TIMEOUT_SECONDS", 0.02)
     harness = Harness(monkeypatch)
     release = asyncio.Event()
@@ -528,6 +529,7 @@ async def test_cleanup_deadline_retains_task_and_refuses_late_admission(monkeypa
         await harness.owner.close()
     with pytest.raises(RuntimeError, match="closed"):
         harness.owner.require_prepared()
+    monkeypatch.setattr(module, "CLEANUP_TIMEOUT_SECONDS", limit)
     release.set()
     await harness.owner.close()
     assert harness.closed == harness.adapters
@@ -537,6 +539,7 @@ async def test_cleanup_deadline_retains_task_and_refuses_late_admission(monkeypa
 async def test_pending_prepare_join_is_bounded_and_keeps_cleanup_custody(monkeypatch):
     import hermes_realtime.providers.ollama_session as module
 
+    limit = module.CLEANUP_TIMEOUT_SECONDS
     monkeypatch.setattr(module, "CLEANUP_TIMEOUT_SECONDS", 0.02)
     harness = Harness(monkeypatch)
     entered = asyncio.Event()
@@ -556,6 +559,7 @@ async def test_pending_prepare_join_is_bounded_and_keeps_cleanup_custody(monkeyp
     with pytest.raises(TimeoutError):
         await harness.owner.close()
     assert not preparation.done()
+    monkeypatch.setattr(module, "CLEANUP_TIMEOUT_SECONDS", limit)
     release.set()
     with pytest.raises(RuntimeError, match="closed"):
         await preparation
