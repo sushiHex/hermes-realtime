@@ -6,13 +6,124 @@ task objective. A `native` plan stages the capability profile through
 `native_work_profile`; a `lookup` plan keeps the separate ordinary-lookup
 readiness gate and interactive lookup gateway.
 
+## Setup order
+
+These steps take a PC to a preview that is ready to launch. They need 64-bit Windows,
+[Git](https://git-scm.com/downloads/win) and
+[uv](https://docs.astral.sh/uv/getting-started/installation/), which fetches Python 3.11.
+See also the [support limits](#support-limits). Run them in one PowerShell window.
+
+`<preview-root>` is a new folder that only your account can read, for example under your user
+profile, outside every checkout and synced folder. It will hold credentials. Keep its path
+under 100 characters: files below it add about 140, and by default Windows allows 260 in all.
+The [example plan](../scripts/preview-plan.example.json) calls it `C:/preview` and uses the
+names these commands create in it.
+
+1. Get the source, the host Python and the
+   [pinned LiveKit server](local-livekit.md#pinned-development-server). Clone with history, not
+   `--depth 1`: the source check also reads the parent commit.
+
+   ```powershell
+   $root = "<preview-root>"
+   $checkout = "$root\hermes-realtime"
+   git clone https://github.com/sushiHex/hermes-realtime $checkout
+   cd $checkout
+   uv sync --frozen --dev --extra local
+   $previewPython = "$checkout\.venv\Scripts\python.exe"
+   uv run --frozen python -m scripts.local_livekit install
+   ```
+
+   The last command prints the path for `executables.livekit`.
+2. Build the wheel and install it alone into the runtime target. `copy` gives the target its
+   own files instead of links into uv's cache.
+
+   ```powershell
+   uv build --wheel
+   $wheel = (Get-Item dist\hermes_realtime-*.whl).FullName
+   uv pip install --no-deps --link-mode copy --python $previewPython `
+     --target "$root\runtime" $wheel
+   ```
+3. Install Hermes at an exact commit in an environment of its own, then the wheel's
+   dependencies beside it. The gateway runs the wheel's code from the runtime target, which
+   holds no dependencies. Without them the gateway cannot start, and the run ends as
+   `child_exited_during_start`.
+
+   ```powershell
+   $hermes = "$root\hermes-home\hermes-agent"
+   git init $hermes
+   git -C $hermes config core.autocrlf false
+   git -C $hermes config core.longpaths true
+   git -C $hermes fetch --depth 1 https://github.com/NousResearch/hermes-agent `
+     29112bef099274229cadff79cdff7bf7b99c4b77
+   git -C $hermes checkout --detach FETCH_HEAD
+   uv sync --project $hermes --python 3.11 --extra all --locked
+   uv pip install --reinstall-package hermes-realtime `
+     --python "$hermes\.venv\Scripts\python.exe" $wheel "pyjwt==2.13.0"
+   ```
+
+   The last argument keeps the PyJWT version this Hermes commit pins, which the install would
+   otherwise replace. These commands set no variable and start nothing. Hermes's own
+   [installer](desktop-mvp-diagnostic.md#1-install-hermes-at-the-exact-commit) also works, with
+   its Python under `venv` instead of `.venv`, but it sets `HERMES_HOME` and `PATH` for your
+   user, runs `hermes setup` and offers to start a gateway. If you use it, set
+   `$env:HERMES_HOME` to a separate folder first, start no gateway and skip the rest of that
+   guide.
+4. Install the [Codex CLI](#codex-cli), sign in, and install [vram-mcp](#vram-mcp).
+
+   ```powershell
+   mkdir "$root\codex"
+   $codex = "https://github.com/openai/codex/releases/download/rust-v0.145.0"
+   curl.exe --fail --location --output "$root\codex.tar.gz" `
+     "$codex/codex-package-x86_64-pc-windows-msvc.tar.gz"
+   tar -xzf "$root\codex.tar.gz" -C "$root\codex"
+   & "$root\codex\bin\codex.exe" login
+   uv venv --python 3.11 "$root\vram-mcp"
+   uv pip install --python "$root\vram-mcp\Scripts\python.exe" `
+     "git+https://github.com/sushiHex/vram-mcp@5c88cc6c8215d7adbbab1003632bb4765af4bdc6"
+   mkdir "$root\vram-mcp-state"
+   ```
+5. Download the two [speech models](#speech-caches).
+6. Write the plan. It comes before the speech receipt and the profile, which both use it.
+   Copy the example, put your folder in place of every `C:/preview`, written with `/`, and
+   choose [free ports](#livekit-and-ports).
+
+   ```powershell
+   copy scripts\preview-plan.example.json "$root\plan.json"
+   git -C $checkout rev-parse HEAD "HEAD^{tree}"
+   git -C $hermes rev-parse HEAD "HEAD^{tree}"
+   Get-Item $wheel, "$root\runtime\*.dist-info\RECORD", "$root\vram-mcp\Scripts\vram-mcp.exe" |
+     Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $($_.Path)" }
+   ```
+
+   These print, in order, both `revision` and `tree` pairs, `realtime.wheel_sha256`,
+   `realtime.record_sha256` and `native_status.sha256`. Set `realtime.wheel` to the wheel's
+   path and `executables.livekit` to the path from step 1.
+7. Write the [profile source](#hermes-source-and-profile): the settings, then the secrets,
+   which never appear on screen. The port is the plan's `ports.companion`.
+
+   ```powershell
+   mkdir "$root\profile"
+   copy scripts\native-profile-config.example.yaml "$root\profile\config.yaml"
+   $secret = { & $previewPython -c "import secrets; print(secrets.token_urlsafe(32))" }
+   @("API_SERVER_KEY=$(& $secret)",
+     "HERMES_REALTIME_COMPANION_PORT=28771",
+     "HERMES_REALTIME_COMPANION_TOKEN=$(& $secret)") |
+     Set-Content -Encoding ascii "$root\profile\.env"
+   ```
+
+   Then add the [model provider](#model-provider) to both files and, if the
+   [web backend](#web-tools-backend-and-credential) you choose needs a key, that key to `.env`.
+8. For managed GPU speech only, prepare the worker and its configuration
+   ([managed Kokoro](kokoro-mcp.md)).
+9. Run the [commands](#commands) from the checkout root.
+
 ## Prerequisites
 
-The preview runs on Windows. It needs no Hermes core patch: Hermes v0.20 and later
-provide the `/v1/runs` surface the bridge uses, and the additive patch applies only
-to v0.19 ([bridge requirements](hermes-bridge.md)). Start from the
-[example plan](../scripts/preview-plan.example.json) and the redacted
-[profile skeleton](../scripts/native-profile-config.example.yaml). The example is a
+What the setup installs, and what each part must satisfy. The preview needs no Hermes core
+patch: Hermes v0.20 and later provide the `/v1/runs` surface the bridge uses, and the
+additive patch applies only to v0.19 ([bridge requirements](hermes-bridge.md)). The plan
+starts from the [example plan](../scripts/preview-plan.example.json), the profile from the
+redacted [profile skeleton](../scripts/native-profile-config.example.yaml). The example is a
 CPU Kokoro plan: it has no managed GPU worker fields (`kokoro_mcp_config`), so it
 does not reproduce an operator's opt-in GPU worker profile. The skeleton is JSON,
 which is also valid YAML, and holds no provider or credential fields. Digests and
@@ -22,9 +133,9 @@ model.
 
 | Interpreter | Plan field | Role and requirements |
 | --- | --- | --- |
-| Host Python (`$previewPython`) | `executables.host_python` | Runs this script and the host. Needs `moonshine-voice`, `kokoro-onnx` and `onnxruntime` at the plan's `speech` versions and no `onnxruntime-gpu`, which `prepare` checks, plus PyYAML and `packaging`. An opt-in managed Kokoro GPU worker runs in its own environment. |
-| Hermes Python | `hermes.python` | The Hermes installer's environment. Install Hermes at an exact commit with the [recorded installer procedure](desktop-mvp-diagnostic.md#1-install-hermes-at-the-exact-commit). |
-| Isolated runtime | `realtime.runtime_target` | The hermes-realtime wheel installed with `--no-deps` as described below; the host and preflight import it from this target. |
+| Host Python (`$previewPython`) | `executables.host_python` | The checkout's environment, with the `local` extra. Runs this script and the host. `prepare` checks that its `moonshine-voice`, `kokoro-onnx` and `onnxruntime` are the plan's `speech` versions and that it has no `onnxruntime-gpu`. An opt-in managed Kokoro GPU worker runs in its own environment. |
+| Hermes Python | `hermes.python` | Hermes at an exact commit, plus the dependencies of the hermes-realtime wheel. Runs the gateway. |
+| Isolated runtime | `realtime.runtime_target` | The hermes-realtime wheel alone, installed with `--no-deps`; the host, the gateway and preflight import it from this target. |
 
 Two Hermes pins have different roles. `29112bef` (v0.21.0) is the owner-selected
 qualification baseline used by the installed-boundary gates and the recorded
@@ -47,9 +158,7 @@ name or settings, is retained as `failure_category` in `prepare`'s
 The `prepared.private.json`
 receipt records `memory_provider_config_inspection` (`absent` or `builtin`). This is a
 configuration inspection only; no runtime readback of the gateway's effective memory
-state exists. Configure the model provider with `hermes setup`; the
-optional live-Codex `key_cmd` route is described in
-[live credentials](live-credentials.md). `native_status.command` is the launcher of
+state exists. `native_status.command` is the launcher of
 the public [vram-mcp](https://github.com/sushiHex/vram-mcp) server; the staged
 profile exposes only its `vram_status` tool.
 
@@ -117,103 +226,116 @@ ones:
 An output prepared before these rules existed cannot be finalized or launched. Prepare again
 into a new output.
 
-**Codex CLI.** `executables.codex` is the absolute path to an installed Codex CLI
-executable. Release qualification verifies `rust-v0.145.0`, whose Windows package
-(`codex-package-x86_64-pc-windows-msvc.tar.gz`) it admits by archive SHA-256
-(`scripts/qualification_codex_files.py`); the preview itself does not check the CLI
-version, and the repo documents no install command. Sign-in is your
-own, done through the CLI (`codex login status` reports it); the repo documents no
-other login step. The live-credential route requires file-based CLI credential
-storage, and keyring-only storage is unsupported ([live credentials](live-credentials.md)).
-The plan's `models.foreground` and `models.background` names (the example plan uses
-`gpt-5.6-terra` and `gpt-6-luna`; the host launcher's `--codex-model` defaults to
-`gpt-5.6-terra`) must be available to the signed-in account.
+### Codex CLI
 
-**vram-mcp.** Install [vram-mcp](https://github.com/sushiHex/vram-mcp) from a checkout
-of that repository at a commit you record; at the time of writing its `main` head is
-`5c88cc6c8215d7adbbab1003632bb4765af4bdc6`. That is a pin to copy, not a qualification
-of that revision. The package installs a `vram-mcp` console script, and
-`native_status.command` points at the installed launcher. Record its SHA-256 yourself
-as `native_status.sha256`: the launcher is generated by the installer, so its bytes are
-specific to each installation. `native_status.state_dir` must be an existing directory.
-`python_user_base` is `null` unless the install is a Python user-base install, in which
-case it must also be an existing directory (`scripts/native_work_profile.py`).
+`executables.codex` is the absolute path to an installed Codex CLI executable. The setup
+installs `rust-v0.145.0`, whose Windows package release qualification admits by archive
+SHA-256 (`scripts/qualification_codex_files.py`); the preview itself does not check the CLI
+version. Sign in with a ChatGPT account; `codex login status` reports it. The live-credential
+route requires file-based CLI credential storage, and keyring-only storage is unsupported
+([live credentials](live-credentials.md)). The signed-in account must have the plan's
+`models.foreground`, `gpt-5.6-terra` in the example, and on that route its
+`models.background` too.
 
-**Realtime source, wheel and runtime target.** `realtime.source` must be the checkout
-whose `scripts/preview_cutover.py` you run, with `HEAD` at `realtime.revision`
-(`git rev-parse HEAD`) and `realtime.tree` (`git rev-parse "HEAD^{tree}"`). Clone
-with history, not `--depth 1`: the source check also reads the parent commit. The
-checkout must be completely clean, untracked files included: keep the plan, the
-output directory and every other working file outside it (`dist/` is ignored, so the
-built wheel may stay there). Build the wheel with `uv build --wheel`.
-`realtime.wheel_sha256` is the SHA-256 of that wheel, and `realtime.record_sha256` is
-the SHA-256 of `hermes_realtime-<version>.dist-info\RECORD` inside
-`realtime.runtime_target` after the `--no-deps` install described under
-[Plan reference](#plan-reference); `Get-FileHash -Algorithm SHA256` gives both, in
-upper case, so lower-case them. The runtime target may hold only that install. A
-bytecode cache there is an unexpected file and refuses preparation: leave
-`UV_COMPILE_BYTECODE` unset when installing, and run everything that imports from the
-target with `-B`.
+### vram-mcp
 
-**Hermes source and profile.** `hermes.source` must be at `hermes.revision` with no
-modified or untracked Python files. Keep no `.env` in that checkout: the gateway reads
-one there for any key the profile's `.env` lacks. `hermes.profile_source` is a curated
+The commit in the setup is a pin to copy, not a qualification of that revision.
+`native_status.sha256` is the launcher's own SHA-256: the installer generates the launcher,
+so its bytes are specific to each installation. `native_status.state_dir` must be an existing
+directory. `python_user_base` is `null` unless the install is a Python user-base install, in
+which case it must also be an existing directory (`scripts/native_work_profile.py`).
+
+### Realtime source, wheel and runtime target
+
+`realtime.source` must be the checkout whose `scripts/preview_cutover.py` you run, with
+`HEAD` at `realtime.revision` and `realtime.tree`, and the wheel must be built from that
+commit. The checkout must be completely clean, untracked files included: keep the plan, the
+output directory and every other working file outside it (`.venv/` and `dist/` are ignored,
+so they may stay there). `realtime.record_sha256` is the SHA-256 of
+`hermes_realtime-<version>.dist-info\RECORD` inside `realtime.runtime_target`. The runtime
+target may hold only that install. A bytecode cache there is an unexpected file and refuses
+preparation: leave `UV_COMPILE_BYTECODE` unset when installing, and run everything that
+imports from the target with `-B`.
+
+### Hermes source and profile
+
+`hermes.source` must be at `hermes.revision` with no modified or untracked Python files. On
+Windows `git status` there always lists one file under `contributors/emails`, because two
+names differ only in case; that is accepted. Keep no `.env` in that checkout: the gateway
+reads one there for any key the profile's `.env` lacks. `hermes.profile_source` is a curated
 directory, not a live Hermes home. It may contain only `config.yaml`, `.env`,
 `SOUL.md`, `skills`, `hooks` and `plugins`, without links, within 4096 files and
 64 MiB. `finalize` refuses any other entry, including a Hermes `auth.json`, so a
 provider sign-in stored there cannot be carried, and each start removes the `auth.json`
 that Hermes wrote in [the home it is served from](#the-hermes-home-every-copy-shares):
 supply the background model's
-credential through `.env` or the `key_cmd` route. `prepare` reads only `config.yaml`;
-the other entries and the required `.env` are checked at `finalize`, so an accepted
+credential through `.env` or the `key_cmd` route. `prepare` reads only `config.yaml` and
+the companion lines of `.env`; everything else is checked at `finalize`, so an accepted
 `prepare` does not show that the profile source is acceptable.
 
 The `.env` is copied unread into the staged profile by `finalize`. It must hold one
 `API_SERVER_KEY` of at least 32 random characters, `HERMES_REALTIME_COMPANION_PORT`
 equal to the plan's `ports.companion`, and a `HERMES_REALTIME_COMPANION_TOKEN` of 24 to
-512 random characters. Generate the secrets as the
-[diagnostic guide](desktop-mvp-diagnostic.md#5-configure-hermes_homeenv) describes and
-never reuse personal credentials. Do not copy that guide's `API_SERVER_HOST` and
-`API_SERVER_PORT` lines: Hermes lets `.env` override the host and port the owner
-passes from the plan, and the preview then waits for a gateway that listens elsewhere.
+512 random characters. Use new random values, and save the file as UTF-8 without a byte
+order mark. Do not set `API_SERVER_HOST` or `API_SERVER_PORT` in it: Hermes lets `.env`
+override the host and port the owner passes from the plan, and the preview then waits for a
+gateway that listens elsewhere.
 
-**LiveKit and ports.** `executables.livekit` must be the shared verified server that
-`uv run python -m scripts.local_livekit path` prints
-([pinned development server](local-livekit.md#pinned-development-server)); the owner
-refuses another copy as `livekit_path_binding` after `launch`. The owner starts its
-own LiveKit process on `ports.livekit`. All
-four owned ports must be free at launch, so stop a development LiveKit server on the
-same port or choose another port. `output` must not exist yet and its parent directory
-must.
+### Model provider
+
+Background work needs a provider and its credential. `hermes setup` writes them to a Hermes
+home that the preview does not read. With an OpenAI API key, change the `model` line of the
+profile source's `config.yaml` to this, and add `OPENAI_API_KEY=<key>` to its `.env`:
+
+```json
+  "model": {"default": "gpt-6-luna", "provider": "openai-api"},
+```
+
+Use that exact provider name: Hermes refuses `openai`, and without `model.provider` it sends
+this key to OpenRouter. `prepare` checks neither the key nor whether it may use the model.
+`model.default` must equal the plan's `models.background`, which cannot contain `/`, so a
+model that a provider names with one, as OpenRouter does, cannot be used. The optional
+live-Codex `key_cmd` route uses the Codex CLI's sign-in instead of a key; see
+[live credentials](live-credentials.md).
+
+### LiveKit and ports
+
+`executables.livekit` must be the shared verified server that
+`uv run --frozen python -m scripts.local_livekit path` prints; the owner refuses another copy
+as `livekit_path_binding` after `launch`. The owner starts its own LiveKit process on
+`ports.livekit`, with its media on `ports.livekit_rtc_tcp` and `ports.livekit_rtc_udp`. Give
+both media ports or neither: without them LiveKit uses 7881 and 7882, as a development
+LiveKit server does too. Choose ports from 1024 to 49151, other than 7880 to 7882; by
+default Windows hands out higher ones to any program. All must be free at launch. `output`
+must not exist yet and its parent directory must.
 
 ### Speech caches
 
 `prepare` copies speech assets only from the two existing cache directories the plan
-names. It downloads nothing, so populate them once.
+names. It downloads nothing, so populate them once. `$root` and `$previewPython` are the
+[setup's](#setup-order).
 
 **Moonshine.** Download the model for the plan's `speech.stt_tier` into the directory
 the plan names as `speech_assets.moonshine_cache`, using the host Python:
 
 ```powershell
 & $previewPython -I -B -m moonshine_voice.download --stt --language en `
-  --model-arch 5 --root "<moonshine-cache>"
+  --model-arch 5 --root "$root\speech-assets\moonshine"
 ```
 
 `--model-arch` takes the package's numeric streaming architecture: `2` for `tiny`,
 `4` for `small`, `5` for `medium`. The command needs network access to
 `download.moonshine.ai`. It checks each file against the size and CRC32C in the
 package's own catalog, and also tries to fetch the English spelling model. Files land
-under `<moonshine-cache>\download.moonshine.ai\model\`, the layout the host later reads
+under `download.moonshine.ai\model\`, the layout the host later reads
 through `MOONSHINE_VOICE_CACHE`. With a complete cache the host start downloads nothing
 for Moonshine; if the spelling files are missing, the package tries to fetch them at
 host start and continues without them. `prepare` does not check that the cache holds
 the plan's tier, so download only that one architecture into a dedicated directory; a
 cache for another tier is found only at host start. This repository does not pin
 Moonshine model hashes: the receipt pins the bytes you downloaded. Before writing the
-receipt, check
-that an interrupted download left no `.partial` or `.lock` file in the directory; an
-empty file is refused as `speech_asset_size`. This step follows from the
-`moonshine-voice` 0.1.5 source and has not been exercised on a clean machine here.
+receipt, check that an interrupted download left no `.partial` or `.lock` file in the
+directory; an empty file is refused as `speech_asset_size`.
 
 **Kokoro.** `speech_assets.kokoro_cache` must be a directory named by the pinned model
 SHA-256, `beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a`, holding
@@ -221,9 +343,20 @@ SHA-256, `beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a`, hol
 [`model-files-v1.1` release](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.1).
 A host that has already spoken with Kokoro under this account has them in
 `.cache\hermes-realtime\kokoro\<model-sha256>\` under the user profile. Otherwise
-download the two files into a directory with that name. Their exact sizes and SHA-256
-values are pinned in `src/hermes_realtime/providers/kokoro.py`, and the receipt command
-refuses any other bytes.
+download them:
+
+```powershell
+$kokoro = "$root\speech-assets\kokoro\" +
+  "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a"
+mkdir $kokoro
+foreach ($name in "kokoro-v1.0.onnx", "voices-v1.0.bin") {
+  curl.exe --fail --location --output "$kokoro\$name" `
+    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/$name"
+}
+```
+
+Their exact sizes and SHA-256 values are pinned in
+`src/hermes_realtime/providers/kokoro.py`, and the receipt command refuses any other bytes.
 
 **Receipt.** `prepare` requires a speech asset receipt at the plan's
 `speech_assets.receipt`.
@@ -288,16 +421,28 @@ The owner sets `HERMES_DISABLE_LAZY_INSTALLS=1` for the gateway, so Hermes does 
 packages to its own environment while running. Install any client package the selected
 backend needs into the Hermes environment first.
 
-No search backend is pinned or qualified for the native profile. Record the backend you
-selected with each observation. Web-only results can additionally be presented from
-bounded same-run passages with a validated sources list; that is the separate opt-in
-described in [native web evidence](native-web-evidence.md).
+No search backend is pinned or qualified for the native profile, and nothing here reports
+which one Hermes used. With each observation, record the `web` keys of `config.yaml` and
+which backend keys `.env` sets, never their values. Web-only results can additionally be
+presented from bounded same-run passages with a validated sources list; that is the separate
+opt-in described in [native web evidence](native-web-evidence.md).
 
 ### Support limits
 
-- **Clean-machine walkthrough.** These steps were checked against the source. Nobody
-  has yet followed them end to end on a clean machine with real installs
-  ([#295](https://github.com/sushiHex/hermes-realtime/issues/295)).
+- **Clean-machine walkthrough.** On 2026-12-23 steps 1 to 7, `make-speech-receipt`, `prepare` and
+  `finalize` were followed in new folders on a PC that already had Git, uv and its Python 3.11.
+  The source came from a local clone, the provider key was a placeholder and `codex login` was
+  left out. Nobody has yet launched a preview from these steps, or followed them on a clean
+  machine ([#295](https://github.com/sushiHex/hermes-realtime/issues/295)).
+- **Machine.** 64-bit Windows only. No minimum Windows version, memory or processor has been
+  measured. In that run the setup and one output took 2.8 GB, and uv's download cache 0.8 GB;
+  each further output takes 0.6 GB. The example plan's speech runs on the CPU, but a PC without
+  an NVIDIA GPU is untried, and there `vram_status` has no GPU to report.
+- **Browser and sound.** The page needs a browser on the same PC, a microphone, and speakers
+  or a headset. The automated browser tests use Chrome; no other browser is recorded.
+- **Accounts.** The conversation needs a ChatGPT account signed in to the Codex CLI, and
+  background work needs its own [model provider](#model-provider). Which ChatGPT plans offer
+  the example's models is not recorded.
 - **Moonshine tier.** The plan parser accepts `stt_tier` `base`, but the host supports
   only `tiny`, `small` and `medium`. Do not select `base`.
 - **Managed GPU speech.** The example plan is CPU-only. The GPU worker environment,
@@ -305,8 +450,6 @@ described in [native web evidence](native-web-evidence.md).
   [managed Kokoro](kokoro-mcp.md) describes; the operator profile's values are
   specific to one machine. The host Python needs the `kokoro-mcp` extra, and `prepare`
   does not detect its absence: it shows only when the host starts.
-- **Codex CLI and vram-mcp installs.** This repository documents no install command
-  for either, as stated above.
 
 ## Plan reference
 
@@ -329,9 +472,7 @@ consequential-effect approvals. Spoken source names are requested only when the
 user asks for them; rich task results retain attribution.
 
 DEV preparation reuses the scoped source/wheel/installed-byte and RECORD
-comparator. Full source-archive qualification remains in release CI. Install the
-isolated runtime with `uv pip install --no-deps --link-mode copy --target ...` so
-it owns its files rather than sharing cache hard links. Git and the existing
+comparator. Full source-archive qualification remains in release CI. Git and the existing
 interpreter environment remain trusted DEV prerequisites.
 
 The plan has these required top-level keys: `version`, `output`, `state_root`
@@ -350,7 +491,8 @@ Nested keys are strict too:
   `runtime_target`, `record_sha256`, `git_executable`.
 - `hermes`: `source`, `revision`, `tree`, `python`, `profile_source`.
 - `ports`: `api`, `companion`, `livekit`, `host`, `protected` (the first four
-  are distinct owned ports; `protected` is a list).
+  are distinct owned ports; `protected` is a list); optionally, both or neither,
+  `livekit_rtc_tcp` and `livekit_rtc_udp`.
 - `models`: `foreground`, `foreground_effort`, `background`, `background_effort`.
 - `speech`: `stt_provider`, `stt_tier`, `tts_provider`, `tts_voice`,
   `tts_threads`, `tts_chunk_chars`, `moonshine_version`, `kokoro_version`,
@@ -479,27 +621,8 @@ load and writes one `[this-pc-status-refused]` line to stderr with its `kind`. T
 
 ## Commands
 
-Setup order, each step using the section named:
-
-1. Install Hermes at the commit the plan will bind, and prepare the profile source
-   (Prerequisites).
-2. Install the shared LiveKit server, the Codex CLI and vram-mcp (Prerequisites).
-3. Build the wheel from a clean checkout and install it into the runtime target with
-   `--no-deps` (Plan reference).
-4. Populate the two speech caches and write the receipt (Speech caches).
-5. Select the web backend and place its credential, if it needs one (Web tools backend
-   and credential).
-6. For managed GPU speech only, prepare the worker and its configuration
-   ([managed Kokoro](kokoro-mcp.md)).
-7. Write the plan outside the checkout, then run the commands below from the checkout
-   root.
-
-Use the existing host Python environment, which supplies the CPU speech packages,
-PyYAML, and packaging helpers. The commands below use `$previewPython` for its
-Python executable; they do not install dependencies into Hermes. `<preview-root>` is a
-private directory outside the checkout that holds the plan and each run's output
-directory; `<output>` is the plan's `output` and `<previous-output>` is the earlier
-run's.
+The commands use `$previewPython` from the [setup](#setup-order) and install nothing.
+`<output>` is the plan's `output` and `<previous-output>` is the earlier run's.
 
 ```powershell
 & $previewPython -I -B scripts/preview_cutover.py make-speech-receipt `
@@ -518,11 +641,9 @@ run's.
 Each command prints one `[voice-preview]` status line with a JSON `category`. A
 refused `prepare` prints only a general `failure_category`; the specific one is in
 `<output>\preparation-refused.private.json`. The refused output directory remains, so
-use a new one for the next attempt. `launch` starts the owner, whose own output goes
-to `owner.private.log` and `owner.stderr.private.log` in `<output>`; both are private
-and are kept. The
-owner then writes
-`ready-receipt.private.json` when the preview is ready and
+use a new one, with a short name, for the next attempt. `launch` starts the owner, whose own
+output goes to `owner.private.log` and `owner.stderr.private.log` in `<output>`; both are
+private and are kept. The owner then writes `ready-receipt.private.json` when the preview is ready and
 `result-receipt.private.json` when it has stopped, both in `<output>`. Open
 `http://127.0.0.1:<ports.host>/` in a local browser once the ready receipt exists. The
 [acceptance procedure](native-preview-acceptance.md) lists what to observe and record
