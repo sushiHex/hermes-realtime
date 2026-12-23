@@ -53,6 +53,62 @@ optional live-Codex `key_cmd` route is described in
 the public [vram-mcp](https://github.com/sushiHex/vram-mcp) server; the staged
 profile exposes only its `vram_status` tool.
 
+Staging also sets the plugin's `read_only_tools` setting to `true`, and preflight refuses
+a profile without it. The plugin then blocks every Hermes tool call in that gateway
+except web search, web extract, `vram_status` and Hermes's two tool-list helpers.
+Nothing can approve a blocked call. The block also covers the memory and skill tools, with
+one exception: while a voice companion review is running, that review may use `memory`,
+`skills_list`, `skill_view` and `skill_manage` in addition to those reads. A background job,
+or a review that Hermes starts by itself after one, cannot save anything.
+
+The plugin does the blocking, so nothing is blocked if Hermes does not load it. The real
+protection against that is the start order: the plugin installs the block before it opens the
+companion port, and the preview host starts only once that port is open. The gateway may
+still answer authenticated requests until the launch gives up waiting, after 15 minutes.
+
+Under `plugins`, the staged profile holds only `enabled`, `entries` and
+`hook_callback_timeout`. Staging leaves out any other key of the source profile, such as
+`disabled`, which would keep the plugin from loading, and preflight refuses one. Both refuse
+a top-level `HERMES_SAFE_MODE` key, with which Hermes loads no plugins.
+`hook_callback_timeout` must be `0`: with a time limit, Hermes refuses a job's tool call
+without asking the plugin whenever it is still asking about another job's.
+
+After a tool call, Hermes looks for an `AGENTS.md`, `CLAUDE.md` or `.cursorrules` near any
+file location in the arguments and adds it to the result, but only from below its working
+folder. Staging therefore creates `empty-working-folder` in the staged profile and points
+`terminal.cwd` at it, replacing any value from the source profile. Preflight refuses a
+`terminal.cwd` that is missing, relative or not an empty folder, so put nothing there. With
+`read_only_tools` on, the plugin also removes file locations from allowed calls and all
+arguments from blocked ones, so Hermes does not look them up at all. That second step does
+not cover a call that Hermes gives up on after a timeout or a stop: nothing is added to its
+result, but Hermes still resolves the path, over the network if it names another host.
+
+Two Hermes runtimes hand the whole turn to another program that runs its own tools, where the
+plugin cannot block anything: the Codex app server and GitHub Copilot over ACP. Staging and
+preflight refuse a profile with `codex_app_server`, `copilot-acp` or an `acp://` address in
+any value, even inside a longer name or a sentence. Only `model_catalog.excluded_providers`
+may name one, because it hides a provider. They read neither `.env` nor what a `${NAME}`
+reference stands for, which Hermes fills in when it loads the profile. So write provider
+names, API modes and addresses out in `config.yaml`, and set `model.provider` there: without
+it, Hermes takes `HERMES_INFERENCE_PROVIDER` from `.env`.
+
+They also refuse a profile whose `skills.inline_shell` is anything but absent or `false`:
+with it on, a companion review could save a skill holding a shell command and run it by
+viewing it.
+
+Each of these refusals has its own category, reported in the same two places as the memory
+ones:
+
+| Category | What was refused |
+| --- | --- |
+| `plugin_settings_refused` | A setting under `plugins`, including a missing `allow_tool_override: false`, or `HERMES_SAFE_MODE` |
+| `working_folder_refused` | `terminal.cwd`, or a `terminal` section that is not a mapping |
+| `model_runtime_refused` | A value that names one of the two runtimes |
+| `skill_commands_refused` | `skills.inline_shell`, or a `skills` section that is not a mapping |
+
+An output prepared before these rules existed cannot be finalized or launched. Prepare again
+into a new output.
+
 **Codex CLI.** `executables.codex` is the absolute path to an installed Codex CLI
 executable. Release qualification verifies `rust-v0.145.0`, whose Windows package
 (`codex-package-x86_64-pc-windows-msvc.tar.gz`) it admits by archive SHA-256

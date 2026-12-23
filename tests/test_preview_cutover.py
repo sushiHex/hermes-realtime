@@ -652,6 +652,72 @@ def test_preflight_marker_carries_only_the_memory_refusal_category(
         assert private not in output
 
 
+@pytest.mark.parametrize(
+    ("change", "category"),
+    [
+        ({"terminal": ["synthetic-private"]}, "working_folder_refused"),
+        ({"auxiliary": {"synthetic-private": {"provider": "copilot-acp"}}},
+         "model_runtime_refused"),
+        ({"plugins": ["synthetic-private"]}, "plugin_settings_refused"),
+        ({"skills": {"inline_shell": "synthetic-private"}}, "skill_commands_refused"),
+    ],
+    ids=lambda value: value if type(value) is str else "",
+)
+def test_prepare_names_the_tool_guard_rule_that_refused_the_profile(tmp_path, change, category):
+    plan_path, profile = _plan(tmp_path)
+    config = json.loads((profile / "config.yaml").read_text(encoding="utf-8"))
+    (profile / "config.yaml").write_text(json.dumps(config | change), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="preflight_refused"):
+        preview_cutover.prepare(plan_path)
+
+    output = tmp_path / "preview"
+    assert not (output / "prepared.private.json").exists()
+    refusal = (output / "preparation-refused.private.json").read_text(encoding="utf-8")
+    assert json.loads(refusal) == {
+        "version": 1,
+        "category": "preparation_refused",
+        "failure_kind": "ValueError",
+        "failure_category": category,
+        "prepared": False,
+    }
+    assert "synthetic-private" not in refusal
+
+
+@pytest.mark.parametrize(
+    ("change", "category"),
+    [
+        ({"terminal": {"cwd": "synthetic-private"}}, "working_folder_refused"),
+        ({"auxiliary": {"synthetic-private": {"provider": "copilot-acp"}}},
+         "model_runtime_refused"),
+        ({"plugins": {"enabled": ["synthetic-private"]}}, "plugin_settings_refused"),
+        ({"skills": {"inline_shell": "synthetic-private"}}, "skill_commands_refused"),
+    ],
+    ids=lambda value: value if type(value) is str else "",
+)
+def test_preflight_names_the_tool_guard_rule_that_refused_the_profile(
+    tmp_path, monkeypatch, capsys, change, category
+):
+    plan_path, _ = _plan(tmp_path)
+    plan = preview_cutover.load_plan(plan_path)
+    plan.output.mkdir()
+    home = preview_cutover.stage_preflight_profile(plan)
+    config = json.loads((home / "config.yaml").read_text(encoding="utf-8"))
+    (home / "config.yaml").write_text(json.dumps(config | change), encoding="utf-8")
+    monkeypatch.setattr(preview_cutover, "verify_realtime_runtime", lambda _: None)
+
+    code = preview_cutover.main(["preflight", "--plan", str(plan_path), "--home", str(home)])
+
+    output = capsys.readouterr().out
+    assert code == 1
+    assert json.loads(output.removeprefix("[voice-preview] ")) == {
+        "category": "refused",
+        "failure_kind": "ValueError",
+        "failure_category": category,
+    }
+    assert "synthetic-private" not in output
+
+
 def test_native_staging_uses_the_reviewed_status_profile_projection(tmp_path):
     plan_path, source_profile = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)
@@ -683,6 +749,9 @@ def test_native_staging_uses_the_reviewed_status_profile_projection(tmp_path):
     assert staged["mcp_servers"]["vram"]["env"]["VRAM_MCP_AUDIT"] == "0"
     assert staged["platform_toolsets"]["api_server"] == ["web", "mcp-vram"]
     assert staged["plugins"]["enabled"] == ["hermes-realtime"]
+    working_folder = Path(staged["terminal"]["cwd"])
+    assert working_folder.is_absolute() and working_folder.parent == staged_home
+    assert working_folder.is_dir() and not any(working_folder.iterdir())
     assert (
         staged["plugins"]["entries"]["hermes-realtime"]["settings"]["background_capabilities"]
         is True
@@ -708,7 +777,8 @@ def test_native_profile_accepts_bounded_yaml_for_staging_and_verification(tmp_pa
     plan_path, source_profile = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)
     config = json.loads((source_profile / "config.yaml").read_text(encoding="utf-8"))
-    (source_profile / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    text = yaml.safe_dump(config) + "terminal:\n"
+    (source_profile / "config.yaml").write_text(text, encoding="utf-8")
     plan.output.mkdir()
 
     staged_home = preview_cutover.stage_preflight_profile(plan)
@@ -1828,7 +1898,11 @@ def test_first_launch_needs_no_predecessor(tmp_path, monkeypatch, capsys):
     assert handoff["category"] == "no_previous_handoff"
     assert handoff["previous_stop"] is None
     assert set(handoff) == {"version", "category", "previous_stop", "profile"}
-    assert (output / "input" / "home" / ".env").read_bytes() == b"opaque-auth-value"
+    home = output / "input" / "home"
+    assert (home / ".env").read_bytes() == b"opaque-auth-value"
+    # Finalizing fills the staged profile in place, so its working folder is still there, empty.
+    working_folder = Path(json.loads((home / "config.yaml").read_bytes())["terminal"]["cwd"])
+    assert working_folder.parent == home and not any(working_folder.iterdir())
     # Finalizing neither creates nor needs conversation state.
     assert not (output / "state").exists()
     assert not plan.state_root.exists()
@@ -3079,12 +3153,14 @@ def test_shipped_native_examples_satisfy_the_offline_validators(tmp_path):
         (_EXAMPLES / "native-profile-config.example.yaml").read_bytes()
     )
     preview_cutover._validate_native_model_binding(config, plan)
+    settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
+    assert settings == {"background_capabilities": True, "read_only_tools": True}
     launcher = tmp_path / "status.exe"
     launcher.write_bytes(b"synthetic launcher fixture")
     state = tmp_path / "state"
     state.mkdir()
     server = StatusServer(launcher, hashlib.sha256(launcher.read_bytes()).hexdigest(), state)
-    build_native_work_profile(config, server)
+    build_native_work_profile(config, server, tmp_path / "empty")
 
 
 @pytest.mark.parametrize(

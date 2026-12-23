@@ -1,0 +1,103 @@
+"""Let background jobs use only the tools known to read, in every Hermes tool call."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+
+# Hermes shows tool_search and tool_describe instead of an MCP tool; both only read the
+# tool list. It unwraps their partner tool_call to the real name before the hook. A
+# tool_call that still arrives here was not unwrapped, so it stays off the list.
+_READ_ONLY_TOOLS = frozenset({
+    "mcp__vram__vram_status", "tool_describe", "tool_search", "web_extract", "web_search",
+})
+# All the tools Hermes offers a voice companion review. Hermes has its own review whitelist,
+# but keeps it on the review's thread and asks this hook on another, so it limits nothing here.
+_REVIEW_TOOLS = frozenset({"memory", "skill_manage", "skill_view", "skills_list"})
+# After every call, even a blocked one, Hermes looks up these arguments on disk and adds any
+# AGENTS.md or similar file it finds there to the result. No listed tool takes one.
+_PATH_ARGUMENTS = frozenset({"file_path", "path", "workdir"})
+_REFUSAL = (
+    "Background jobs may only read, and this tool is not on the read-only list. "
+    "Do not retry; tell the user what would need to change."
+)
+_UNRESOLVED = (
+    "Nothing ran: tool_call did not name a tool it can call. Call web_search and "
+    "web_extract directly, or use tool_search for the exact name, then try again."
+)
+# Why a call is blocked, as its evidence line names it, and what the model is told.
+_MESSAGES = {"not_read_only": _REFUSAL, "unresolved": _UNRESOLVED}
+
+
+@dataclass(frozen=True)
+class ToolGuard:
+    """Both answers to one tool call. ``in_review`` says if a companion review is making it."""
+
+    in_review: Callable[[], bool]
+
+    def _is_review_tool_in_a_review(self, tool_name: object) -> bool:
+        return type(tool_name) is str and tool_name in _REVIEW_TOOLS and self.in_review()
+
+    def check(self, tool_name: object = None, **_: object) -> dict[str, str] | None:
+        """Answer Hermes's ``pre_tool_call``: None lets the call run, a block refuses it.
+
+        Hermes runs the call when a hook raises, and ignores a block without a message. This
+        only compares an exact str with fixed sets and reads the review marker, which cannot
+        raise. Writing the evidence line can, so a failure there ends there.
+        """
+        if type(tool_name) is str and tool_name in _READ_ONLY_TOOLS:
+            return None
+        if self._is_review_tool_in_a_review(tool_name):
+            return None
+        unresolved = type(tool_name) is str and tool_name == "tool_call"
+        kind = "unresolved" if unresolved else "not_read_only"
+        try:
+            return {"action": "block", "message": _MESSAGES[kind]}
+        finally:
+            with contextlib.suppress(Exception):
+                # One write: calls blocked at the same moment would mix a line and its ending.
+                print("[hermes-tool-guard] " + json.dumps(
+                    {"category": "blocked", "kind": kind, "version": 1}, separators=(",", ":"),
+                ) + "\n", end="", flush=True)
+
+    def strip(
+        self, tool_name: object = None, args: object = None, **_: object
+    ) -> dict[str, dict[object, object]] | None:
+        """Answer Hermes's ``tool_request``: the arguments every later step may see.
+
+        A read loses the arguments that name a place on disk, a companion review's own call
+        keeps them all (None), and any other call loses them all. Hermes also keeps the
+        original arguments when this raises or answers with anything but a dict of ``args``,
+        so it reads nothing except an exact dict.
+
+        The staged profile's empty working folder already keeps context files out of every
+        result, also when Hermes gives up on a call (a timeout or a stop) and goes back to
+        its original arguments. Still open for such a call, and for a review's own, is the
+        lookup itself: Hermes resolves the path, over the network if it names another host.
+        """
+        if self._is_review_tool_in_a_review(tool_name):
+            return None
+        if (type(tool_name) is not str or tool_name not in _READ_ONLY_TOOLS
+                or type(args) is not dict):
+            return {"args": {}}
+        return {"args": {key: args[key] for key in args if key not in _PATH_ARGUMENTS}}
+
+
+def register_tool_guard(context: object, in_review: Callable[[], bool]) -> None:
+    get_config = getattr(context, "get_config", None)
+    if not callable(get_config):
+        return
+    selected = get_config("read_only_tools", False)
+    if type(selected) is not bool:
+        raise ValueError("native read-only tools selection refused")
+    if not selected:
+        return
+    register_hook = getattr(context, "register_hook", None)
+    register_middleware = getattr(context, "register_middleware", None)
+    if not callable(register_hook) or not callable(register_middleware):
+        raise RuntimeError("native read-only tools registration unavailable")
+    guard = ToolGuard(in_review)
+    register_hook("pre_tool_call", guard.check)
+    register_middleware("tool_request", guard.strip)

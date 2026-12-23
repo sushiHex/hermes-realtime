@@ -211,6 +211,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
         "src/hermes_realtime/integration/api.py": 1,
         "src/hermes_realtime/integration/tool_catalog.py": 1,
     },
+    "hermes-tool-guard": {
+        "src/hermes_realtime/integration/tool_guard.py": 1,
+    },
     "hermes-voice-archive": {
         "scripts/qualify_hermes_voice_archive.py": 1,
     },
