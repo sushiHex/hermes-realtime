@@ -652,6 +652,72 @@ def test_preflight_marker_carries_only_the_memory_refusal_category(
         assert private not in output
 
 
+@pytest.mark.parametrize(
+    ("change", "category"),
+    [
+        ({"terminal": ["synthetic-private"]}, "working_folder_refused"),
+        ({"auxiliary": {"synthetic-private": {"provider": "copilot-acp"}}},
+         "model_runtime_refused"),
+        ({"plugins": ["synthetic-private"]}, "plugin_settings_refused"),
+        ({"skills": {"inline_shell": "synthetic-private"}}, "skill_commands_refused"),
+    ],
+    ids=lambda value: value if type(value) is str else "",
+)
+def test_prepare_names_the_tool_guard_rule_that_refused_the_profile(tmp_path, change, category):
+    plan_path, profile = _plan(tmp_path)
+    config = json.loads((profile / "config.yaml").read_text(encoding="utf-8"))
+    (profile / "config.yaml").write_text(json.dumps(config | change), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="preflight_refused"):
+        preview_cutover.prepare(plan_path)
+
+    output = tmp_path / "preview"
+    assert not (output / "prepared.private.json").exists()
+    refusal = (output / "preparation-refused.private.json").read_text(encoding="utf-8")
+    assert json.loads(refusal) == {
+        "version": 1,
+        "category": "preparation_refused",
+        "failure_kind": "ValueError",
+        "failure_category": category,
+        "prepared": False,
+    }
+    assert "synthetic-private" not in refusal
+
+
+@pytest.mark.parametrize(
+    ("change", "category"),
+    [
+        ({"terminal": {"cwd": "synthetic-private"}}, "working_folder_refused"),
+        ({"auxiliary": {"synthetic-private": {"provider": "copilot-acp"}}},
+         "model_runtime_refused"),
+        ({"plugins": {"enabled": ["synthetic-private"]}}, "plugin_settings_refused"),
+        ({"skills": {"inline_shell": "synthetic-private"}}, "skill_commands_refused"),
+    ],
+    ids=lambda value: value if type(value) is str else "",
+)
+def test_preflight_names_the_tool_guard_rule_that_refused_the_profile(
+    tmp_path, monkeypatch, capsys, change, category
+):
+    plan_path, _ = _plan(tmp_path)
+    plan = preview_cutover.load_plan(plan_path)
+    plan.output.mkdir()
+    home = preview_cutover.stage_preflight_profile(plan)
+    config = json.loads((home / "config.yaml").read_text(encoding="utf-8"))
+    (home / "config.yaml").write_text(json.dumps(config | change), encoding="utf-8")
+    monkeypatch.setattr(preview_cutover, "verify_realtime_runtime", lambda _: None)
+
+    code = preview_cutover.main(["preflight", "--plan", str(plan_path), "--home", str(home)])
+
+    output = capsys.readouterr().out
+    assert code == 1
+    assert json.loads(output.removeprefix("[voice-preview] ")) == {
+        "category": "refused",
+        "failure_kind": "ValueError",
+        "failure_category": category,
+    }
+    assert "synthetic-private" not in output
+
+
 def test_native_staging_uses_the_reviewed_status_profile_projection(tmp_path):
     plan_path, source_profile = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)

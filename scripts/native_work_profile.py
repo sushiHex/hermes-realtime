@@ -63,6 +63,16 @@ def memory_provider_inspection(config: dict[str, Any]) -> str:
     return "builtin"
 
 
+def _section(parent: dict[str, Any], name: str, category: str) -> dict[str, Any]:
+    """One mapping of the config, empty if absent or, like a bare ``name:`` in YAML, null."""
+    value = parent.get(name)
+    if value is None:
+        return {}
+    if type(value) is not dict:
+        raise NativeProfileRefusal(category)
+    return value
+
+
 def _server_config(server: StatusServer) -> dict[str, Any]:
     if (
         not server.command.is_absolute()
@@ -94,13 +104,12 @@ def _require_empty_working_folder(config: dict[str, Any]) -> None:
     Without the setting it uses its home folder, and a relative name would mean whatever
     folder the gateway starts in, so only an absolute name of an empty folder will do.
     """
-    terminal = config.get("terminal")
-    name = terminal.get("cwd") if type(terminal) is dict else None
+    name = _section(config, "terminal", "working_folder_refused").get("cwd")
     if type(name) is not str:
-        raise ValueError("native working folder refused")
+        raise NativeProfileRefusal("working_folder_refused")
     folder = Path(name)
     if not folder.is_absolute() or not folder.is_dir() or any(folder.iterdir()):
-        raise ValueError("native working folder refused")
+        raise NativeProfileRefusal("working_folder_refused")
 
 
 # Hermes hands a whole turn to these programs, and they run their own tools: the plugin's
@@ -118,6 +127,14 @@ def _names_an_unguarded_runtime(value: object) -> bool:
         runtime in value.casefold() for runtime in _UNGUARDED_RUNTIMES)
 
 
+def _plugin_sections(config: dict[str, Any]) -> list[dict[str, Any]]:
+    """``plugins``, its ``entries``, this plugin's entry there, and that entry's settings."""
+    sections = [config]
+    for name in ("plugins", "entries", "hermes-realtime", "settings"):
+        sections.append(_section(sections[-1], name, "plugin_settings_refused"))
+    return sections[1:]
+
+
 def build_native_work_profile(
     base: dict[str, Any], server: StatusServer, working_folder: Path
 ) -> dict[str, Any]:
@@ -128,15 +145,13 @@ def build_native_work_profile(
     config = copy.deepcopy(base)
     config["mcp_servers"] = {"vram": _server_config(server)}
     config.setdefault("platform_toolsets", {})["api_server"] = ["web", "mcp-vram"]
-    plugins = config.setdefault("plugins", {})
-    plugins["enabled"] = ["hermes-realtime"]
-    entry = plugins.setdefault("entries", {}).setdefault("hermes-realtime", {})
-    plugins["entries"] = {"hermes-realtime": entry}
-    settings = entry.setdefault("settings", {})
-    settings["background_capabilities"] = True
-    settings["read_only_tools"] = True
+    plugins, _, entry, settings = _plugin_sections(config)
+    entry["settings"] = settings | {"background_capabilities": True, "read_only_tools": True}
+    config["plugins"] = plugins | {
+        "enabled": ["hermes-realtime"], "entries": {"hermes-realtime": entry}}
+    terminal = _section(config, "terminal", "working_folder_refused")
     working_folder.mkdir(exist_ok=True)
-    config.setdefault("terminal", {})["cwd"] = str(working_folder)
+    config["terminal"] = terminal | {"cwd": str(working_folder)}
     validate_native_work_profile(config, server)
     return config
 
@@ -150,24 +165,22 @@ def validate_native_work_profile(config: dict[str, Any], server: StatusServer) -
     approvals = config.get("approvals", {})
     if approvals.get("mode") != "manual" or approvals.get("unattended_mode") != "deny":
         raise ValueError("native approval policy refused")
-    plugins = config.get("plugins", {})
-    entries = plugins.get("entries", {})
-    entry = entries.get("hermes-realtime", {})
+    plugins, entries, entry, settings = _plugin_sections(config)
     if (
         plugins.get("enabled") != ["hermes-realtime"]
         or set(entries) != {"hermes-realtime"}
         or entry.get("allow_tool_override") is not False
-        or entry.get("settings", {}).get("background_capabilities") is not True
-        or entry.get("settings", {}).get("read_only_tools") is not True
+        or settings.get("background_capabilities") is not True
+        or settings.get("read_only_tools") is not True
     ):
-        raise ValueError("native plugin capability refused")
+        raise NativeProfileRefusal("plugin_settings_refused")
     _require_empty_working_folder(config)
     if _names_an_unguarded_runtime(config):
-        raise ValueError("native model runtime refused")
+        raise NativeProfileRefusal("model_runtime_refused")
     # With this on, viewing a skill runs the commands in it, and a review may write skills.
-    skills = config.get("skills", {})
-    if type(skills) is not dict or skills.get("inline_shell", False) is not False:
-        raise ValueError("native skill commands refused")
+    skills = _section(config, "skills", "skill_commands_refused")
+    if skills.get("inline_shell", False) is not False:
+        raise NativeProfileRefusal("skill_commands_refused")
     web_evidence_selected(config)
     memory_provider_inspection(config)
     return {

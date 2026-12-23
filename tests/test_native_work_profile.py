@@ -143,7 +143,7 @@ def test_profile_without_the_read_only_tool_guard_is_refused(server, value):
         del settings["read_only_tools"]
     else:
         settings["read_only_tools"] = value
-    with pytest.raises(ValueError, match="native plugin capability refused"):
+    with pytest.raises(ValueError, match="plugin_settings_refused"):
         validate_native_work_profile(config, server)
 
 
@@ -164,10 +164,43 @@ def test_staging_points_the_working_folder_at_a_new_empty_one(server, tmp_path):
     assert original["terminal"]["cwd"] == str(tmp_path)
 
 
+def test_staging_takes_a_section_named_without_a_value_as_an_empty_one(server, tmp_path):
+    # In YAML a bare `terminal:` or `settings:` is null.
+    original = base_config() | {"terminal": None}
+    original["plugins"]["entries"]["hermes-realtime"]["settings"] = None
+    config = build(original, server)
+    assert config["terminal"] == {"cwd": str(tmp_path / "empty")}
+    assert config["plugins"] == build(base_config(), server)["plugins"]
+
+
+@pytest.mark.parametrize("value", [[], ["x"], "", "x", 0, 1, False, True])
+@pytest.mark.parametrize(("path", "category"), [
+    (("terminal",), "working_folder_refused"),
+    (("plugins",), "plugin_settings_refused"),
+    (("plugins", "entries"), "plugin_settings_refused"),
+    (("plugins", "entries", "hermes-realtime"), "plugin_settings_refused"),
+    (("plugins", "entries", "hermes-realtime", "settings"), "plugin_settings_refused"),
+], ids=lambda value: ".".join(value) if type(value) is tuple else "")
+def test_staging_and_preflight_refuse_a_section_that_is_not_a_mapping(
+    server, path, category, value
+):
+    staged = build(base_config(), server)
+    for config, check in (
+        (base_config(), build), (staged, validate_native_work_profile)
+    ):
+        parent = config
+        for name in path[:-1]:
+            parent = parent[name]
+        parent[path[-1]] = value
+        with pytest.raises(ValueError) as refused:
+            check(config, server)
+        assert refused.value.args == (category,)
+
+
 def test_staging_refuses_a_working_folder_that_already_holds_something(server, tmp_path):
     (tmp_path / "empty").mkdir()
     (tmp_path / "empty" / "AGENTS.md").write_text("synthetic", encoding="utf-8")
-    with pytest.raises(ValueError, match="native working folder refused"):
+    with pytest.raises(ValueError, match="working_folder_refused"):
         build(base_config(), server)
 
 
@@ -187,7 +220,7 @@ def test_profile_refuses_a_working_folder_it_does_not_name_exactly(
         del config["terminal"]
     else:
         config["terminal"] = terminal
-    with pytest.raises(ValueError, match="native working folder refused"):
+    with pytest.raises(ValueError, match="working_folder_refused"):
         validate_native_work_profile(config, server)
 
 
@@ -203,7 +236,7 @@ def test_profile_refuses_a_working_folder_that_is_not_an_empty_folder(server, tm
         folder.rmdir()
         if change == "file":
             folder.write_text("synthetic", encoding="utf-8")
-    with pytest.raises(ValueError, match="native working folder refused"):
+    with pytest.raises(ValueError, match="working_folder_refused"):
         validate_native_work_profile(config, server)
 
 
@@ -229,10 +262,10 @@ _ROUTE = {"base_url": "https://example.invalid/v1", "default_model": "synthetic-
     {"HERMES_INFERENCE_PROVIDER": "copilot-acp"},
 ], ids=lambda change: json.dumps(change)[:60])
 def test_profile_refuses_a_runtime_that_never_asks_the_tool_guard(server, change):
-    with pytest.raises(ValueError, match="native model runtime refused"):
+    with pytest.raises(ValueError, match="model_runtime_refused"):
         build(base_config() | change, server)
     config = build(base_config(), server) | change
-    with pytest.raises(ValueError, match="native model runtime refused"):
+    with pytest.raises(ValueError, match="model_runtime_refused"):
         validate_native_work_profile(config, server)
 
 
@@ -251,18 +284,20 @@ def test_profile_keeps_every_other_model_route(server, change):
 
 @pytest.mark.parametrize("skills", [
     {"inline_shell": True}, {"inline_shell": "false"}, {"inline_shell": None},
-    {"inline_shell": 0}, {"inline_shell": 1}, {"inline_shell": []}, None, [], "inline_shell",
+    {"inline_shell": 0}, {"inline_shell": 1}, {"inline_shell": []}, [], "", "inline_shell",
 ])
 def test_profile_refuses_skills_that_may_run_shell_commands(server, skills):
     # A review may save a skill and view it, and Hermes takes any truthy value as on.
-    with pytest.raises(ValueError, match="native skill commands refused"):
+    with pytest.raises(ValueError, match="skill_commands_refused"):
         build(base_config() | {"skills": skills}, server)
     config = build(base_config(), server) | {"skills": skills}
-    with pytest.raises(ValueError, match="native skill commands refused"):
+    with pytest.raises(ValueError, match="skill_commands_refused"):
         validate_native_work_profile(config, server)
 
 
-@pytest.mark.parametrize("skills", [{}, {"inline_shell": False}, {"template_vars": True}])
+@pytest.mark.parametrize("skills", [
+    None, {}, {"inline_shell": False}, {"template_vars": True},
+])
 def test_profile_keeps_skills_that_run_nothing(server, skills):
     assert build(base_config() | {"skills": skills}, server)["skills"] == skills
 
