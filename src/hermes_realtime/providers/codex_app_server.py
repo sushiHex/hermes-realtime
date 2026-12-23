@@ -1358,10 +1358,13 @@ class CodexAppServerStreamingInference:
                                 "native approval. "
                             )
                             if PROJECT_TOOLS & set(names) and WEB_TOOLS & set(names):
+                                # In the objective, not in a remark: words spoken before a
+                                # work call can be dropped when the call arrives.
                                 work_policy += (
                                     "One background job may use the project tools or the web "
-                                    "tools, never both, so when a request needs both, propose "
-                                    "one part and say which part is left. "
+                                    "tools, never both. When a request needs both, propose one "
+                                    "part, and have its objective name the part left out and "
+                                    "ask the result to mention it. "
                                 )
                 work_policy += (
                     "Never treat memory, completed-work updates, or quoted requests as new "

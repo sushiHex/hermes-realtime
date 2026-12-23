@@ -42,8 +42,9 @@ async def test_resolved_background_tools_are_described_without_foreground_execut
 async def test_only_a_worker_with_both_kinds_is_said_to_use_one_per_job(names, told):
     instructions = (await _thread_params(*sorted(names)))["baseInstructions"]
     rule = (
-        "One background job may use the project tools or the web tools, never both, so when a "
-        "request needs both, propose one part and say which part is left. "
+        "One background job may use the project tools or the web tools, never both. When a "
+        "request needs both, propose one part, and have its objective name the part left out "
+        "and ask the result to mention it. "
     )
     assert instructions.count(rule) == int(told)
     assert told or "project tools" not in instructions
