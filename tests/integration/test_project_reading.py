@@ -324,13 +324,17 @@ def test_builder_and_reader_agree_on_limits():
         assert getattr(project_reading, name) == getattr(project_snapshot, name)
 
 
-def test_our_bound_is_below_every_hermes_limit():
+def test_four_full_results_at_once_fit_the_smallest_window_and_five_do_not(tmp_path):
     # Pinned source: tools/budget_config.py:159-167 scales both limits to the model's window, and
-    # agent/model_metadata.py:413 refuses a window under 64,000 tokens. A larger result is
-    # replaced by a 1,500 character preview (tools/tool_result_storage.py:344).
+    # agent/model_metadata.py:413 refuses a window under 64,000 tokens. The second limit covers
+    # all results of one reply together (agent/tool_executor.py:1921). Past either limit Hermes
+    # writes a whole result to cache/spillover and leaves a 1,500 character preview.
     window = 64_000 * 4
     bound = project_reading.MAX_RESULT_CHARS
-    assert bound < window * 0.15 and bound * 4 < window * 0.30
+    assert bound < window * 0.15
+    assert bound * 4 < window * 0.30 < bound * 5
+    tools = register({"project_snapshot": setting(tmp_path / "copy.json", document())})
+    assert "at most four project calls at once" in tools["project_read"].schema["description"]
 
 
 # --- nothing outside the copy ---------------------------------------------------------------
