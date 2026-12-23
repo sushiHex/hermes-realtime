@@ -122,6 +122,11 @@ def build(repository: Path, commit: str, name: str) -> tuple[bytes, dict[str, An
     if executable is None or not os.path.isabs(executable):
         raise SnapshotRefusal("git_unavailable")
 
+    # Git also answers from a folder inside a repository, and would then copy all of it. The
+    # prefix is empty at the top of a checkout or a linked worktree and in a bare repository.
+    prefix = _git(executable, repository, "rev-parse", "--show-prefix", limit=64 * 1024)
+    if prefix != b"\n":
+        raise SnapshotRefusal("not_top_folder")
     resolved = _git(
         executable, repository, "rev-parse", f"{commit}^{{commit}}", f"{commit}^{{tree}}",
         limit=1024,

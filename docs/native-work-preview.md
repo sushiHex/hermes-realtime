@@ -319,7 +319,7 @@ That says nothing about other enabled tools, which keep their own access. Build 
 review the printed `left_out` list:
 
 ```powershell
-python scripts/project_snapshot.py build --repository "<absolute-path>" --commit <full-commit-id> --name "<short-name>" --output "<absolute-new-file>"
+python scripts/project_snapshot.py build --repository "<absolute-top-folder>" --commit <full-commit-id> --name "<short-name>" --output "<absolute-new-file>"
 ```
 
 Then set `project_snapshot` in the source profile's `plugins.entries.hermes-realtime.settings`

@@ -379,6 +379,32 @@ def test_an_interrupted_write_leaves_no_output(repository, output, monkeypatch, 
     assert refused(capsys, output) == "output"
 
 
+@pytest.mark.parametrize("folder", ["public", "public/deep", "öffentlich"])
+def test_a_folder_inside_a_repository_is_refused_not_widened(
+    repository, output, capsys, folder,
+):
+    # Git finds the repository from any folder in it, so this would copy private.txt as well.
+    revision = commit(repository, {"private.txt": b"private\n", "public/a.txt": b"a\n"})
+    (repository / folder).mkdir(parents=True)
+    assert build(repository / folder, revision, output) == 1
+    assert refused(capsys, output) == "not_top_folder"
+
+
+def test_a_bare_repository_and_a_linked_worktree_are_copied(
+    repository, output, tmp_path, capsys,
+):
+    revision = commit(repository, {"public/a.txt": b"a\n"})
+    bare, linked = tmp_path / "bare.git", tmp_path / "linked"
+    git(tmp_path, "clone", "-q", "--bare", str(repository), str(bare))
+    git(repository, "worktree", "add", "-q", "--detach", str(linked), revision)
+    assert build(linked / "public", revision, output) == 1
+    assert refused(capsys, output) == "not_top_folder"
+    copies = [output.with_name(name) for name in ("top.json", "bare.json", "linked.json")]
+    for folder, copy in zip((repository, bare, linked), copies, strict=True):
+        assert build(folder, revision, copy) == 0
+    assert len({copy.read_bytes() for copy in copies}) == 1
+
+
 def test_only_the_full_id_of_a_commit_is_accepted(repository, output, capsys):
     revision = commit(repository, {"file.txt": b"content\n"})
     git(repository, "update-ref", "refs/heads/main", revision)
