@@ -84,7 +84,9 @@ def _info(handle: int) -> _FileInfo:
 
 
 @contextmanager
-def _retain(path: Path, *, directory: bool) -> Iterator[tuple[int, _FileInfo]]:
+def _retain(
+    path: Path, *, directory: bool, above_root: bool = False
+) -> Iterator[tuple[int, _FileInfo]]:
     kernel, _ = _api()
     handle = kernel.CreateFileW(
         str(path),
@@ -118,13 +120,23 @@ def _retain(path: Path, *, directory: bool) -> Iterator[tuple[int, _FileInfo]]:
         _streams(path, directory=directory)
         yield handle, info
         current = _info(handle)
-        _require(
-            _identity(current) == _identity(info)
-            and current.attributes == info.attributes
-            and current.links == info.links
-            and (current.size_high, current.size_low) == (info.size_high, info.size_low),
-            "retained file identity changed",
-        )
+        changed = [
+            field
+            for field, differs in (
+                ("identity", _identity(current) != _identity(info)),
+                ("attributes", current.attributes != info.attributes),
+                ("links", current.links != info.links),
+                # A folder above the sealed root is shared: any program adding files
+                # there grows it, so its size says nothing about the sealed tree.
+                (
+                    "size",
+                    not above_root
+                    and (current.size_high, current.size_low) != (info.size_high, info.size_low),
+                ),
+            )
+            if differs
+        ]
+        _require(not changed, f"retained file identity changed: {', '.join(changed)}")
     finally:
         _require(bool(kernel.CloseHandle(handle)), "file seal handle did not close")
 
@@ -181,7 +193,9 @@ def retain_file_seals(root: Path, members: tuple[str, ...]) -> Iterator[Retained
     with ExitStack() as owned:
         retained: set[Path] = set()
         for parent in parents:
-            handle, _ = owned.enter_context(_retain(parent, directory=True))
+            handle, _ = owned.enter_context(
+                _retain(parent, directory=True, above_root=parent != lexical)
+            )
             if parent == lexical:
                 filesystem = c.create_unicode_buffer(32)
                 _require(
