@@ -104,7 +104,7 @@ def test_native_web_evidence_requires_an_explicit_boolean(server, selection):
 def test_native_web_evidence_requires_a_reviewed_presentation_route(server):
     original = base_config()
     original["plugins"]["entries"]["hermes-realtime"]["settings"] = {"web_evidence": True}
-    with pytest.raises(ValueError, match="evidence"):
+    with pytest.raises(ValueError, match="native_web_presentation_config"):
         build(original, server)
 
 
@@ -556,6 +556,17 @@ def test_a_project_copy_is_refused_without_the_web_evidence_that_separates_jobs(
     if selected == "missing":
         del settings["web_evidence"]
     assert_project_snapshot_refused(config, server, "project_web_evidence_refused")
+
+
+@pytest.mark.parametrize("value", ["missing", None, [], "custom", True])
+def test_a_project_copy_without_a_presentation_is_refused_by_name(server, tmp_path, value):
+    # The preview gives a presentation it cannot use the same category (preview_cutover.py).
+    config = build(project_config(tmp_path), server)
+    settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
+    settings["presentation"] = value
+    if value == "missing":
+        del settings["presentation"]
+    assert_project_snapshot_refused(config, server, "native_web_presentation_config")
 
 
 def test_only_a_project_copy_stops_hermes_from_prolonging_a_finished_answer(server, tmp_path):

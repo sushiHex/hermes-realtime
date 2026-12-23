@@ -35,7 +35,7 @@ def web_evidence_selected(config: dict[str, Any]) -> bool:
     if selected:
         presentation = settings.get("presentation")
         if type(presentation) is not dict:
-            raise ValueError("native web evidence presentation refused")
+            raise NativeProfileRefusal("native_web_presentation_config")
     return selected
 
 

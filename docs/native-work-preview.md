@@ -109,6 +109,7 @@ ones:
 | `skill_commands_refused` | `skills.inline_shell`, or a `skills` section that is not a mapping |
 | `project_snapshot_refused` | `project_snapshot` that is malformed or under the plugin's old `config` key, or whose copy is missing or changed |
 | `project_web_evidence_refused` | A project copy without `web_evidence: true` |
+| `native_web_presentation_config` | `web_evidence: true` without a usable `presentation` |
 | `project_agent_settings_refused` | A project copy with `agent.stall_guards` or `agent.intent_ack_continuation` on or missing, or an `agent` section that is not a mapping |
 
 An output prepared before these rules existed cannot be finalized or launched. Prepare again
