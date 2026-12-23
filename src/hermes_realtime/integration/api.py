@@ -1877,7 +1877,8 @@ class HermesApiTaskSession:
                     "version": 1,
                 }
                 if replaced:
-                    # Only the spoken part was refused; the detail was delivered.
+                    # Only the spoken part was refused. The host delivers the detail; web
+                    # evidence, which asks here about its own answer, withholds it.
                     evidence["replaced"] = replaced
                 # Refusal reporting must not turn completed work into settlement/cancellation.
                 with contextlib.suppress(OSError, ValueError):

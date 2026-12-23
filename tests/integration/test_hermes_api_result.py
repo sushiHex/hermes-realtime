@@ -20,6 +20,7 @@ from tests.integration.test_hermes_api_session import (
 )
 
 _REFUSAL = "That task ended without a readable result, so I can't confirm what was done."
+_UNSPOKEN = "I couldn't read the answer aloud. Check the task details."
 _MARKER = "[hermes-result-refusal] "
 _RUN_ID = "run_0123456789abcdef"
 
@@ -172,6 +173,18 @@ _INVALID_RESULTS = [
             "strikethrough": "~~Voice.~~",
             "link": "[Voice](https://example.com)",
             "heading": "# Voice.",
+        }.items()
+    ],
+    # The same past the length a spoken part may have: a long one is read to its end.
+    *[
+        pytest.param(_envelope(voice="`x` " * 60 + flaw), "voice", id=f"late_flaw_{name}")
+        for name, flaw in {
+            "unicode_line": "Line one.\u2028",
+            "control": "Text\x01",
+            "html": "<b>Voice.</b>",
+            "bold": "**Voice.**",
+            "strikethrough": "~~Voice.~~",
+            "link": "[Voice](https://example.com)",
         }.items()
     ],
     pytest.param(_envelope(voice=" " * 221), "voice", id="long_blank_voice"),
@@ -429,9 +442,18 @@ async def test_status_readback_uses_the_same_result_acceptance_boundary() -> Non
         await session.close()
 
 
+@pytest.mark.parametrize(
+    ("output", "summary"),
+    [
+        pytest.param(None, _REFUSAL, id="refused"),
+        pytest.param(
+            _envelope(voice="`x`"), _envelope(voice=_UNSPOKEN), id="voice_replaced"
+        ),
+    ],
+)
 @pytest.mark.asyncio
 async def test_diagnostic_sink_failure_does_not_reopen_completed_authority(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, output: str | None, summary: str,
 ) -> None:
     session, authority = _session()
 
@@ -441,11 +463,11 @@ async def test_diagnostic_sink_failure_does_not_reopen_completed_authority(
     monkeypatch.setattr("builtins.print", unavailable)
     try:
         await session._consume_event(
-            authority, {"event": "run.completed", "run_id": _RUN_ID, "output": None}
+            authority, {"event": "run.completed", "run_id": _RUN_ID, "output": output}
         )
         terminal = await session.next_update()
         assert terminal.payload.status is WorkTerminalStatus.COMPLETED
-        assert terminal.payload.summary == _REFUSAL
+        assert terminal.payload.summary == summary
         assert authority.terminal
         assert session._runs_by_task == session._runs_by_api == {}
     finally:
