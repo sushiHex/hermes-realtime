@@ -89,13 +89,14 @@ and UDP) for that path on the Private and Public profiles, and because there is 
 that decision holds for every checkout. The path names the version, so moving the pin
 shows the prompt once more; answer it the same way.
 
-Local media still works under those Block rules. With them in place (measured on LiveKit
-1.13.4), the native integration tests and the real-Chrome self-acceptance gate pass, and
+Local media worked under those Block rules on LiveKit 1.13.4. The 1.14.1 tests ran under Allow
+rules; they are to be repeated under Block before a preview moves to it (#702). On 1.13.4 the
+native integration tests and the real-Chrome self-acceptance gate passed under Block, and
 nearly every ICE candidate pair LiveKit selected was UDP to port 7882 with both ends on this
 computer's own adapter addresses (LAN, Tailscale, WSL and link-local, IPv4 and IPv6). The
 exception was 1 pair in 176, whose server side was a public address on a temporary port. The
 client and the server are the same host, so that traffic is not subject to the inbound filter,
-while the same ports stay blocked to every other machine. No allow rule is needed.
+while the same ports stay blocked to every other machine. No allow rule was needed.
 
 Windows Firewall applies a Block rule over any Allow rule for the same traffic, so those Block
 rules also stop every remote client of this binary, whatever Allow rule is added for its
@@ -127,17 +128,19 @@ Get-NetFirewallApplicationFilter |
 ```
 
 The shared path itself needs its own check, because the prompt comes back with every version and
-is easy to answer wrongly. This lists its rules; every one must say `Block`:
+is easy to answer wrongly. This lists its inbound rules; every one must say `Block`:
 
 ```powershell
 Get-NetFirewallApplicationFilter |
   Where-Object { $_.Program -eq $shared } |
   Get-NetFirewallRule |
-  Select-Object Direction, Profile, Action
+  Where-Object { $_.Direction -eq 'Inbound' } |
+  Select-Object DisplayName, Profile, Action
 ```
 
 If one says `Allow`, end the same command, run elevated, with
-`Set-NetFirewallRule -Action Block` instead of the last line.
+`Set-NetFirewallRule -Action Block` instead of the last line. That changes only the inbound
+rules of this one path.
 
 `$env:LOCALAPPDATA` belongs to the account running PowerShell. If you elevate as a different
 administrator account, it names that account's directory, not yours, so set `$shared` to
