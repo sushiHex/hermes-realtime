@@ -3156,6 +3156,8 @@ def test_shipped_native_examples_satisfy_the_offline_validators(tmp_path):
     preview_cutover._validate_native_model_binding(config, plan)
     settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
     assert settings == {"background_capabilities": True, "read_only_tools": True}
+    # Without a selection Hermes falls to `ddgs`, which the wheel installs and cannot open pages.
+    assert config["web"]["backend"] in {"exa", "parallel", "firecrawl", "keenable"}
     launcher = tmp_path / "status.exe"
     launcher.write_bytes(b"synthetic launcher fixture")
     state = tmp_path / "state"

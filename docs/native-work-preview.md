@@ -82,7 +82,10 @@ names these commands create in it.
      "git+https://github.com/sushiHex/vram-mcp@5c88cc6c8215d7adbbab1003632bb4765af4bdc6"
    mkdir "$root\vram-mcp-state"
    ```
-5. Download the two [speech models](#speech-caches).
+5. Download the two [speech models](#speech-caches). If a speech library cannot load because
+   `MSVCP140.dll` is missing, install Microsoft's
+   [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
+   (x64).
 6. Write the plan. It comes before the speech receipt and the profile, which both use it.
    Copy the example, put your folder in place of every `C:/preview`, written with `/`, and
    choose [free ports](#livekit-and-ports).
@@ -132,7 +135,7 @@ starts from the [example plan](../scripts/preview-plan.example.json), the profil
 redacted [profile skeleton](../scripts/native-profile-config.example.yaml). The example is a
 CPU Kokoro plan: it has no managed GPU worker fields (`kokoro_mcp_config`), so it
 does not reproduce an operator's opt-in GPU worker profile. The skeleton is JSON,
-which is also valid YAML, and holds no provider or credential fields. Digests and
+which is also valid YAML, and holds no model provider or credential. Digests and
 paths are placeholders; a test keeps both accepted by the plan parser and the native
 profile validators, and checks that they still refuse a missing field or mismatched
 model.
@@ -368,7 +371,7 @@ Their exact sizes and SHA-256 values are pinned in
 
 **Receipt.** `prepare` requires a speech asset receipt at the plan's
 `speech_assets.receipt`.
-`python scripts/preview_cutover.py make-speech-receipt --plan <plan.json>` writes it
+The first of the [commands](#commands), `make-speech-receipt`, writes it
 from the caches that already exist; it never downloads anything. Use a dedicated
 Moonshine cache directory,
 not a shared one: every file in it is admitted and staged. The two cache roots must
@@ -422,8 +425,12 @@ key exported in your shell does not reach it. Never put a key in the plan,
 
 The keyless tier needs no credential. It sends search queries and requested URLs to
 third-party public endpoints without an account or user identifier, from this
-machine's network address. A profile with no web selection and no web key therefore
-still performs real retrieval.
+machine's network address.
+
+The example profile selects `parallel`, which needs no key. Keep a selection that can open
+pages: Exa, Parallel, Firecrawl or Keenable. Without one and without a web key, this setup
+gets `ddgs`, which the wheel's dependencies install. It only searches, so every
+`web_extract` call fails.
 
 The owner sets `HERMES_DISABLE_LAZY_INSTALLS=1` for the gateway, so Hermes does not add
 packages to its own environment while running. Install any client package the selected
@@ -536,7 +543,7 @@ That says nothing about other enabled tools, which keep their own access. Build 
 review the printed `included` and `left_out` lists:
 
 ```powershell
-python scripts/project_snapshot.py build --repository "<absolute-top-folder>" --commit <full-commit-id> --name "<short-name>" --output "<absolute-new-file>"
+& $previewPython scripts/project_snapshot.py build --repository "<absolute-top-folder>" --commit <full-commit-id> --name "<short-name>" --output "<absolute-new-file>"
 ```
 
 Then set `project_snapshot` in the source profile's `plugins.entries.hermes-realtime.settings`
@@ -654,7 +661,11 @@ use a new one, with a short name, for the next attempt. `launch` starts the owne
 output goes to `owner.private.log` and `owner.stderr.private.log` in `<output>`; both are
 private and are kept. The owner then writes `ready-receipt.private.json` when the preview is
 ready and `result-receipt.private.json` when it has stopped, both in `<output>`. Open
-`http://127.0.0.1:<ports.host>/` in a local browser once the ready receipt exists. The
+`http://127.0.0.1:<ports.host>/` in a local browser once the ready receipt exists. The gateway
+gets 15 minutes to start and the host two more; a launch that misses either ends by itself, with
+the reason as `failure_category` in the result receipt. The first launch of a LiveKit version
+shows a Windows Firewall prompt: answer **Cancel**
+([why](local-livekit.md#pinned-development-server)). The
 [acceptance procedure](native-preview-acceptance.md) lists what to observe and record
 from there.
 
