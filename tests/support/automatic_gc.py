@@ -7,13 +7,14 @@ from contextlib import contextmanager
 
 @contextmanager
 def no_automatic_gc() -> Iterator[None]:
-    """Collect now, then disable automatic collection until the block exits.
+    """Disable automatic collection until the block exits.
 
     A stop-the-world collection on a large full-suite heap can outlast a sub-second request
-    budget, and a fake whose sends never suspend then fails its after-deadline check.
+    budget, and a fake whose sends never suspend then fails its after-deadline check. Nothing
+    is collected on entry: that pause costs half a second or so on the same heap, hundreds of
+    times a run, and disabling alone keeps collections out of the block.
     """
 
-    gc.collect()
     was_enabled = gc.isenabled()
     gc.disable()
     try:
