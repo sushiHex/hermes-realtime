@@ -429,8 +429,7 @@ machine's network address.
 
 The example profile selects `parallel`, which needs no key. Keep a selection that can open
 pages: Exa, Parallel, Firecrawl or Keenable. Without one and without a web key, this setup
-gets `ddgs`, which the wheel's dependencies install. It only searches, so every
-`web_extract` call fails.
+gets `ddgs`, which the wheel's dependencies install. It only searches and cannot open pages.
 
 The owner sets `HERMES_DISABLE_LAZY_INSTALLS=1` for the gateway, so Hermes does not add
 packages to its own environment while running. Install any client package the selected
@@ -661,12 +660,12 @@ use a new one, with a short name, for the next attempt. `launch` starts the owne
 output goes to `owner.private.log` and `owner.stderr.private.log` in `<output>`; both are
 private and are kept. The owner then writes `ready-receipt.private.json` when the preview is
 ready and `result-receipt.private.json` when it has stopped, both in `<output>`. Open
-`http://127.0.0.1:<ports.host>/` in a local browser once the ready receipt exists. The gateway
-gets 15 minutes to start and the host two more; a launch that misses either ends by itself, with
-the reason as `failure_category` in the result receipt. The first launch of a LiveKit version
-shows a Windows Firewall prompt: answer **Cancel**
-([why](local-livekit.md#pinned-development-server)). The
-[acceptance procedure](native-preview-acceptance.md) lists what to observe and record
+`http://127.0.0.1:<ports.host>/` in a local browser once the ready receipt exists. The owner
+waits about 15 minutes for the gateway and two more for the host. If either is not ready by
+then, it stops everything and puts the reason in the result receipt as `failure_category`.
+If Windows Firewall asks about LiveKit, choose **Cancel**
+([why](local-livekit.md#start-the-local-server)); 1.14.1 is still to be tested that way (#702).
+The [acceptance procedure](native-preview-acceptance.md) lists what to observe and record
 from there.
 
 ### Detect and recover a stopped preview
