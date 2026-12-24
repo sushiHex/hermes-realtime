@@ -1235,12 +1235,14 @@ def _abandoned_previous(
     journal: object = "empty",
     policy: object = None,
     extra_ports: dict[str, int] | None = None,
+    planned_output: str | None = None,
 ) -> Path:
     """A run directory as `serve` leaves it when its owner dies before writing a receipt."""
     previous = tmp_path / "previous"
     (previous / "state").mkdir(parents=True)
     previous_plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    previous_plan["output"] = str(previous)
+    # The plan keeps the operator's spelling; `prepare` records the native one below.
+    previous_plan["output"] = str(previous) if planned_output is None else planned_output
     previous_plan["ports"] = {**_ABANDONED_PORTS, **(extra_ports or {})}
     if policy is not None:
         previous_plan["readiness_policy"] = policy
@@ -1337,6 +1339,24 @@ def test_finalize_accepts_abandoned_run_without_writing_it(tmp_path, monkeypatch
     assert _tree_snapshot(previous) == before
 
 
+@pytest.mark.parametrize("ending", ["", "/"])
+def test_an_abandoned_run_is_bound_to_its_folder_not_to_one_spelling_of_it(
+    tmp_path, monkeypatch, ending
+):
+    plan_path, _ = _plan(tmp_path)
+    # Forward slashes, as the setup guide has the operator write them. Off Windows only the
+    # closing one differs from the native spelling.
+    previous = _abandoned_previous(
+        tmp_path, plan_path, planned_output=(tmp_path / "previous").as_posix() + ending
+    )
+    monkeypatch.setattr(preview_cutover, "_started_at", lambda _pid: None)
+    monkeypatch.setattr(preview_cutover, "_listener_rows", lambda _port: [])
+
+    stop = preview_cutover.verify_previous_stop(previous, preview_cutover.load_plan(plan_path))
+
+    assert stop["category"] == "abandoned_stop_verified"
+
+
 def test_normal_stop_alone_still_requires_its_receipt(tmp_path):
     plan_path, _ = _plan(tmp_path)
     previous = _abandoned_previous(tmp_path, plan_path)
@@ -1363,6 +1383,9 @@ def test_normal_stop_alone_still_requires_its_receipt(tmp_path):
         ("lock_directory", "previous_lock_file"),
         ("receipt_appeared", "previous_receipt_appeared"),
         ("foreign_output", "previous_plan_binding"),
+        ("foreign_plan_output", "previous_plan_binding"),
+        ("foreign_prepared_output", "previous_plan_binding"),
+        ("no_prepared_output", "previous_plan_binding"),
         ("plan_ports", "previous_ports_shape"),
     ],
 )
@@ -1403,17 +1426,22 @@ def test_abandoned_run_refuses_live_or_unsettled_or_unbound_state(
         active = json.loads((previous / "active.private.json").read_text())
         active["category"] = "prepared"
         (previous / "active.private.json").write_text(json.dumps(active), encoding="utf-8")
-    if failure in {"foreign_output", "plan_ports"}:
+    if failure in {
+        "foreign_output", "foreign_plan_output", "foreign_prepared_output",
+        "no_prepared_output", "plan_ports",
+    }:
         plan_value = json.loads((previous / "plan.private.json").read_text())
-        if failure == "foreign_output":
+        if failure in {"foreign_output", "foreign_plan_output"}:
             plan_value["output"] = str(tmp_path / "elsewhere")
-        else:
+        elif failure == "plan_ports":
             plan_value["ports"]["api"] = plan_value["ports"]["companion"]
         (previous / "plan.private.json").write_text(json.dumps(plan_value), encoding="utf-8")
         prepared = json.loads((previous / "prepared.private.json").read_text())
         prepared["plan_sha256"] = _sha256(previous / "plan.private.json")
-        if failure == "foreign_output":
+        if failure in {"foreign_output", "foreign_prepared_output"}:
             prepared["output"] = str(tmp_path / "elsewhere")
+        if failure == "no_prepared_output":
+            del prepared["output"]
         (previous / "prepared.private.json").write_text(json.dumps(prepared), encoding="utf-8")
         active = json.loads((previous / "active.private.json").read_text())
         active["prepared_sha256"] = _sha256(previous / "prepared.private.json")

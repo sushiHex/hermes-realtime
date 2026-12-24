@@ -2049,11 +2049,14 @@ def verify_previous_stop(previous: Path, plan: PreviewPlanV1) -> dict[str, Any]:
     )
     previous_plan = _read_json_file(plan_path)
     ports: Any = previous_plan.get("ports")
-    output = previous_plan.get("output")
+    # The plan keeps the operator's spelling and `prepare` records the native one, so both
+    # are compared as folders, never as text.
+    outputs = (previous_plan.get("output"), prepared.get("output"))
     require(
-        type(output) is str
-        and output == prepared.get("output")
-        and Path(output).resolve() == previous.resolve()
+        all(
+            type(output) is str and Path(output).resolve() == previous.resolve()
+            for output in outputs
+        )
         and type(ports) is dict,
         "previous_plan_binding",
     )
