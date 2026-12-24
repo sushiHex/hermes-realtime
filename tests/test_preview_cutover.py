@@ -8,6 +8,7 @@ import os
 import socket
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -3155,12 +3156,30 @@ def test_shipped_native_examples_satisfy_the_offline_validators(tmp_path):
     preview_cutover._validate_native_model_binding(config, plan)
     settings = config["plugins"]["entries"]["hermes-realtime"]["settings"]
     assert settings == {"background_capabilities": True, "read_only_tools": True}
+    # Without a selection Hermes falls to `ddgs`, which the wheel installs and cannot open pages.
+    assert config["web"]["backend"] in {"exa", "parallel", "firecrawl", "keenable"}
     launcher = tmp_path / "status.exe"
     launcher.write_bytes(b"synthetic launcher fixture")
     state = tmp_path / "state"
     state.mkdir()
     server = StatusServer(launcher, hashlib.sha256(launcher.read_bytes()).hexdigest(), state)
     build_native_work_profile(config, server, tmp_path / "empty")
+
+
+def test_the_example_plan_names_the_versions_that_setup_installs():
+    # `prepare` refuses other speech versions, and a launch refuses another LiveKit server.
+    from scripts import local_livekit
+
+    plan = json.loads((_EXAMPLES / "preview-plan.example.json").read_text(encoding="utf-8"))
+    assert f"/livekit-{local_livekit.VERSION}/" in plan["executables"]["livekit"]
+    speech = plan["speech"]
+    lock = tomllib.loads((_EXAMPLES.parent / "uv.lock").read_text(encoding="utf-8"))
+    locked = {package["name"]: package.get("version") for package in lock["package"]}
+    assert {
+        "moonshine-voice": speech["moonshine_version"],
+        "kokoro-onnx": speech["kokoro_version"],
+        "onnxruntime": speech["onnxruntime_version"],
+    } == {name: locked[name] for name in ("moonshine-voice", "kokoro-onnx", "onnxruntime")}
 
 
 @pytest.mark.parametrize(

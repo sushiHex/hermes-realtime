@@ -17,7 +17,7 @@
     "source": "C:/preview/hermes-home/hermes-agent",
     "revision": "0000000000000000000000000000000000000000",
     "tree": "0000000000000000000000000000000000000000",
-    "python": "C:/preview/hermes-home/hermes-agent/venv/Scripts/python.exe",
+    "python": "C:/preview/hermes-home/hermes-agent/.venv/Scripts/python.exe",
     "profile_source": "C:/preview/profile"
   },
   "profile_mode": "native",
@@ -30,12 +30,14 @@
   "speech_assets": {
     "receipt": "C:/preview/speech-assets/receipt.json",
     "moonshine_cache": "C:/preview/speech-assets/moonshine",
-    "kokoro_cache": "C:/preview/speech-assets/kokoro/0000000000000000000000000000000000000000000000000000000000000000"
+    "kokoro_cache": "C:/preview/speech-assets/kokoro/beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a"
   },
   "ports": {
-    "api": 59876,
-    "companion": 59877,
-    "livekit": 7880,
+    "api": 28770,
+    "companion": 28771,
+    "livekit": 28772,
+    "livekit_rtc_tcp": 28773,
+    "livekit_rtc_udp": 28774,
     "host": 28765,
     "protected": []
   },
@@ -54,12 +56,12 @@
     "tts_chunk_chars": 128,
     "moonshine_version": "0.1.5",
     "kokoro_version": "0.6.1",
-    "onnxruntime_version": "1.22.0"
+    "onnxruntime_version": "1.27.0"
   },
   "executables": {
-    "codex": "C:/preview/codex/codex.exe",
-    "livekit": "C:/preview/livekit/livekit-server.exe",
-    "host_python": "C:/preview/host-venv/Scripts/python.exe"
+    "codex": "C:/preview/codex/bin/codex.exe",
+    "livekit": "C:/Users/name/AppData/Local/hermes-realtime/tools/livekit-1.14.1/livekit-server.exe",
+    "host_python": "C:/preview/hermes-realtime/.venv/Scripts/python.exe"
   },
   "host_options": {
     "allow_unsandboxed_tasks": false,

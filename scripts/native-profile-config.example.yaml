@@ -2,6 +2,7 @@
   "model": {"default": "gpt-6-luna"},
   "agent": {"reasoning_effort": "low", "reasoning_overrides": {}},
   "approvals": {"mode": "manual", "unattended_mode": "deny"},
+  "web": {"backend": "parallel"},
   "plugins": {
     "enabled": ["hermes-realtime"],
     "entries": {
