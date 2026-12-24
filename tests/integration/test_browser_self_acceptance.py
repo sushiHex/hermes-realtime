@@ -43,7 +43,7 @@ from hermes_realtime.speech import (
 from scripts import local_livekit
 from tests.support.qualification import InProcessQualificationComposition
 
-_PINNED_LIVEKIT_SHA256 = "4d60c4043c8c6ff34845727587c7a7f86946d92c390b879ea35ad3793fcbd916"
+_PINNED_LIVEKIT_SHA256 = "7a01a65b6bda14cc832a309998c41976a290364b2d55df5615b25af461b7a9b9"
 
 _BROWSER_OBSERVATION_PREFIX = "[browser-acceptance] "
 # Three writers append to the page's marker list, emitting two shapes: `addMarker` and

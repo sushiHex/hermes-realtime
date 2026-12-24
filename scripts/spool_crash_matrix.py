@@ -82,7 +82,7 @@ def _validate_case_contract(schema: bytes) -> None:
     _require(
         type(schema) is bytes
         and hashlib.sha256(schema).hexdigest()
-        == "e3c8c509612bba844d9329202beb83bee7cbdf6b7a3d98501e2511be9da3e399",
+        == "154305093e1ab92d0815742d8d15a52f1b2b793f02dbfa35f2d17c6e2804bc43",
         "governed spool case contract differs",
     )
 

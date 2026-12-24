@@ -24,6 +24,10 @@ the schema SHA-256s are:
 | `qualification-input-v1` | `ffe645767c3621a69076bf364dceacbb5b236884ef7f4c2d73c578cd44f15da3` |
 | `qualification-report-v1` | `e3c8c509612bba844d9329202beb83bee7cbdf6b7a3d98501e2511be9da3e399` |
 
+The move to LiveKit 1.14.1 changed one value in `qualification-report-v1`, the pinned
+`livekitVersion`. Its SHA-256 is now
+`154305093e1ab92d0815742d8d15a52f1b2b793f02dbfa35f2d17c6e2804bc43`.
+
 A run binds the exact committed bytes of this plan and its candidate's schemas,
 runner, and source archive. Changing any bound input requires a new input digest
 and run. A plan/schema disagreement stops acceptance for explicit review; neither
@@ -306,7 +310,7 @@ handles, and require zero active processes after cleanup. Preserve the existing
 bounded process, checkpoint, foreground, and close authorities.
 
 Use loopback-only signaling and the pinned LiveKit credential profile; keep
-credentials out of retained output. The documented Windows LiveKit 1.13.4
+credentials out of retained output. The documented Windows LiveKit 1.14.1
 `--dev --bind 127.0.0.1` path opens RTC listeners on available interfaces;
 see [local LiveKit](local-livekit.md) and the official
 [port roles](https://docs.livekit.io/transport/self-hosting/ports-firewall/).

@@ -48,7 +48,7 @@ def _never(url: str) -> bytes:
 def test_the_server_lives_once_per_user_outside_every_checkout(tmp_path: Path) -> None:
     path = local_livekit.shared_path({"LOCALAPPDATA": str(tmp_path)})
 
-    assert path == tmp_path / "hermes-realtime" / "tools" / "livekit-1.13.4" / "livekit-server.exe"
+    assert path == tmp_path / "hermes-realtime" / "tools" / "livekit-1.14.1" / "livekit-server.exe"
     assert not path.is_relative_to(_ROOT)
 
 
@@ -78,6 +78,12 @@ def test_the_pins_equal_every_other_record_of_them() -> None:
     assert livekit_files._BROWSER_PIN.findall(browser) == [local_livekit.EXECUTABLE_SHA256.encode()]
     assert re.findall(r"- LiveKit Server: `v([0-9.]+)`", docs) == [local_livekit.VERSION]
     assert re.findall(r"- SHA-256: `([0-9a-f]{64})`", docs) == [local_livekit.ARCHIVE_SHA256]
+    report = (_ROOT / "scripts/schemas/qualification-report-v1.schema.json").read_text(
+        encoding="utf-8"
+    )
+    assert re.findall(r'"livekitVersion":\{"const":"([0-9.]+)"', report) == [
+        local_livekit.VERSION
+    ]
 
 
 def test_install_places_the_verified_server_once(

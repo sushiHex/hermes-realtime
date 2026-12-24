@@ -17,6 +17,7 @@ from typing import Any
 from weakref import WeakKeyDictionary
 
 from scripts import candidate_source_archive_oracle as archives
+from scripts import local_livekit
 from scripts.qualification_build_inputs import (
     BoundBuildInputsV1,
     _build_input_facts,
@@ -45,11 +46,13 @@ _MAX_ARCHIVE = 512 * 1024**2
 _MAX_MEMBER = 128 * 1024**2
 _ARCHIVE_FILE = "source/archive.zip"
 _DISTRIBUTION_PREFIX = "distribution/"
+_ASSET = f"livekit_{local_livekit.VERSION}_windows_amd64.zip".encode()
 _WORKFLOW_PIN = re.compile(
     rb"\$archive = Join-Path \$env:RUNNER_TEMP '"
-    rb"(livekit_1\.13\.4_windows_amd64\.zip)'\r?\n"
+    rb"(" + re.escape(_ASSET) + rb")'\r?\n"
     rb"\s*Invoke-WebRequest 'https://github\.com/livekit/livekit/releases/download/"
-    rb"v1\.13\.4/livekit_1\.13\.4_windows_amd64\.zip' -OutFile \$archive\r?\n"
+    rb"v" + re.escape(local_livekit.VERSION.encode()) + rb"/" + re.escape(_ASSET)
+    + rb"' -OutFile \$archive\r?\n"
     rb"\s*\$actual = \(Get-FileHash \$archive -Algorithm SHA256\)\.Hash\.ToLowerInvariant\(\)\r?\n"
     rb"\s*\$expected = '([0-9a-f]{64})'"
 )
@@ -157,7 +160,7 @@ def _policy_from_bound(bound: Any) -> _Policy:
     executable = _BROWSER_PIN.findall(browser)
     _require(len(match) == 1 and len(executable) == 1, "LiveKit source pin profile differs")
     asset, archive_sha = match[0]
-    _require(asset == b"livekit_1.13.4_windows_amd64.zip", "LiveKit source asset differs")
+    _require(asset == _ASSET, "LiveKit source asset differs")
     return _Policy(
         archive_sha.decode("ascii"),
         executable[0].decode("ascii"),

@@ -143,7 +143,7 @@ def _context(tmp_path: Path) -> dict[str, Any]:
         codexModel="gpt-5.6-terra",
         codexEffort="low",
         pythonArchitecture="64bit",
-        livekitVersion="1.13.4",
+        livekitVersion="1.14.1",
         moonshineVersion="0.1.0",
         kokoroVersion="1.0.0",
     )

@@ -326,7 +326,7 @@ def _qualification_input_instance() -> dict[str, Any]:
             ),
             "pythonArchitecture": "AMD64",
             "chromeVersion": "140.0.0.0",
-            "livekitVersion": "1.13.4",
+            "livekitVersion": "1.14.1",
             "codexVersion": "0.1.0",
             "moonshineVersion": "0.1.0",
             "kokoroVersion": "0.1.0",
@@ -931,7 +931,7 @@ def _minimal_qualification_report() -> dict[str, Any]:
         },
         "topology": {
             "hermesTaskMode": "qualification_disabled",
-            "livekitVersion": "1.13.4",
+            "livekitVersion": "1.14.1",
             "livekitCredentialProfileId": "livekit_local_v1",
             "signalingLoopbackOnly": True,
             "rtcSocketInventoryRecorded": True,

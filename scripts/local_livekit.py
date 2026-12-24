@@ -6,7 +6,7 @@ installed per user at ``%LOCALAPPDATA%\\hermes-realtime\\tools\\livekit-<version
 every checkout, and verifies its SHA-256 just before each launch. One path is one firewall
 decision.
 
-``--bind 127.0.0.1`` holds only signaling to loopback; LiveKit 1.13.4 opens its RTC sockets on
+``--bind 127.0.0.1`` holds only signaling to loopback; LiveKit 1.14.1 opens its RTC sockets on
 every interface. A configuration can hold those to loopback too (``rtc.tcp_port: 0`` with
 ``rtc.ips`` admitting only 127.0.0.1), but then no client can connect: libwebrtc gathers ICE
 candidates only on non-loopback adapters, and Windows refuses to send from such an address to
@@ -37,13 +37,13 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
 
-VERSION = "1.13.4"
+VERSION = "1.14.1"
 ARCHIVE_URL = (
     f"https://github.com/livekit/livekit/releases/download/v{VERSION}/"
     f"livekit_{VERSION}_windows_amd64.zip"
 )
-ARCHIVE_SHA256 = "a326e025de516e93dfb3719bcd28e5a4ac16f21bcf1ef562499403ca98cc65fe"
-EXECUTABLE_SHA256 = "4d60c4043c8c6ff34845727587c7a7f86946d92c390b879ea35ad3793fcbd916"
+ARCHIVE_SHA256 = "e97e314cde8907ed0a99aebca43f569f9e1ddb0a04e995c37bd04c4acf202734"
+EXECUTABLE_SHA256 = "7a01a65b6bda14cc832a309998c41976a290364b2d55df5615b25af461b7a9b9"
 # The public loopback development credentials every local gate already uses.
 DEVELOPMENT_KEYS = "devkey: local-" + "x" * 32 + "\n"
 _EXECUTABLE = "livekit-server.exe"
