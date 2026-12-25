@@ -192,7 +192,7 @@ class _Service:
     async def complete(self, evidence: dict[str, Any], *, seconds: float = 60.0) -> Any:
         """The transport alone, with ``seconds`` left of the run's time."""
         owner = _Owner()
-        owner.row["deadline"] = time.monotonic() + seconds
+        deadline = owner.row["deadline"] = time.monotonic() + seconds
         catalog = ("https://example.com/a",)
         source_input = presenter.presentation_input("objective", catalog, _passages(catalog))
         try:
@@ -200,6 +200,8 @@ class _Service:
                 owner, "run", owner.row, source_input, evidence)
         finally:
             assert owner.row["presentation_active"] is None
+            # Neither the wait nor the second attempt buys the run more time.
+            assert owner.row["deadline"] == deadline
 
 
 def _present(observer: NativeWebEvidence, mode: str) -> str:
