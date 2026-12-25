@@ -281,6 +281,22 @@ async def test_a_web_only_reply_that_hermes_goes_on_from_is_passed_on(
 
 
 @pytest.mark.asyncio
+async def test_a_search_that_found_nothing_usable_still_goes_on(monkeypatch: Any) -> None:
+    _hermes(monkeypatch)
+    presentation = _Presentation()
+    observer = _job(presentation)
+    _web_turn(observer, json.dumps({"success": True, "data": {"web": []}}))
+    # Passed on before the sources are judged: Hermes can still search again.
+    reply = _final_response(ANNOUNCED)
+    assert await _reply(observer, reply) is reply
+    await _reply(observer, _tool_call_response())
+    _web_turn(observer)
+    published = _text(await _reply(observer, ANSWER))
+    assert presentation.calls == 1
+    assert _outcome(observer, published) == ("presented", None)
+
+
+@pytest.mark.asyncio
 async def test_a_passed_on_reply_that_was_the_last_one_never_reaches_the_user(
     monkeypatch: Any,
 ) -> None:
