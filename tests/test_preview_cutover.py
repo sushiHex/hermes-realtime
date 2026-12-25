@@ -2864,6 +2864,7 @@ def test_actual_serve_refuses_inherited_job_before_containment_or_children(tmp_p
     monkeypatch.setattr(preview_cutover, "_active_plan", lambda path: (plan, {}, tmp_path))
     monkeypatch.setattr(preview_cutover, "preflight", lambda *_: None)
     monkeypatch.setattr(lookup_backend_task, "listener_rows", lambda _: [])
+    monkeypatch.setattr(preview_cutover, "_require_ports_bindable", lambda _plan: None)
 
     def inherited(*, interpreter):
         assert interpreter == plan.executables["host_python"]
@@ -3396,6 +3397,17 @@ def test_loopback_tcp_listener_is_observed_and_release_is_seen():
     finally:
         held.close()
     assert ("127.0.0.1", os.getpid()) not in preview_cutover._listener_rows(taken)
+
+
+@pytest.mark.parametrize("kind", [socket.SOCK_STREAM, socket.SOCK_DGRAM])
+def test_the_port_probe_never_shares_a_port_another_program_holds(monkeypatch, kind):
+    with socket.socket(socket.AF_INET, kind) as held:
+        held.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(
+            preview_cutover, "_child_binds", lambda _plan: [(kind, *held.getsockname())]
+        )
+        with pytest.raises(preview_cutover.PreviewRefusal, match="selected_port_occupied"):
+            preview_cutover._require_ports_bindable(None)
 
 
 _NETSTAT_UDP = {

@@ -301,7 +301,8 @@ def test_the_gateway_is_served_from_the_lasting_home_and_the_host_from_the_copy(
         preview_cutover, "_prepare_archive_home", record("prepare", lambda *_: lasting))
     for name, function in (
         ("state root", "_require_state_root_available"), ("ports", "_endpoint_snapshot"),
-        ("udp ports", "_bound_udp_count"), ("lock", "_lock_archive_home"),
+        ("udp ports", "_bound_udp_count"), ("bind", "_require_ports_bindable"),
+        ("lock", "_lock_archive_home"),
     ):
         monkeypatch.setattr(
             preview_cutover, function, record(name, getattr(preview_cutover, function)))
@@ -316,7 +317,9 @@ def test_the_gateway_is_served_from_the_lasting_home_and_the_host_from_the_copy(
     # An earlier run on the same ports has let go of them before the home can be locked, and
     # nothing is written to the home before it is.
     first = list(dict.fromkeys(order))
-    assert first == ["state root", "ports", "udp ports", "lock", "prepare", "gateway", "host"]
+    assert first == [
+        "state root", "ports", "udp ports", "bind", "lock", "prepare", "gateway", "host",
+    ]
 
 
 @pytest.mark.parametrize("mode", ["native", "lookup"])

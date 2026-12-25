@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import errno
 import json
+import socket
 import subprocess
 import types
 from urllib.error import HTTPError
@@ -8,7 +10,7 @@ from urllib.error import HTTPError
 import pytest
 
 from scripts import preview_cutover
-from tests.test_preview_cutover import _plan
+from tests.test_preview_cutover import _plan, _tree_snapshot
 
 
 class _FakeProcess:
@@ -64,8 +66,22 @@ def dev_service_case(tmp_path, monkeypatch):
         "spawned": [],
         "inherited": {},
         "host_stop": {"hang": False, "exit_code": 0, "poll_error": False},
+        "binds": [],
+        "bind_errors": {},
+        "probes": [],
     }
-    pids = {"gateway": 41001, "livekit": 41002, "host": 41003}
+
+    def bind(probe, address):
+        """Answer every bind here: no test may open the plan's real ports."""
+        assert all(earlier.fileno() == -1 for earlier in state["probes"])
+        assert probe.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR) == 0
+        state["probes"].append(probe)
+        state["binds"].append((probe.type, *address))
+        if state["binds"][-1] in state["bind_errors"]:
+            raise state["bind_errors"][state["binds"][-1]]
+
+    monkeypatch.setattr(socket.socket, "bind", bind)
+    pids ={"gateway": 41001, "livekit": 41002, "host": 41003}
     for port in plan.ports["protected"]:
         state["tcp"][port] = False
 
@@ -106,7 +122,7 @@ def dev_service_case(tmp_path, monkeypatch):
     monkeypatch.setattr(local_livekit, "verified_server", lambda: plan.executables["livekit"])
     monkeypatch.setattr(local_livekit, "server_command", lambda executable: [str(executable)])
 
-    def livekit_command(executable, port):
+    def livekit_command(executable, port, **_media):
         return [str(executable), str(port)]
 
     monkeypatch.setattr(preview_cutover, "_livekit_command", livekit_command)
@@ -240,6 +256,85 @@ def test_dev_serve_starts_ready_and_settles_without_kernel_listener_reads(dev_se
     assert case.state["spawned"] == ["gateway", "livekit", "host"]
     assert case.state["health_calls"] == 1
     assert case.state["host_http_calls"] == 1
+
+
+# ---- #705: a port that Windows will not let a program open --------------------------------
+
+_TCP, _UDP = socket.SOCK_STREAM, socket.SOCK_DGRAM
+_CHILDREN_OPEN = {
+    "api": (_TCP, "127.0.0.1", 59876),
+    "companion": (_TCP, "127.0.0.1", 59877),
+    "livekit": (_TCP, "127.0.0.1", 17880),
+    "host": (_TCP, "127.0.0.1", 28765),
+    "livekit_rtc_tcp": (_TCP, "0.0.0.0", 17881),
+    "livekit_rtc_udp": (_UDP, "127.0.0.1", 17882),
+}
+
+
+def _serve_with_media_ports(case, monkeypatch, capsys) -> str:
+    """Run the owner's own command on a plan with media ports; return why it refused."""
+    case.plan.ports.update({role: port for role, (_, _, port) in _CHILDREN_OPEN.items()})
+    monkeypatch.setattr(preview_cutover, "_bound_udp_count", lambda _ports: 0)
+    capsys.readouterr()
+    active = str(case.plan.output / "active.private.json")
+    assert preview_cutover.main(["serve", "--active", active]) == 1
+    status = json.loads(capsys.readouterr().out.removeprefix("[voice-preview] "))
+    assert status["category"] == "refused"
+    return status["failure_category"]
+
+
+@pytest.mark.parametrize("role", _CHILDREN_OPEN)
+def test_a_port_windows_will_not_give_us_refuses_the_start_before_it_owns_anything(
+    dev_service_case, monkeypatch, capsys, tmp_path, role
+):
+    case = dev_service_case
+    # What Windows answers for a port in a range it reserved; nothing listens there.
+    case.state["bind_errors"][_CHILDREN_OPEN[role]] = PermissionError(errno.EACCES, "synthetic")
+    before = _tree_snapshot(tmp_path)
+
+    category = _serve_with_media_ports(case, monkeypatch, capsys)
+
+    assert category == "selected_port_unavailable"
+    tried = list(_CHILDREN_OPEN.values())
+    assert case.state["binds"] == tried[:list(_CHILDREN_OPEN).index(role) + 1]
+    assert all(probe.fileno() == -1 for probe in case.state["probes"])
+    assert case.state["spawned"] == []
+    # No lock, process ID file, receipt or log: the run directory is as it was.
+    assert _tree_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("listening", [True, False])
+def test_the_port_probe_still_says_occupied_for_a_port_in_use(
+    dev_service_case, monkeypatch, capsys, tmp_path, listening
+):
+    case = dev_service_case
+    if listening:
+        case.state["tcp"][59877] = True
+    else:
+        case.state["bind_errors"][_CHILDREN_OPEN["companion"]] = OSError(
+            errno.EADDRINUSE, "synthetic")
+    before = _tree_snapshot(tmp_path)
+
+    category = _serve_with_media_ports(case, monkeypatch, capsys)
+
+    assert category == "selected_port_occupied"
+    # A port that something listens on is refused as before, without trying to open it.
+    assert len(case.state["binds"]) == (0 if listening else 2)
+    assert case.state["spawned"] == []
+    assert _tree_snapshot(tmp_path) == before
+
+
+def test_the_port_probe_tries_only_what_the_children_open_and_releases_it(dev_service_case):
+    case = dev_service_case
+
+    assert preview_cutover.serve(case.plan.output / "active.private.json") == 0
+
+    # Without media ports in the plan LiveKit opens its own two.
+    assert case.state["binds"] == [
+        (_TCP, "127.0.0.1", 59876), (_TCP, "127.0.0.1", 59877), (_TCP, "127.0.0.1", 7880),
+        (_TCP, "127.0.0.1", 28765), (_TCP, "0.0.0.0", 7881), (_UDP, "127.0.0.1", 7882),
+    ]
+    assert all(probe.fileno() == -1 for probe in case.state["probes"])
 
 
 def test_dev_serve_retries_transient_health_without_bypassing_ownership(dev_service_case):
