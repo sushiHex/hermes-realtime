@@ -493,3 +493,28 @@ async def test_the_second_attempt_reads_the_credential_again(
     service.on_wait = renew_the_key
     await service.complete({"wire_requests": 0})
     assert service.keys == ["first-key", "second-key"]
+
+
+@pytest.mark.asyncio
+@both_modes
+async def test_a_credential_helper_runs_once_for_each_attempt(
+    mode: str, monkeypatch: Any, tmp_path: Any,
+) -> None:
+    service = _Service(monkeypatch, mode, _limited(), _answered(mode))
+    count, helper = tmp_path / "count", tmp_path / "helper.py"
+    # Each run prints a key that counts the runs so far.
+    helper.write_text(
+        "import json, pathlib\n"
+        f"path = pathlib.Path({str(count)!r})\n"
+        "runs = int(path.read_text()) + 1 if path.exists() else 1\n"
+        "path.write_text(str(runs))\n"
+        "print(json.dumps({'access_token': f'key-{runs}', 'expires_in': 1}))\n")
+    service.presentation = Presentation({
+        "provider": "test", "base_url": "https://example.com", "model": "test",
+        "key_cmd_argv": [sys.executable, "-I", "-B", str(helper)], "api_mode": mode})
+    evidence: dict[str, Any] = {"wire_requests": 0}
+
+    await service.complete(evidence)
+
+    assert service.keys == ["key-1", "key-2"]
+    assert evidence["attempts"] == 2 and evidence["credential_helper_settled"] is True
