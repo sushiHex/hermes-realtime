@@ -118,6 +118,19 @@ native task's lifetime, with a plugin-owned 120-second allowance measured from
 admission. That allowance does not shorten ordinary or mixed native work.
 Cancellation/unload closes owned formatter work and prevents late publication.
 
+The formatter makes one model call. If the service answers it with a rate limit (HTTP 429,
+the SDK's `RateLimitError`), it makes exactly one more inside the same allowance. No other
+failure gets a second call: not another status, a dropped connection, or a stream that fails
+after it was answered. The wait before the second call is the longest one the service names,
+in a `Retry-After` header (seconds or a date) or in the `resets_at` time that a used-up Codex
+quota carries in its error body. If it names none, or one that is not ahead, the wait is two
+seconds. A wait that does not fit in what is left of the allowance is refused at once, so a
+quota that starts again in some hours costs no time. Stop, cancellation and unload end the
+wait as they end a call. The second attempt reads the credential again, and the local
+diagnostic evidence then describes that attempt alone, with `attempts` set to 2. Refusals keep
+their reason. The `[web-evidence]` line names `presentation-retry` as the `phase` when the
+second attempt is what failed; a delivered answer still prints no line.
+
 The formatter returns one `answer` object with required `lead` and `support`
 strings, plus `source_ids`. The lead is a standalone gist of at most 220 characters,
 used verbatim as canonical speech text. Display composes that same lead and any

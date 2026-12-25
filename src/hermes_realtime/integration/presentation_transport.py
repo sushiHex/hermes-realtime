@@ -13,6 +13,8 @@ import re
 import sys
 import time
 from collections.abc import AsyncIterable
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Protocol, cast
@@ -108,9 +110,35 @@ async def _consume_codex_stream(
     return terminal
 
 
+# The wait after a rate limit that names none. Hermes's own first wait has the same base.
+RATE_LIMIT_WAIT_SECONDS = 2.0
+
+
+def _named_wait(limited: Any) -> float:
+    """Seconds the service asks for: the longest wait it names ahead, else the short one.
+
+    ``Retry-After`` names a number or a date. A used-up Codex quota is the same 429, and its
+    body names the moment the quota starts again, which can be hours away.
+    """
+    now = time.time()
+    named: list[float] = []
+    after = limited.response.headers.get("retry-after")
+    if type(after) is str:
+        if re.fullmatch(r"[0-9]+(\.[0-9]+)?", after):
+            named.append(float(after))
+        else:
+            with contextlib.suppress(TypeError, ValueError, OverflowError):
+                named.append((parsedate_to_datetime(after) - datetime.fromtimestamp(
+                    now, UTC)).total_seconds())
+    resets_at: Any = limited.body.get("resets_at") if type(limited.body) is dict else None
+    if type(resets_at) in (int, float):
+        with contextlib.suppress(OverflowError):
+            named.append(resets_at - now)
+    return max((seconds for seconds in named if seconds > 0), default=RATE_LIMIT_WAIT_SECONDS)
+
 
 class Presentation:
-    """One explicit same-route SDK call, independent of native tool dispatch."""
+    """One same-route SDK call, repeated once after a rate limit; no native tool dispatch."""
 
     def __init__(self, config: dict[str, Any]) -> None:
         required = {"provider", "base_url", "model"}
@@ -269,14 +297,55 @@ class Presentation:
         self, generation: PresentationOwner, run_id: str, row: dict[str, Any],
         source_input: str, evidence: dict[str, Any],
     ) -> Any:
+        """One call, and exactly one more if the service answers it with a rate limit."""
         # These packages belong to the configured native runtime, not the host wheel.
         httpx = importlib.import_module("httpx")
-        AsyncOpenAI = importlib.import_module("openai").AsyncOpenAI
+        openai = importlib.import_module("openai")
+        call = (self._complete_codex if self.config["api_mode"] == "codex_responses"
+                else self._complete_chat)
 
-        key = await self._credential(generation, row, evidence)
-        if self.config["api_mode"] == "codex_responses":
-            return await self._complete_codex(generation, row, source_input, evidence, key,
-                                               httpx, AsyncOpenAI)
+        async def attempt() -> Any:
+            # The helper vouches for its key for one second, so each attempt asks again.
+            key = await self._credential(generation, row, evidence)
+            return await call(generation, row, source_input, evidence, key, httpx,
+                              openai.AsyncOpenAI)
+
+        before = dict(evidence)
+        try:
+            return await attempt()
+        except openai.RateLimitError as error:
+            # The SDK raises this for an answered 429 and nothing else; a stream that fails
+            # after it was answered is another class.
+            await self._wait_out(generation, row, error)
+        # From here the evidence describes the second attempt alone, however it ends.
+        evidence.clear()
+        evidence.update(before, attempts=2)
+        return await attempt()
+
+    async def _wait_out(
+        self, generation: PresentationOwner, row: dict[str, Any], limited: Any,
+    ) -> None:
+        """Wait as the run's owned presentation, so a stop ends a wait as it ends a call."""
+        seconds = _named_wait(limited)
+        active = {"loop": asyncio.get_running_loop(), "task": asyncio.current_task(),
+                  "cancel_requested": False, "closing": False}
+        with generation.lock:
+            _, current = generation.scope()
+            if current is not row or row["cancelled"] or row.get("presentation_active"):
+                raise ValueError("presentation-ownership")
+            if seconds >= row["deadline"] - time.monotonic():
+                raise limited
+            row["presentation_active"] = active
+        try:
+            await asyncio.sleep(seconds)
+        finally:
+            with generation.lock:
+                row["presentation_active"] = None
+
+    async def _complete_chat(
+        self, generation: PresentationOwner, row: dict[str, Any], source_input: str,
+        evidence: dict[str, Any], key: str, httpx: Any, AsyncOpenAI: Any,
+    ) -> Any:
         body = {
             "model": self.config["model"],
             "messages": [

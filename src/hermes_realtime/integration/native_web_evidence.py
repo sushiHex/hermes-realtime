@@ -139,8 +139,8 @@ _CAUSES = frozenset({
 })
 # Where the observer refused: the hook and, on the final response, the step.
 _PHASES = frozenset({
-    "capture", "tool-binding", "llm-binding", "route", "final", "presentation", "render",
-    "publish", "status",
+    "capture", "tool-binding", "llm-binding", "route", "final", "presentation",
+    "presentation-retry", "render", "publish", "status",
 })
 # The presenter's own render stages (``evidence["stage"]`` in evidence_presentation.py).
 _STAGES = frozenset({
@@ -564,7 +564,8 @@ class NativeWebEvidence:
         ``ValueError`` with a string category; ``error_class`` then names its class from
         ``_ERROR_CLASSES`` or ``other``. ``stage`` and the two counts are the presenter's
         own facts, when it reached them. They describe the error that emitted the marker;
-        ``reason`` stays the row's first refusal reason.
+        ``reason`` stays the row's first refusal reason. A refusal in the presenter's second
+        attempt has its own ``phase``.
         """
         literal = (error.args[0] if type(error) is ValueError and error.args
                    and type(error.args[0]) is str else None)
@@ -574,6 +575,8 @@ class NativeWebEvidence:
         stage = facts.get("stage")
         selected = facts.get("selected_source_count")
         length = facts.get("rendered_detail_length")
+        if phase == "presentation" and facts.get("attempts") == 2:
+            phase = "presentation-retry"
         print("[web-evidence] " + json.dumps(
             {"category": category, "count": 1,
              "reason": reason if reason in REFUSED_REASONS | UNGROUNDED_REASONS else "internal",

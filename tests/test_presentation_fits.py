@@ -490,6 +490,7 @@ def _install_fake_transport(monkeypatch: Any, bodies: list[dict[str, Any]]) -> N
     httpx.AsyncClient = Http  # type: ignore[attr-defined]
     openai = types.ModuleType("openai")
     openai.AsyncOpenAI = Client  # type: ignore[attr-defined]
+    openai.RateLimitError = type("RateLimitError", (Exception,), {})  # type: ignore[attr-defined]
     agent = types.ModuleType("agent")
     agent.__path__ = []  # type: ignore[attr-defined]
     headers = types.ModuleType("agent.codex_headers")

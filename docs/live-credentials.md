@@ -62,9 +62,10 @@ and primary CLI sign-in remain unchanged.
 
 The helper checks the expected account and requires more than 60 seconds of JWT
 lifetime. It exports only `access_token` and a short `expires_in` freshness window.
-Pinned Hermes has a five-second minimum command cache; the presenter resolves
-again for each presentation. Neither contract guarantees validity after server
-revocation or throughout an arbitrarily long request.
+Pinned Hermes has a five-second minimum command cache. A presentation is one call,
+repeated once after a rate limit; the presenter resolves the credential for each
+attempt. Neither contract guarantees validity after server revocation or throughout
+an arbitrarily long request.
 
 The presenter executes only the trusted, reviewed childless helper with a bounded
 captured pipe and no shell. It retains the existing per-run cancellation owner,
