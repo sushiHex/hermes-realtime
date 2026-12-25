@@ -138,7 +138,7 @@ def _named_wait(limited: Any) -> float:
 
 
 class Presentation:
-    """One explicit same-route SDK call, independent of native tool dispatch."""
+    """One same-route SDK call, repeated once after a rate limit; no native tool dispatch."""
 
     def __init__(self, config: dict[str, Any]) -> None:
         required = {"provider", "base_url", "model"}
