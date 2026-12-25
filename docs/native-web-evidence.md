@@ -54,10 +54,11 @@ reply goes to the presenter. Only another model request of the same Hermes turn 
 decision, and only before the terminal status read. A tool call, or another turn under the same
 run, does not. A web-only reply has to be passed on before the presenter replaces it, so the
 observer asks Hermes's own check (`trailing_continue_intent`, with `agent.stall_guards` on). If
-Hermes will go on, the reply is passed on undecided, at most twice in a run and only within the
-presenter's 120 seconds from admission. If Hermes stops there after all, the run is `refused`
-with reason `unobserved`. If the check or its setting cannot be read, the reply goes to the
-presenter.
+Hermes will go on, the reply is passed on undecided, at most twice in a run (withdrawn decisions
+count too) and only within the presenter's 120 seconds from admission. If Hermes stops there after
+all, the run is `refused` with reason `unobserved`. An empty or cut-off next reply is refused as
+`final_response`. If the check or its setting cannot be read, the reply goes to the presenter.
+Hermes's other reasons for going on after a web-only reply are not followed.
 
 `ungrounded` is decided at the terminal status read. Hermes's turn-budget summary
 (`handle_max_iterations`) makes its final model call outside LLM middleware, so the
@@ -175,7 +176,9 @@ and a required support slot do not prove agreement or factual completeness.
 The observer bounds active rows, retained source bytes, source membership and
 observations before presenting. Exceeding an observation bound refuses
 presentation; it does not deny or retry a native tool effect. Settled source text
-is discarded; terminal metadata is bounded and may become unavailable on eviction.
+is discarded. A `no_web` or `mixed_ungrounded` decision can still be withdrawn, so its
+text is kept until the run is retired. Terminal metadata is bounded and may become
+unavailable on eviction.
 
 These checks establish provenance, bounds, cancellation and output binding.
 They do **not** prove factual entailment, date selection, latestness or completeness.

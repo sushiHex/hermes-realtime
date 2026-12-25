@@ -65,6 +65,8 @@ _MAX_INPUT_BYTES = 16_384
 _METADATA_TOOLS = frozenset({"tool_search", "tool_describe"})
 _REASONLESS = frozenset({"presented", "no_web", "mixed_ungrounded"})
 # How many short replies Hermes goes on from in one turn (agent/conversation_loop.py).
+# Every withdrawn decision counts too, so this limit can be reached before Hermes's own.
+# That is the safe side: the job then gets an early answer instead of none.
 _MAX_WENT_ON = 2
 # Fixed error categories raised in this package -> refusal reason. Unlisted errors take
 # the default of the stage that raised them.
