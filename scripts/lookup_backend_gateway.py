@@ -41,6 +41,8 @@ _DIAGNOSTIC_ENUMS = {
 }
 _DIAGNOSTIC_COUNTS = {
     "calls", "wire_requests", "catalog_count", "selected_source_count", "rendered_detail_length",
+    # Present only after a rate limit, when the other counts describe the second attempt alone.
+    "attempts",
 }
 _DIAGNOSTIC_FLAGS = {"local_http_settled"}
 _MAX_TRANSPORT_RESPONSES = 16

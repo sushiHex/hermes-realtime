@@ -205,6 +205,15 @@ def test_policy_diagnostic_retains_only_closed_scalars_and_preserves_stdout():
     assert saved and all("synthetic-private-value" not in value for value in saved)
 
 
+def test_policy_diagnostic_keeps_a_second_attempt_and_adds_none():
+    module, state = gateway(), witness()
+    tee = module.PolicyDiagnosticTee(io.StringIO(), state, lambda: None)
+    once = {"category": "presented", "stage": "complete", "calls": 1, "wire_requests": 1}
+    for event in (once, {**once, "attempts": 2}):
+        tee.write("[lookup-presentation] " + json.dumps(event) + "\n")
+    assert state["policyDiagnostics"]["events"] == [once, {**once, "attempts": 2}]
+
+
 @pytest.mark.parametrize("changes", [
     {"stage": "synthetic-private-value"}, {"calls": True}, {"calls": 1.5},
     {"calls": -1}, {"calls": 1000000001}, {"response_refusal": "synthetic-private-value"},
