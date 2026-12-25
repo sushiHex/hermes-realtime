@@ -84,7 +84,7 @@ def _background_toolsets(entry: dict[str, Any], settings: dict[str, Any]) -> lis
 
 
 # Hermes can take a short reply for an unfinished one and tell the worker to go on. Web evidence
-# has taken it for the answer by then and closed the job, so every later project call would fail.
+# follows that, but a project copy has not been tested with either setting on.
 _ONE_ANSWER = {"stall_guards": False, "intent_ack_continuation": False}
 
 

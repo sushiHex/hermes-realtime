@@ -574,10 +574,10 @@ one with a project copy.
 The copy therefore needs `web_evidence` set to `true`, with its `presentation`
 ([native web evidence](native-web-evidence.md)), and `read_only_tools`, which staging sets.
 Staging also sets `agent.stall_guards` and `agent.intent_ack_continuation` to `false`. With
-either on, Hermes can tell a worker to go on after a short reply that already counted as the
-job's answer, and every later project call would then be refused. Preflight refuses a project
-copy without web evidence, or with either agent setting on or missing. The categories of these
-refusals are in the table [above](#prerequisites).
+either on, Hermes can tell a worker to go on after a short reply. Web evidence follows that, but
+a project copy has not been tested with either one on. Preflight therefore refuses a project
+copy with either agent setting on or missing, and one without web evidence. The categories of
+these refusals are in the table [above](#prerequisites).
 
 Symbolic links, submodules, files over 1 MiB and files that are not plain UTF-8 text (listed as
 `binary`, including UTF-16 and Latin-1) are left out. So is a file, in any letter case, if:

@@ -47,6 +47,18 @@ Version 1 (no `reason`) is no longer accepted.
 | `ungrounded` | `unobserved` | No middleware call observed the final answer of a no-web or mixed run; ordinary output is preserved without a grounding claim. |
 | `refused` | one refusal reason | Evidence capture or presentation could not establish this contract; the host withholds the result. |
 
+Hermes can take a short reply for an unfinished one and ask the model again in the same turn.
+A `no_web` or `mixed_ungrounded` decision is then withdrawn: the turn's next complete reply
+decides again and supplies the attested hash. If the run has used only the web by then, that
+reply goes to the presenter. Only another model request of the same Hermes turn withdraws a
+decision, and only before the terminal status read. A tool call, or another turn under the same
+run, does not. A web-only reply has to be passed on before the presenter replaces it, so the
+observer asks Hermes's own check (`trailing_continue_intent`, with `agent.stall_guards` on). If
+Hermes will go on, the reply is passed on undecided, at most twice in a run and only within the
+presenter's 120 seconds from admission. If Hermes stops there after all, the run is `refused`
+with reason `unobserved`. If the check or its setting cannot be read, the reply goes to the
+presenter.
+
 `ungrounded` is decided at the terminal status read. Hermes's turn-budget summary
 (`handle_max_iterations`) makes its final model call outside LLM middleware, so the
 observer never sees that answer; any other unobserved call path lands here too. The
