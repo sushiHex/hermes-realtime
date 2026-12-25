@@ -112,6 +112,37 @@ def _outcome(observer: NativeWebEvidence, output: str) -> Any:
         observer._finish_report(RUN_ID, "completed", output), GENERATION, RUN_ID, output)
 
 
+# --- the attested text is the one Hermes publishes --------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mixed", [False, True], ids=["no web", "mixed"])
+async def test_a_reply_that_hermes_tidies_is_attested_as_published(
+    monkeypatch: Any, mixed: bool,
+) -> None:
+    _hermes(monkeypatch)
+    observer = _job()
+    if mixed:
+        _web_turn(observer)
+    _other_turn(observer)
+    written = f"\n{ANSWER}\n<think>Fine.</think>"
+    response = _final_response(written)
+    assert await _reply(observer, response) is response and _text(response) == written
+    assert _outcome(observer, ANSWER) == ("mixed_ungrounded" if mixed else "no_web", None)
+    # Only that text: not the one the model wrote.
+    assert not attestation_valid(observer.reports[RUN_ID], GENERATION, RUN_ID, written)
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_hermes_would_empty_is_never_attested_as_empty(
+    monkeypatch: Any,
+) -> None:
+    _hermes(monkeypatch)
+    observer = _job()
+    await _reply(observer, "<think>Fine.</think>")
+    assert not attestation_valid(observer.reports[RUN_ID], GENERATION, RUN_ID, "")
+
+
 # --- a decision without a source claim is withdrawn -------------------------------------------
 
 

@@ -60,6 +60,10 @@ all, the run is `refused` with reason `unobserved`. An empty or cut-off next rep
 `final_response`. If the check or its setting cannot be read, the reply goes to the presenter.
 Hermes's other reasons for going on after a web-only reply are not followed.
 
+For `no_web` and `mixed_ungrounded` the hash covers the reply as Hermes publishes it: without
+think and tool tags and the whitespace around the text. The observer uses Hermes's own function
+for that. If it cannot be read, the hash covers the reply as the model wrote it.
+
 `ungrounded` is decided at the terminal status read. Hermes's turn-budget summary
 (`handle_max_iterations`) makes its final model call outside LLM middleware, so the
 observer never sees that answer; any other unobserved call path lands here too. The

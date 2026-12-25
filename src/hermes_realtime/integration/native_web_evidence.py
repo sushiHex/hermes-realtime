@@ -334,6 +334,22 @@ def _has_tool_calls(response: Any, api_mode: str) -> bool:
     )
 
 
+def _as_published(text: str) -> str:
+    """This reply as Hermes will publish it, which is what the host compares with the hash.
+
+    Hermes takes think and tool tags and the outer whitespace out of its final text
+    (agent/conversation_loop.py). If its helper cannot be read or leaves nothing, the reply
+    stays as the model wrote it, so no empty text is ever attested.
+    """
+    try:
+        from agent.agent_runtime_helpers import strip_think_blocks  # type: ignore[import-not-found]
+
+        published = strip_think_blocks(None, text).strip()
+    except Exception:
+        return text
+    return published if type(published) is str and published else text
+
+
 def _hermes_goes_on(text: str) -> bool:
     """Whether Hermes will answer this reply by asking the model to do what it announced.
 
@@ -341,7 +357,7 @@ def _hermes_goes_on(text: str) -> bool:
     setting that cannot be read, is False: the reply is then handled as the last one.
     """
     try:
-        from agent.agent_runtime_helpers import (  # type: ignore[import-not-found]
+        from agent.agent_runtime_helpers import (
             strip_think_blocks,
             trailing_continue_intent,
         )
@@ -832,6 +848,7 @@ class NativeWebEvidence:
                 return response
             text = _terminal_text(response, api_mode)
             goes_on = _hermes_goes_on(text)  # Outside the lock: it can read a file.
+            published_text = _as_published(text)
             with self.lock:
                 self._assert_current(run_id, row)
                 if row["invalid"]:
@@ -840,14 +857,14 @@ class NativeWebEvidence:
                 # still take the decision back.
                 if row["other_tool_seen"] and row["web_seen"]:
                     row["disposition"] = "mixed_ungrounded"
-                    row["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+                    row["output_sha256"] = hashlib.sha256(published_text.encode()).hexdigest()
                     row["closed"] = True
                     row["turn"] = kw.get("turn_id")
                     self._store_report_locked(run_id, row)
                     return response
                 if not row["web_seen"]:
                     row["disposition"] = "no_web"
-                    row["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+                    row["output_sha256"] = hashlib.sha256(published_text.encode()).hexdigest()
                     row["closed"] = True
                     row["turn"] = kw.get("turn_id")
                     self._store_report_locked(run_id, row)

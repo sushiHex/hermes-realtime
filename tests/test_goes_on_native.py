@@ -35,6 +35,7 @@ SCRIPTS = {
     "third": [SEARCH, ANNOUNCED, ANNOUNCED, ANNOUNCED],
     "cut": ["I'll check that. Let me now run it.", CUT],
     "cut-web": [SEARCH, ANNOUNCED, CUT],
+    "tidied": ["\nThe page explains the <think> tag.\n"],
     "ended": ["Nothing to look up."],
     "ended-review": ["Nothing to look up."],
     "review": [SEARCH, "Reviewed."],
@@ -118,7 +119,8 @@ def run_jobs(tmp_path, api_mode, *jobs, **settings):
 
 @pytest.mark.parametrize("api_mode", ROUTES)
 def test_a_job_that_hermes_goes_on_with_delivers_its_real_answer(tmp_path, api_mode):
-    names = ["page", "status", "acknowledged", "twice", "third", "cut", "cut-web", "ended"]
+    names = [
+        "page", "status", "acknowledged", "twice", "third", "cut", "cut-web", "tidied", "ended"]
     value, model = run_jobs(tmp_path, api_mode, *names)
     # The profile leaves both of Hermes's detectors as they come.
     assert value["goes_on"] == [True, "auto"]
@@ -143,6 +145,9 @@ def test_a_job_that_hermes_goes_on_with_delivers_its_real_answer(tmp_path, api_m
     assert (jobs["acknowledged"]["output"], jobs["acknowledged"]["ran"]) == (
         ("The files are fine.", [status]) if went_on else (ACKNOWLEDGED, []))
     assert jobs["acknowledged"]["outcome"] == ["no_web", None]
+    # Hermes takes the tag and the outer line breaks out, and that text is the attested one.
+    assert (jobs["tidied"]["output"], jobs["tidied"]["outcome"]) == (
+        "The page explains the tag.", ["no_web", None])
 
     # A cut-off reply is refused, also after the job went on.
     for name in ("cut", "cut-web"):
