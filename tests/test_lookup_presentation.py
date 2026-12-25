@@ -276,7 +276,8 @@ def setup(monkeypatch, request):
         return events
 
     monkeypatch.setitem(sys.modules, "httpx", SimpleNamespace(AsyncClient=Http))
-    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(AsyncOpenAI=Client))
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(
+        AsyncOpenAI=Client, RateLimitError=type("RateLimitError", (Exception,), {})))
     monkeypatch.setenv("LOOKUP_TEST_KEY", "local")
     formatter = module.Presentation(CONFIG)
     refused = object()
