@@ -537,8 +537,15 @@ Cancellation, approval and injected instructions can still appear in proposals.
 Neither a prompt, a confirmation interaction nor a finite corpus proves arbitrary
 intent or injection resistance. A confirmed dispatch remains subject to Hermes's
 execution and approval policy; it grants no additional lifecycle authority.
-This amendment does not establish which lifecycle or approval interfaces a
-delegated Hermes run can reach.
+What a delegated Hermes run can reach depends on its profile. In a staged preview
+profile, since 2026-12-23 ([#703](https://github.com/sushiHex/hermes-realtime/pull/703)),
+the `read_only_tools` setting refuses every tool call outside a short list of tools that
+only read, and nothing can approve a refused call
+([the list and its limits](../native-work-preview.md)). An objective such as "cancel all
+background tasks" or "approve the pending change" can still start a run, but that run has
+no tool that cancels, approves, saves or starts anything. The plugin does the refusing, so
+this holds only where Hermes loads it. The setting is off by default: for any other profile
+this record does not establish which lifecycle or approval interfaces a run can reach.
 Exactness binds the stored objective text submitted to Hermes. Audible readback
 is a rendering of that text, not proof that every stored character was heard.
 Measure false starts, missed starts, objective fidelity and latency with the
