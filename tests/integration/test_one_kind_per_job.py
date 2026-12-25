@@ -26,7 +26,14 @@ from hermes_realtime.integration.tool_catalog import PROJECT_TOOLS, THIS_PC_TOOL
 from hermes_realtime.integration.tool_guard import ToolGuard
 from hermes_realtime.integration.web_evidence_contract import CONTRACT
 from scripts import native_run_witness
-from tests.test_native_web_evidence import GENERATION, _final_turn, _Presentation, _search_result
+from tests.test_native_web_evidence import (
+    GENERATION,
+    _final_response,
+    _final_turn,
+    _Presentation,
+    _search_result,
+    _tool_call_response,
+)
 
 RUN, OTHER_RUN = "run_" + "a" * 32, "run_" + "b" * 32
 NEUTRAL = {"mcp__vram__vram_status", "this_pc_status", "tool_describe", "tool_search"}
@@ -131,6 +138,16 @@ class Hermes:
             return None
         assert set(value) == {"error"}
         return value["error"]
+
+    async def reply(self, response, *, turn="turn"):
+        """One model request of ``turn`` that brings back ``response``."""
+        def request():
+            session.set(RUN)
+            return self.observer.llm_execution(
+                request={"model": "test"}, api_mode="chat_completions", turn_id=turn,
+                next_call=lambda _: response)
+
+        return await asyncio.to_thread(contextvars.copy_context().run, request)
 
 
 @pytest.fixture(autouse=True, params=[True, False], ids=["inline", "hook thread"])
@@ -317,6 +334,38 @@ async def test_the_worker_answers_in_its_own_words_after_a_refusal(order, outcom
     assert hermes.observer.presentation.calls == 0
     report = json.loads(hermes.observer.reports[RUN])
     assert (report["disposition"], report["reason"]) == (outcome, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("asked", ["nobody", "another turn", "no turn", "after the end"])
+async def test_a_call_after_the_answer_does_not_run_unless_its_own_turn_went_on(tool, asked):
+    hermes = Hermes()
+    hermes.start()
+    await hermes.reply(_final_response("Done."))
+    if asked == "after the end":
+        # The native task is still live when the host reads the end.
+        assert hermes.observer._finish_report(RUN, "completed", "Done.") is not None
+    if asked != "nobody":
+        turn = {"another turn": "review", "no turn": None}.get(asked, "turn")
+        await hermes.reply(_tool_call_response(), turn=turn)
+    assert hermes.answer(tool) == NO_JOB
+    assert hermes.ran == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("first", "second"), [
+    ("project_read", "web_search"), ("web_search", "project_read"),
+])
+async def test_a_job_that_went_on_keeps_its_kind(first, second):
+    hermes = Hermes()
+    row = hermes.start()
+    assert hermes.answer(first) is None
+    assert hermes.answer("this_pc_status") is None
+    await hermes.reply(_final_response("I will look further."))
+    await hermes.reply(_tool_call_response())
+    assert [hermes.answer(tool) for tool in (first, second)] == [None, refusal_of(second)]
+    assert row["invalid"] is False
 
 
 @pytest.mark.asyncio

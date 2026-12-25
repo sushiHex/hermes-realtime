@@ -47,6 +47,23 @@ Version 1 (no `reason`) is no longer accepted.
 | `ungrounded` | `unobserved` | No middleware call observed the final answer of a no-web or mixed run; ordinary output is preserved without a grounding claim. |
 | `refused` | one refusal reason | Evidence capture or presentation could not establish this contract; the host withholds the result. |
 
+Hermes can take a short reply for an unfinished one and ask the model again in the same turn.
+A `no_web` or `mixed_ungrounded` decision is then withdrawn: the turn's next complete reply
+decides again and supplies the attested hash. If the run has used only the web by then, that
+reply goes to the presenter. Only another model request of the same Hermes turn withdraws a
+decision, and only before the terminal status read. A tool call, or another turn under the same
+run, does not. A web-only reply has to be passed on before the presenter replaces it, so the
+observer asks Hermes's own check (`trailing_continue_intent`, with `agent.stall_guards` on). If
+Hermes will go on, the reply is passed on undecided, at most twice in a run (withdrawn decisions
+count too) and only within the presenter's 120 seconds from admission. If Hermes stops there after
+all, the run is `refused` with reason `unobserved`. An empty or cut-off next reply is refused as
+`final_response`. If the check or its setting cannot be read, the reply goes to the presenter.
+Hermes's other reasons for going on after a web-only reply are not followed.
+
+For `no_web` and `mixed_ungrounded` the hash covers the reply as Hermes publishes it: without
+think and tool tags and the whitespace around the text. The observer uses Hermes's own function
+for that. If it cannot be read, the hash covers the reply as the model wrote it.
+
 `ungrounded` is decided at the terminal status read. Hermes's turn-budget summary
 (`handle_max_iterations`) makes its final model call outside LLM middleware, so the
 observer never sees that answer; any other unobserved call path lands here too. The
@@ -163,7 +180,9 @@ and a required support slot do not prove agreement or factual completeness.
 The observer bounds active rows, retained source bytes, source membership and
 observations before presenting. Exceeding an observation bound refuses
 presentation; it does not deny or retry a native tool effect. Settled source text
-is discarded; terminal metadata is bounded and may become unavailable on eviction.
+is discarded. A `no_web` or `mixed_ungrounded` decision can still be withdrawn, so its
+text is kept until the run is retired. Terminal metadata is bounded and may become
+unavailable on eviction.
 
 These checks establish provenance, bounds, cancellation and output binding.
 They do **not** prove factual entailment, date selection, latestness or completeness.

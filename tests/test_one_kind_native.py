@@ -93,21 +93,8 @@ def test_one_job_uses_one_kind_and_a_refusal_brings_nothing_back(tmp_path, inlin
 
 
 @contextlib.contextmanager
-def stand_in_model():
-    """A Responses model on loopback that answers every request; yields its port and requests."""
-    requests = []
-    item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
-            "content": [{"type": "output_text", "text": "Synthetic answer.", "annotations": []}]}
-    response = {"id": "resp_1", "object": "response", "created_at": 1, "status": "completed",
-                "model": "synthetic-model", "output": [item], "tools": [], "tool_choice": "auto",
-                "parallel_tool_calls": True}
-    events = [
-        {"type": "response.output_item.done", "output_index": 0, "item": item},
-        {"type": "response.completed", "response": response},
-    ]
-    stream = "".join(
-        f"event: {event['type']}\ndata: {json.dumps(event | {'sequence_number': number})}\n\n"
-        for number, event in enumerate(events)).encode()
+def model_on_loopback(path, answer):
+    """Serve ``answer(request)``, a media type and a text, at ``path``; yields the port."""
 
     class Model(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -115,13 +102,13 @@ def stand_in_model():
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            if self.path != "/v1/responses":
+            if self.path != path:
                 return self.send_error(404)
-            requests.append(json.loads(body))
+            media_type, text = answer(json.loads(body))
             self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Type", media_type)
             self.end_headers()
-            self.wfile.write(stream)
+            self.wfile.write(text.encode())
 
         def log_message(self, *_):
             pass
@@ -129,9 +116,41 @@ def stand_in_model():
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            yield server.server_port, requests
+            yield server.server_port
         finally:
             server.shutdown()
+
+
+def responses_stream(item, status="completed"):
+    """The events of one Responses reply that holds one output item."""
+    response = {"id": "resp_1", "object": "response", "created_at": 1, "status": status,
+                "model": "synthetic-model", "output": [item], "tools": [], "tool_choice": "auto",
+                "parallel_tool_calls": True}
+    events = [
+        {"type": "response.output_item.done", "output_index": 0, "item": item},
+        {"type": f"response.{status}", "response": response},
+    ]
+    return "text/event-stream", "".join(
+        f"event: {event['type']}\ndata: {json.dumps(event | {'sequence_number': number})}\n\n"
+        for number, event in enumerate(events))
+
+
+def responses_message(text):
+    return {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}]}
+
+
+@contextlib.contextmanager
+def stand_in_model():
+    """A Responses model on loopback that answers every request; yields its port and requests."""
+    requests = []
+
+    def answer(request):
+        requests.append(request)
+        return responses_stream(responses_message("Synthetic answer."))
+
+    with model_on_loopback("/v1/responses", answer) as port:
+        yield port, requests
 
 
 @pytest.mark.parametrize("project_copy", [True, False])
