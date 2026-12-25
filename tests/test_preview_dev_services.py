@@ -81,7 +81,7 @@ def dev_service_case(tmp_path, monkeypatch):
             raise state["bind_errors"][state["binds"][-1]]
 
     monkeypatch.setattr(socket.socket, "bind", bind)
-    pids ={"gateway": 41001, "livekit": 41002, "host": 41003}
+    pids = {"gateway": 41001, "livekit": 41002, "host": 41003}
     for port in plan.ports["protected"]:
         state["tcp"][port] = False
 
