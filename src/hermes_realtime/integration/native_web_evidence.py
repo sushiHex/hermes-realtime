@@ -64,6 +64,8 @@ _MAX_URL_BYTES = 8192
 _MAX_INPUT_BYTES = 16_384
 _METADATA_TOOLS = frozenset({"tool_search", "tool_describe"})
 _REASONLESS = frozenset({"presented", "no_web", "mixed_ungrounded"})
+# How many short replies Hermes goes on from in one turn (agent/conversation_loop.py).
+_MAX_WENT_ON = 2
 # Fixed error categories raised in this package -> refusal reason. Unlisted errors take
 # the default of the stage that raised them.
 _REASONS = MappingProxyType({
@@ -330,6 +332,28 @@ def _has_tool_calls(response: Any, api_mode: str) -> bool:
     )
 
 
+def _hermes_goes_on(text: str) -> bool:
+    """Whether Hermes will answer this reply by asking the model to do what it announced.
+
+    Hermes's own check on the text it checks. Anything but a clear yes, such as a helper or a
+    setting that cannot be read, is False: the reply is then handled as the last one.
+    """
+    try:
+        from agent.agent_runtime_helpers import (  # type: ignore[import-not-found]
+            strip_think_blocks,
+            trailing_continue_intent,
+        )
+
+        if trailing_continue_intent(strip_think_blocks(None, text)) is not True:
+            return False
+        from hermes_cli.config import load_config_readonly  # type: ignore[import-not-found]
+
+        section = load_config_readonly().get("agent")
+        return type(section) is dict and section.get("stall_guards", True) is True
+    except Exception:
+        return False
+
+
 def _with_own_tools_only(request: object) -> dict[str, Any]:
     """A copy of the model request that offers only the tools Hermes itself would run.
 
@@ -430,7 +454,27 @@ class NativeWebEvidence:
             "catalog_sha256": None,
             "output_sha256": None,
             "presentation_active": None,
+            # The Hermes turn whose reply decided this row, while that can be taken back.
+            "turn": None,
+            "went_on": 0,
         }
+
+    def _take_back_locked(self, run_id: str, row: dict[str, Any], turn_id: object) -> None:
+        """Withdraw a decision without a source claim when its own turn asks the model again.
+
+        Only that request proves that the reply was not the end. A tool call does not: it can
+        come from another thread after the end. Nor does another turn under the same run key,
+        such as Hermes's own review of the job.
+        """
+        if (
+            type(turn_id) is str
+            and turn_id == row["turn"]
+            and row["disposition"] in {"no_web", "mixed_ungrounded"}
+        ):
+            row["closed"] = False
+            row["disposition"] = row["output_sha256"] = row["turn"] = None
+            row["went_on"] += 1
+            self.reports.pop(run_id, None)
 
     def _retire_locked(self) -> None:
         for run_id, row in tuple(self.rows.items()):
@@ -735,7 +779,10 @@ class NativeWebEvidence:
         if self.one_kind:
             request = _with_own_tools_only(request)
         try:
-            run_id, row = self.scope()
+            with self.lock:  # The run cannot be retired between the two steps.
+                run_id, row = self.scope()
+                if row is not None:
+                    self._take_back_locked(run_id, row, kw.get("turn_id"))
         except BaseException as error:
             try:
                 run_id = self._get_run_id()
@@ -782,23 +829,35 @@ class NativeWebEvidence:
             if _has_tool_calls(response, api_mode):
                 return response
             text = _terminal_text(response, api_mode)
+            goes_on = _hermes_goes_on(text)  # Outside the lock: it can read a file.
             with self.lock:
                 self._assert_current(run_id, row)
                 if row["invalid"]:
                     raise ValueError("web-evidence-capture-refused")
+                # These two keep their sources until the run is retired: the same turn can
+                # still take the decision back.
                 if row["other_tool_seen"] and row["web_seen"]:
                     row["disposition"] = "mixed_ungrounded"
                     row["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
                     row["closed"] = True
+                    row["turn"] = kw.get("turn_id")
                     self._store_report_locked(run_id, row)
-                    self._drop_source_locked(row)
                     return response
                 if not row["web_seen"]:
                     row["disposition"] = "no_web"
                     row["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
                     row["closed"] = True
+                    row["turn"] = kw.get("turn_id")
                     self._store_report_locked(run_id, row)
-                    self._drop_source_locked(row)
+                    return response
+                if (
+                    goes_on
+                    and row["went_on"] < _MAX_WENT_ON
+                    and time.monotonic() < row["deadline"]
+                ):
+                    # The presenter would replace the words that make Hermes go on. If Hermes
+                    # stops here after all, the terminal read refuses the undecided row.
+                    row["went_on"] += 1
                     return response
                 if not row["urls"] or not row["objective"]:
                     raise ValueError("web-evidence-insufficient")
@@ -979,6 +1038,7 @@ class NativeWebEvidence:
                 row = self._unsettled.pop(run_id, None)
                 if row is None:
                     return self.reports.get(run_id)
+            row["turn"] = None  # The host has read the end, so nothing takes it back.
             if status == "completed":
                 if row["disposition"] is None:
                     row["closed"] = True
