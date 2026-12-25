@@ -132,7 +132,8 @@ def _named_wait(limited: Any) -> float:
                     now, UTC)).total_seconds())
     resets_at: Any = limited.body.get("resets_at") if type(limited.body) is dict else None
     if type(resets_at) in (int, float):
-        named.append(resets_at - now)
+        with contextlib.suppress(OverflowError):
+            named.append(resets_at - now)
     return max((seconds for seconds in named if seconds > 0), default=RATE_LIMIT_WAIT_SECONDS)
 
 

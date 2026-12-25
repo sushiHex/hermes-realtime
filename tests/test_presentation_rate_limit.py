@@ -312,6 +312,8 @@ async def test_the_wait_is_retry_after_else_a_short_one(
 @pytest.mark.parametrize("body", [
     None, "text", [], {}, {"resets_at": None}, {"resets_at": True}, {"resets_at": "soon"},
     {"resets_at": 1}, {"resets_at": float("nan")},
+    # A whole number too large to subtract from the clock.
+    {"resets_at": 10 ** 400},
 ], ids=repr)
 async def test_a_body_that_names_no_moment_ahead_changes_nothing(
     body: object, monkeypatch: Any,
