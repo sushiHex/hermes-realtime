@@ -317,8 +317,15 @@ as `livekit_path_binding` after `launch`. The owner starts its own LiveKit proce
 `ports.livekit`, with its media on `ports.livekit_rtc_tcp` and `ports.livekit_rtc_udp`. Give
 both media ports or neither: without them LiveKit uses 7881 and 7882, as a development
 LiveKit server does too. Choose ports from 1024 to 49151, other than 7880 to 7882; by
-default Windows hands out higher ones to any program. All must be free at launch. `output`
-must not exist yet and its parent directory must.
+default Windows hands out higher ones to any program, and after a restart it can reserve
+blocks of them for itself. All must be free at launch. `output` must not exist yet and its
+parent directory must.
+
+The owner checks the ports before it starts anything. It refuses one in use as
+`selected_port_occupied`, and one that Windows does not let it open as
+`selected_port_unavailable`. `netsh interface ipv4 show excludedportrange protocol=tcp`, and
+the same with `udp`, lists the reserved ones. Choose another port in the plan, for the
+companion also in the profile source's `.env`, and prepare a new output.
 
 ### Speech caches
 
@@ -659,7 +666,9 @@ refused `prepare` prints only a general `failure_category`; the specific one is 
 use a new one, with a short name, for the next attempt. `launch` starts the owner, whose own
 output goes to `owner.private.log` and `owner.stderr.private.log` in `<output>`; both are
 private and are kept. The owner then writes `ready-receipt.private.json` when the preview is
-ready and `result-receipt.private.json` when it has stopped, both in `<output>`. Open
+ready and `result-receipt.private.json` when it has stopped, both in `<output>`. If it refuses
+before it starts anything, as for [a port it cannot have](#livekit-and-ports), it writes
+neither: the reason is the `failure_category` in the last line of `owner.private.log`. Open
 `http://127.0.0.1:<ports.host>/` in a local browser once the ready receipt exists. The owner
 waits about 15 minutes for the gateway and two more for the host. If either is not ready by
 then, it stops everything and puts the reason in the result receipt as `failure_category`.
@@ -712,7 +721,10 @@ Success returns `ready: true` after the new supervisor authenticates gateway
 health against its role, writes its readiness receipt, and passes the same
 availability checks used by `status`. A terminal receipt or a 180-second
 readiness bound returns failure. After a readiness timeout, the newly launched
-owner may still be running. Inspect its receipts before retrying. Failures print the fixed operator action
+owner may still be running. Inspect its receipts before retrying. The plan's ports are reused
+too: if Windows has since reserved one, the new owner refuses and writes no receipt, so this
+command fails only at that bound, and the reason is in the new `owner.private.log`.
+Failures print the fixed operator action
 `inspect_previous_and_new_receipts`; consult the private preparation/result receipts
 and use the existing `stop` command for any new owner still running. Failed
 preparation leaves the destination for inspection; choose a new destination for a

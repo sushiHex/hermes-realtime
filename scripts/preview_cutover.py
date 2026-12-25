@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import hashlib
 import importlib
 import inspect
@@ -12,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -142,6 +144,8 @@ class PreviewPlanV1:
 
 _OWNED_PORT_KEYS = ("api", "companion", "livekit", "host")
 _MEDIA_PORT_KEYS = ("livekit_rtc_tcp", "livekit_rtc_udp")
+# What LiveKit opens for media, TCP then UDP, when a plan moves neither.
+_LIVEKIT_DEFAULT_MEDIA_PORTS = (7881, 7882)
 
 
 def _owned_ports(plan: PreviewPlanV1) -> list[int]:
@@ -188,6 +192,40 @@ def _bound_udp_count(ports: Any) -> int:
 def _checked_udp_ports(plan: PreviewPlanV1) -> list[int]:
     media = _livekit_media_ports(plan)
     return [] if media is None else [media[1]]
+
+
+def _child_binds(plan: PreviewPlanV1) -> list[tuple[socket.SocketKind, str, int]]:
+    """Every fixed port this run's children open, at the address they open it.
+
+    The four services listen on loopback. LiveKit opens RTC TCP on the wildcard address and
+    RTC UDP on each adapter's own address. That one is tried on loopback instead: binding a
+    UDP port beyond it can make Windows Firewall ask about this interpreter, and Windows
+    refuses a reserved port on every address alike.
+    """
+    rtc_tcp, rtc_udp = _livekit_media_ports(plan) or _LIVEKIT_DEFAULT_MEDIA_PORTS
+    return [
+        *((socket.SOCK_STREAM, "127.0.0.1", port) for port in _owned_ports(plan)),
+        (socket.SOCK_STREAM, "0.0.0.0", rtc_tcp),
+        (socket.SOCK_DGRAM, "127.0.0.1", rtc_udp),
+    ]
+
+
+def _require_ports_bindable(plan: PreviewPlanV1) -> None:
+    """Refuse a port that Windows will not let the children open.
+
+    Nothing listens on a port Windows reserved, so the occupancy checks pass it. Each port is
+    bound and released at once and never listened on. The socket keeps its default options:
+    SO_REUSEADDR could take a share of a port that another program holds.
+    """
+    for kind, address, port in _child_binds(plan):
+        try:
+            with socket.socket(socket.AF_INET, kind) as probe:
+                probe.bind((address, port))
+        except OSError as error:
+            raise PreviewRefusal(
+                "selected_port_occupied" if error.errno == errno.EADDRINUSE
+                else "selected_port_unavailable"
+            ) from None
 
 
 def _previous_media_ports(value: Any) -> list[int]:
@@ -2049,11 +2087,14 @@ def verify_previous_stop(previous: Path, plan: PreviewPlanV1) -> dict[str, Any]:
     )
     previous_plan = _read_json_file(plan_path)
     ports: Any = previous_plan.get("ports")
-    output = previous_plan.get("output")
+    # The plan keeps the operator's spelling and `prepare` records the native one, so both
+    # are compared as folders, never as text.
+    outputs = (previous_plan.get("output"), prepared.get("output"))
     require(
-        type(output) is str
-        and output == prepared.get("output")
-        and Path(output).resolve() == previous.resolve()
+        all(
+            type(output) is str and Path(output).resolve() == previous.resolve()
+            for output in outputs
+        )
         and type(ports) is dict,
         "previous_plan_binding",
     )
@@ -2842,6 +2883,7 @@ def serve(active_path: Path) -> int:
         not any(_endpoint_snapshot(plan, _checked_ports(plan)).values()), "selected_port_occupied"
     )
     require(_bound_udp_count(_checked_udp_ports(plan)) == 0, "selected_port_occupied")
+    _require_ports_bindable(plan)
     try:
         protected_before = _endpoint_snapshot(plan, plan.ports["protected"])
     except BaseException:
