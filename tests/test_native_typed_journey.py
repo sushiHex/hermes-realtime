@@ -2410,7 +2410,12 @@ def speak(journey, seconds=5):
 
 def passing_speak(tmp_path, monkeypatch, **overrides):
     kwargs = {"audio_at": {4: 6}} | overrides.pop("kwargs", {})
-    journey = speak_journey(tmp_path, monkeypatch, speak_flow(**overrides), **kwargs)
+    flow = speak_flow(**overrides)
+    if overrides.get("vad", True):
+        flow[2].insert(1, ("speech_ended", {}))
+    for batch in flow[3:-1]:
+        batch.append(("first_playable_audio", batch[0][1]))
+    journey = speak_journey(tmp_path, monkeypatch, flow, **kwargs)
     return journey
 
 
@@ -2449,7 +2454,12 @@ def test_speak_receipt_is_metadata_only(tmp_path, monkeypatch):
     raw = json.dumps(journey.speak_receipt)
     for private in ("hello", "speak_turn", "can you hear"):
         assert private not in raw.lower()
-    assert all(type(value) in {bool, int, str} for value in journey.speak_receipt.values())
+    metadata = journey.speak_receipt.copy()
+    timings = metadata.pop("voiceTimingMs")
+    assert set(timings) == {"endToTranscript", "transcriptToToken", "tokenToPlayable",
+                            "endToPlayable"}
+    assert all(type(value) in {int, float} for value in timings.values())
+    assert all(type(value) in {bool, int, str} for value in metadata.values())
 
 
 @pytest.mark.parametrize("text", ["Hello, can you hear you?", "Hello can you hear me please",
@@ -2692,7 +2702,7 @@ def test_measurement_windows_only_advance(tmp_path, monkeypatch):
         meter.advance("response")
 
 
-def test_speak_never_reads_server_monotonic_values(tmp_path, monkeypatch):
+def test_speak_bad_clock_preserves_verdict_and_client_audio(tmp_path, monkeypatch):
     journey = passing_speak(tmp_path, monkeypatch)
     inner = journey.request
 
@@ -2704,6 +2714,9 @@ def test_speak_never_reads_server_monotonic_values(tmp_path, monkeypatch):
 
     journey.request = request
     speak(journey)
+    assert journey.speak_receipt["agentAudioMs"] == 60
+    assert journey.speak_receipt["pairCompleted"] is True
+    assert "voiceTimingMs" not in journey.speak_receipt
     timings = {"agentAudioMs", "inputWindowAudioMs", "quietGateMs"}
     assert not any("ms" in key.lower() and key not in timings
                    for key in journey.speak_receipt)

@@ -48,7 +48,9 @@ def test_voice_timing_keeps_missing_and_refused_out_of_the_distribution():
               "tokenToPlayable": 30, "endToPlayable": 130}
     base = {"version": 1, "executed": True, "outcome": "completed"}
     report = summarize([dict(base, speak={"voiceTimingMs": sample}),
-                        dict(base, speak={}),
+                        dict(base, speak={"transcriptMatches": True}),
+                        dict(base, speak={"kind": "speak_task"}), base,
                         dict(base, speak={"voiceTimingMs": sample}, outcome="refused")])
+    assert report["completedGreetingsWithoutTiming"] == 1
     assert report["voiceTimingMs"]["endToPlayable"] == {"n": 1, "median": 130, "p95": 130}
     assert summarize([base])["voiceTimingMs"]["endToPlayable"] is None

@@ -230,7 +230,7 @@ def _load_clip(path: Path, sha256: str) -> tuple[tuple[bytes, ...], int, int]:
 
 
 class SpeakTrace:
-    """In-memory evidence of one synthetic-microphone step. Only booleans and counts leave it."""
+    """In-memory evidence of one synthetic-microphone step. Only bounded metadata leaves it."""
 
     def __init__(self, prior: frozenset[tuple[str, int]], expected: tuple[str, ...],
                  incarnation: int) -> None:
@@ -2701,7 +2701,7 @@ def main(argv: list[str] | None = None) -> int:
             receipt["speak"].pop("voiceTimingMs", None)
             raw = json.dumps(receipt, sort_keys=True)
         if len(raw) > 65_536 and "diagnostics" in receipt:
-            # Diagnosis is the most optional evidence: it goes first, never the verdict.
+            # Drop diagnostics after optional voice timing, preserving the verdict.
             receipt.pop("diagnostics")
             raw = json.dumps(receipt, sort_keys=True)
         if len(raw) > 65_536 and type(receipt.get("turns")) is list:

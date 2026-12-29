@@ -41,6 +41,9 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     ]
     return {
         "journeys": len(rows),
+        "completedGreetingsWithoutTiming": sum(
+            "kind" not in s and not s.get("voiceTimingMs") for s in speech
+        ),
         "voiceTimingMs": {
             key: _distribution((s.get("voiceTimingMs") or {}).get(key) for s in speech)
             for key in ("endToTranscript", "transcriptToToken", "tokenToPlayable", "endToPlayable")
