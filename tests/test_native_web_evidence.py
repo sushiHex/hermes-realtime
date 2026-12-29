@@ -1261,12 +1261,16 @@ async def test_late_model_request_preserves_finished_run_report(
             observer._retire_locked()
         assert RUN_ID not in observer.rows
     late = _tool_call_response()
-    if threaded:
+    if retired:
+        # The independent review has no row through which to change the job.
+        assert _final_turn(observer, late) is late
+    elif threaded:
         returned = await asyncio.to_thread(_final_turn, observer, late)
     else:
         returned = await _final_turn(observer, late)
 
-    assert returned.choices[0].message.content == '{"error": "policy_refused"}'
+    if not retired:
+        assert returned.choices[0].message.content == '{"error": "policy_refused"}'
     assert row["invalid"] is False
     assert row["disposition"] == "no_web"
     assert observer.reports[RUN_ID] == cached
@@ -1310,9 +1314,6 @@ async def test_late_model_reply_preserves_finished_run_report(
             observer._retire_locked()
         assert RUN_ID not in observer.rows
 
-    if retired and not observed:
-        refused = await _final_turn(observer, _tool_call_response())
-        assert refused.choices[0].message.content == '{"error": "policy_refused"}'
     returned = await pending
 
     assert returned.choices[0].message.content == '{"error": "policy_refused"}'

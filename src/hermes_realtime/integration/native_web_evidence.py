@@ -634,12 +634,15 @@ class NativeWebEvidence:
     def _refuse(
         self, run_id: str, row: dict[str, Any] | None, reason: str, *, phase: str,
         error: BaseException | None = None, evidence: dict[str, Any] | None = None,
+        turn_id: object = ...,
     ) -> bool:
         """Record the refusal if this caller can still change the row."""
         emit: str | None = None
         try:
             with self.lock:
                 if row is None or not self._can_change_locked(run_id, row):
+                    return False
+                if turn_id is not ... and not _matches_turn(row, turn_id):
                     return False
                 row["invalid"] = True
                 self._refused_locked(row, reason)
@@ -850,23 +853,20 @@ class NativeWebEvidence:
                 return next_call(request)
             if row is not None:
                 # Raising here would make Hermes send the original request.
-                recorded = False
+                recorded = True
                 with contextlib.suppress(Exception):
                     recorded = self._refuse(
                         run_id, row, _reason(error, "binding"), phase="llm-binding", error=error,
                     )
                 if not recorded:
-                    return self._local_refusal(kw.get("api_mode", "chat_completions"))
+                    return self._local_refusal(kw, next_call, request)
         if row is None:
-            # A retired job is still known until its bounded report or pending status ages out.
-            with self.lock:
-                retired = run_id in self.reports or run_id in self._unsettled
-            if retired:
-                return self._local_refusal(kw.get("api_mode", "chat_completions"))
             return next_call(request)
         if not turn_matches:
-            self._marker("refused", "binding", "llm-binding", ValueError("web-evidence-binding"))
-            return self._local_refusal(kw.get("api_mode", "chat_completions"))
+            with contextlib.suppress(Exception):
+                self._marker(
+                    "refused", "binding", "llm-binding", ValueError("web-evidence-binding"))
+            return self._local_refusal(kw, next_call, request)
         try:
             self.presentation.validate_route(kw)
         except BaseException as error:
@@ -1039,12 +1039,10 @@ class NativeWebEvidence:
             self._refuse(run_id, row, "closed", phase=phase, error=error, evidence=evidence)
             raise
         except BaseException as error:
-            with self.lock:
-                turn_matches = _matches_turn(row, turn_id)
-                if turn_matches:
-                    self._refuse(run_id, row, _reason(error, stage), phase=phase, error=error,
-                                 evidence=evidence)
-            if not turn_matches:
+            if not self._refuse(
+                run_id, row, _reason(error, stage), phase=phase, error=error,
+                evidence=evidence, turn_id=turn_id,
+            ):
                 return self._refuse_other_turn(api_mode, phase)
             refusal = self._refusal_response(api_mode)
             try:
@@ -1059,8 +1057,12 @@ class NativeWebEvidence:
                 pass
             return refusal
 
-    def _local_refusal(self, api_mode: str) -> Any:
-        refusal = self._refusal_response(api_mode)
+    def _local_refusal(self, kw: dict[str, Any], next_call: Any, request: Any) -> Any:
+        try:
+            refusal = self._refusal_response(kw.get("api_mode", "chat_completions"))
+        except Exception:
+            # Raising through Hermes would retry the original, unfiltered request.
+            return next_call(request)
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:

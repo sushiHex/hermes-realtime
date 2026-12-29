@@ -65,7 +65,8 @@ reply containing only a thinking block is also passed through. These cases use
 Hermes's own retry budgets. The web-only deadline still applies. The observer ties the
 incomplete reply to the native turn that received it and waits for that turn's final answer.
 A tool call from that turn clears the pending reply. A different turn cannot replace a
-pending reply or a decision bound to a turn through model middleware.
+pending reply or a decision bound to a turn through model middleware. After the observer
+retires the row, independent requests proceed without access to that record.
 If Hermes ends the run with a reply still pending, the host withholds its terminal text as `final_response`,
 including the error Hermes returns when Codex exhausts its retries and any summary Hermes
 produces outside middleware while that reply is pending. Ambiguous Codex phases and empty
