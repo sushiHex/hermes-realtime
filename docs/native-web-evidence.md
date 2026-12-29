@@ -58,7 +58,14 @@ Hermes will go on, the reply is passed on undecided, at most twice in a run (wit
 count too) and only within the presenter's 120 seconds from admission. If Hermes stops there after
 all, the run is `refused` with reason `unobserved`. An empty or cut-off next reply is refused as
 `final_response`. If the check or its setting cannot be read, the reply goes to the presenter.
-Hermes's other reasons for going on after a web-only reply are not followed.
+
+Completed Codex replies containing only validated commentary or reasoning, and text Hermes
+recognizes as a leaked Codex tool call, are passed through for native continuation. A chat
+reply containing only a thinking block after web use is also passed through. These cases use
+Hermes's own retry budgets. The web-only deadline still applies. The observer ties the
+incomplete reply to the native turn that received it and waits for that turn's final answer.
+If Hermes instead ends the run, the host withholds its terminal text as `final_response`,
+including the error Hermes returns when Codex exhausts its retries.
 
 For `no_web` and `mixed_ungrounded` the hash covers the reply as Hermes publishes it: without
 think and tool tags and the whitespace around the text. The observer uses Hermes's own function
@@ -74,9 +81,9 @@ through the passage-backed presenter. The observer binds the decision to the
 SHA-256 of the exact completed output it reads from the status body. Any row retired
 before that read while not yet bound to an output, undecided or refused, is kept
 source-free until it, so a refusal still reports its reason. Nothing previously refused
-is ever delivered this way. A final that Hermes builds outside middleware in a
-no-web run (for example an error text) is delivered `ungrounded` and relies on the
-host's ordinary result-envelope checks, as non-web runs already do.
+is ever delivered this way. With no incomplete reply pending, a final that Hermes builds
+outside middleware in a no-web run (for example an error text) is delivered `ungrounded`
+and relies on the host's ordinary result-envelope checks.
 
 Refusal reasons form a closed set: `binding` (task, run or presentation ownership
 mismatch), `capture` (a web result could not be read), `closed` (stopped, cancelled

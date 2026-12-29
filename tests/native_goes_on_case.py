@@ -116,10 +116,11 @@ def main():
         jobs[name] = {
             "output": output, "ran": before, "late": late,
             "outcome": attestation_outcome(report, observer.generation, run, output),
+            "run_id": run, "report": report,
             "requests": result["api_calls"],
         }
     args.receipt.write_text(json.dumps({
-        "jobs": jobs, "api_mode": agent.api_mode,
+        "jobs": jobs, "api_mode": agent.api_mode, "generation": observer.generation,
         "goes_on": [agent._stall_guards, agent._intent_ack_continuation],
     }), encoding="utf-8")
 

@@ -84,15 +84,21 @@ def _job(presentation: _Presentation | None = None) -> NativeWebEvidence:
 
 async def _reply(
     observer: NativeWebEvidence, response: Any, *, turn: object = "turn-1",
-    api_mode: str = "chat_completions",
+    api_mode: str = "chat_completions", requests: list[object] | None = None,
 ) -> Any:
     """One model request of ``turn`` that brings back ``response`` (a text is a final reply)."""
     if type(response) is str:
         response = _final_response(response)
+
+    def reply(request: object) -> Any:
+        if requests is not None:
+            requests.append(request)
+        return response
+
     return await asyncio.to_thread(
         observer.llm_execution, request={"model": "test"}, provider="test",
         base_url="https://example.com", model="test", api_mode=api_mode, turn_id=turn,
-        next_call=lambda _request: response,
+        next_call=reply,
     )
 
 
@@ -450,3 +456,106 @@ async def test_a_cut_off_reply_is_refused_also_after_a_job_went_on(
     # A refusal is never taken back.
     await _reply(observer, ANSWER)
     assert _outcome(observer, published) == ("refused", "final_response")
+
+
+def _commentary_response() -> Any:
+    return SimpleNamespace(status="completed", output=[SimpleNamespace(
+        type="message", role="assistant", status="completed", phase="commentary",
+        content=[SimpleNamespace(type="output_text", text="Working on it.")],
+    )])
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_reply_requires_a_native_turn_id() -> None:
+    observer = _job()
+    published = await _reply(
+        observer, _commentary_response(), api_mode="codex_responses", turn=None)
+    assert published.output_text == REFUSAL
+    assert _outcome(observer, REFUSAL) == ("refused", "binding")
+
+
+@pytest.mark.asyncio
+async def test_a_pending_turn_cannot_publish_an_unobserved_terminal_reply(capsys: Any) -> None:
+    observer = _job()
+    interim = _commentary_response()
+    assert await _reply(observer, interim, api_mode="codex_responses") is interim
+    assert _outcome(observer, ANSWER) == ("refused", "final_response")
+    assert _outcome(observer, ANSWER) == ("refused", "final_response")
+    [line] = capsys.readouterr().out.splitlines()
+    prefix, body = line.split(" ", 1)
+    assert prefix == "[web-evidence]"
+    assert json.loads(body) == {
+        "category": "refused", "cause": "none", "count": 1, "error_class": "none",
+        "phase": "status", "reason": "final_response", "rendered_detail_length": None,
+        "selected_source_count": None, "stage": "none",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn", [None, "another-turn"])
+async def test_only_the_pending_turn_can_supply_its_final_reply(turn: object) -> None:
+    observer = _job()
+    interim = _commentary_response()
+    assert await _reply(observer, interim, api_mode="codex_responses") is interim
+    final = _commentary_response()
+    final.output[0].phase = "final_answer"
+    final.output[0].content[0].text = ANSWER
+    requests: list[object] = []
+    published = await _reply(
+        observer, final, api_mode="codex_responses", turn=turn, requests=requests)
+    assert requests == []
+    assert published.output_text == REFUSAL
+    assert _outcome(observer, REFUSAL) == ("refused", "binding")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_call", [False, True], ids=["final message", "tool call"])
+async def test_only_the_pending_turn_can_finish_an_already_admitted_reply(tool_call: bool) -> None:
+    observer = _job()
+
+    async def reply(_request: object) -> Any:
+        if tool_call:
+            return SimpleNamespace(status="completed", output=[SimpleNamespace(
+                type="function_call", status="completed", call_id="call_1", name="web_search",
+                arguments='{"query": "late"}',
+            )])
+        final = _commentary_response()
+        final.output[0].phase = "final_answer"
+        return final
+
+    # A competing request was admitted before the incomplete reply arrived.
+    late = observer.llm_execution(
+        request={"model": "test"}, provider="test", base_url="https://example.com",
+        model="test", api_mode="codex_responses", turn_id="another-turn", next_call=reply,
+    )
+    interim = _commentary_response()
+    assert await _reply(observer, interim, api_mode="codex_responses") is interim
+    published = await late
+    assert published.output_text == REFUSAL
+    assert _outcome(observer, REFUSAL) == ("refused", "binding")
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_web_reply_cannot_go_past_the_deadline() -> None:
+    observer = _job()
+    _web_turn(observer)
+    observer.rows[RUN_ID]["deadline"] = 0.0
+    published = await _reply(observer, _commentary_response(), api_mode="codex_responses")
+    assert published.output_text == REFUSAL
+    assert _outcome(observer, REFUSAL) == ("refused", "deadline")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["wrong role", "empty output", "unknown type"])
+async def test_malformed_commentary_is_not_passed_through(shape: str) -> None:
+    observer = _job()
+    malformed = _commentary_response()
+    if shape == "wrong role":
+        malformed.output[0].role = "user"
+    elif shape == "empty output":
+        malformed.output = []
+    else:
+        malformed.output[0].type = "unknown"
+    published = await _reply(observer, malformed, api_mode="codex_responses")
+    assert published.output_text == REFUSAL
+    assert _outcome(observer, REFUSAL) == ("refused", "internal")

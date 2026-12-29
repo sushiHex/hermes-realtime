@@ -11,6 +11,7 @@ import pytest
 
 from tests.integration.test_one_kind_per_job import NO_JOB
 from tests.integration.test_project_reading import document, setting
+from tests.integration.test_web_evidence_contract import _host_terminal
 from tests.test_one_kind_native import model_on_loopback, responses_message, responses_stream
 from tests.test_tool_guard_native import PYTHON, SOURCE, run_process
 
@@ -26,6 +27,11 @@ CUT = {"cut": "This answer stops in the mid"}
 ANNOUNCED = "I found the page. Let me now read it."
 ACKNOWLEDGED = "I'll look at the files in the repository first."
 REFUSAL = '{"error": "policy_refused"}'
+COMMENTARY = {"commentary": "I found something and will check it."}
+REASONING = {"reasoning": "The answer still needs a final message."}
+THINKING = "<think>Read the page before giving a final answer.</think>"
+LEAKED_CALL = 'assistant to=functions.web_extract {"urls":["https://example.com/report"]}'
+NATIVE_INCOMPLETE = "Codex response remained incomplete after 3 continuation attempts"
 # What the model answers in each job, one entry for each request: a call or a final text.
 SCRIPTS = {
     "page": [SEARCH, ANNOUNCED, READ, "The page has it."],
@@ -39,6 +45,13 @@ SCRIPTS = {
     "ended": ["Nothing to look up."],
     "ended-review": ["Nothing to look up."],
     "review": [SEARCH, "Reviewed."],
+    "commentary": [COMMENTARY, "The answer is ready."],
+    "commentary-exhausted": [COMMENTARY] * 3,
+    "commentary-web": [SEARCH, COMMENTARY, READ, "The page has it."],
+    "reasoning": [REASONING, "The answer is ready."],
+    "reasoning-exhausted": [REASONING] * 3,
+    "thinking-web": [SEARCH, THINKING, READ, "The page has it."],
+    "leaked-call-web": [SEARCH, LEAKED_CALL, READ, "The page has it."],
 }
 
 
@@ -67,6 +80,13 @@ def chat_reply(request, reply):
 
 def responses_reply(_request, reply):
     if type(reply) is dict:
+        if "commentary" in reply:
+            return responses_stream(responses_message(reply["commentary"]) | {
+                "phase": "commentary"})
+        if "reasoning" in reply:
+            return responses_stream({
+                "type": "reasoning", "id": "rs_1", "summary": [
+                    {"type": "summary_text", "text": reply["reasoning"]}]})
         return responses_stream(responses_message(reply["cut"]), "incomplete")
     if type(reply) is tuple:
         return responses_stream({
@@ -173,3 +193,46 @@ def test_with_a_project_copy_no_call_runs_after_the_answer(tmp_path):
         assert (job["ran"], job["late"]["ran"]) == ([], []), name
     assert value["jobs"]["ended-review"]["late"]["review"] == REFUSAL
     assert model.given["review"] == len(SCRIPTS["review"])
+
+
+@pytest.mark.asyncio
+async def test_codex_can_continue_without_a_final_message(tmp_path):
+    names = (
+        "commentary", "reasoning", "commentary-exhausted", "reasoning-exhausted",
+        "commentary-web", "leaked-call-web",
+    )
+    value, model = run_jobs(tmp_path, "codex_responses", *names)
+    jobs = value["jobs"]
+    for name in ("commentary", "reasoning"):
+        assert (jobs[name]["output"], jobs[name]["outcome"]) == (
+            "The answer is ready.", ["no_web", None]), name
+    for name in ("commentary-exhausted", "reasoning-exhausted"):
+        # The gateway records this text as completed. The host must withhold it.
+        job = jobs[name]
+        assert (job["output"], job["outcome"]) == (
+            NATIVE_INCOMPLETE, ["refused", "final_response"]), name
+        terminal = await _host_terminal(job["report"], {
+            "object": "hermes.run", "run_id": job["run_id"], "status": "completed",
+            "output": job["output"],
+        }, job["run_id"], value["generation"])
+        assert terminal["event"] == "run.failed"
+        assert "output" not in terminal and NATIVE_INCOMPLETE not in terminal["error"]
+    for name in ("commentary-web", "leaked-call-web"):
+        assert jobs[name]["outcome"] == ["presented", None], name
+        assert PAGE in jobs[name]["output"]
+        assert "The page has it." not in jobs[name]["output"] and "to=functions" not in (
+            jobs[name]["output"])
+        assert jobs[name]["ran"] == ["web_search", "web_extract"]
+    assert model.presented == {"commentary-web": [True], "leaked-call-web": [True]}
+    assert {name: model.given[name] for name in names} == {
+        name: len(SCRIPTS[name]) for name in names}
+
+
+def test_chat_can_continue_after_thinking_only_while_reading_a_page(tmp_path):
+    value, model = run_jobs(tmp_path, "chat_completions", "thinking-web")
+    job = value["jobs"]["thinking-web"]
+    assert job["outcome"] == ["presented", None]
+    assert job["ran"] == ["web_search", "web_extract"]
+    assert PAGE in job["output"] and "The page has it." not in job["output"]
+    assert model.presented == {"thinking-web": [True]}
+    assert model.given["thinking-web"] == len(SCRIPTS["thinking-web"])

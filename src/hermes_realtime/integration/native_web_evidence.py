@@ -68,6 +68,7 @@ _REASONLESS = frozenset({"presented", "no_web", "mixed_ungrounded"})
 # Every withdrawn decision counts too, so this limit can be reached before Hermes's own.
 # That is the safe side: the job then gets an early answer instead of none.
 _MAX_WENT_ON = 2
+_INCOMPLETE_TURN_MISMATCH = object()
 # Fixed error categories raised in this package -> refusal reason. Unlisted errors take
 # the default of the stage that raised them.
 _REASONS = MappingProxyType({
@@ -372,6 +373,29 @@ def _hermes_goes_on(text: str) -> bool:
         return False
 
 
+def _hermes_needs_more_output(text: str, api_mode: str) -> bool:
+    """Recognize draft text that Hermes consumes as incomplete output."""
+    try:
+        if api_mode == "codex_responses":
+            from agent.codex_responses_adapter import (  # type: ignore[import-not-found]
+                _TOOL_CALL_LEAK_PATTERN,
+            )
+
+            return _TOOL_CALL_LEAK_PATTERN.search(text) is not None
+        if re.search(r"<(?:think|thinking|reasoning)>", text, re.IGNORECASE):
+            from agent.agent_runtime_helpers import strip_think_blocks
+
+            stripped = strip_think_blocks(None, text)
+            return type(stripped) is str and not stripped.strip()
+    except Exception:
+        return False
+    return False
+
+
+def _matches_incomplete_turn(pending: object, turn_id: object) -> bool:
+    return pending is None or (type(turn_id) is str and pending == turn_id)
+
+
 def _with_own_tools_only(request: object) -> dict[str, Any]:
     """A copy of the model request that offers only the tools Hermes itself would run.
 
@@ -475,6 +499,8 @@ class NativeWebEvidence:
             # The Hermes turn whose reply decided this row, while that can be taken back.
             "turn": None,
             "went_on": 0,
+            # A known incomplete output needs a subsequent final from the same turn.
+            "incomplete_turn": None,
         }
 
     def _take_back_locked(self, run_id: str, row: dict[str, Any], turn_id: object) -> None:
@@ -805,11 +831,15 @@ class NativeWebEvidence:
             raise RuntimeError("native LLM execution middleware payload invalid")
         if self.one_kind:
             request = _with_own_tools_only(request)
+        turn_id = kw.get("turn_id")
+        turn_matches = True
         try:
             with self.lock:  # The run cannot be retired between the two steps.
                 run_id, row = self.scope()
                 if row is not None:
-                    self._take_back_locked(run_id, row, kw.get("turn_id"))
+                    turn_matches = _matches_incomplete_turn(row["incomplete_turn"], turn_id)
+                    if turn_matches:
+                        self._take_back_locked(run_id, row, turn_id)
         except BaseException as error:
             try:
                 run_id = self._get_run_id()
@@ -836,12 +866,15 @@ class NativeWebEvidence:
                 return refused
         if row is None:
             return next_call(request)
-        try:
-            self.presentation.validate_route(kw)
-        except BaseException as error:
-            with contextlib.suppress(Exception):
-                self._refuse(run_id, row, _reason(error, "route"), phase="route", error=error)
-        result = next_call(request)
+        if turn_matches:
+            try:
+                self.presentation.validate_route(kw)
+            except BaseException as error:
+                with contextlib.suppress(Exception):
+                    self._refuse(run_id, row, _reason(error, "route"), phase="route", error=error)
+            result = next_call(request)
+        else:
+            result = _INCOMPLETE_TURN_MISMATCH
         if inspect.isawaitable(result):
             return self._finish_after_await(run_id, row, result, kw)
         try:
@@ -864,18 +897,48 @@ class NativeWebEvidence:
         evidence: dict[str, Any] | None = None
         try:
             api_mode = kw.get("api_mode", "chat_completions")
-            if _has_tool_calls(response, api_mode):
+            turn_id = kw.get("turn_id")
+            if response is _INCOMPLETE_TURN_MISMATCH:
+                phase = "llm-binding"
+                raise ValueError("web-evidence-binding")
+            try:
+                has_tools = _has_tool_calls(response, api_mode)
+            except ValueError as error:
+                if api_mode != "codex_responses" or error.args not in (
+                    ("responses-no-final-answer",), ("responses-no-message",),
+                ):
+                    raise
+                # The strict parser validated every item. Only a final message is absent.
+                has_tools = False
+                text = ""
+            else:
+                text = "" if has_tools else _terminal_text(response, api_mode)
+            if has_tools:
+                with self.lock:
+                    if not _matches_incomplete_turn(row["incomplete_turn"], turn_id):
+                        raise ValueError("web-evidence-binding")
                 return response
-            text = _terminal_text(response, api_mode)
-            goes_on = _hermes_goes_on(text)  # Outside the lock: it can read a file.
+            incomplete = not text or _hermes_needs_more_output(text, api_mode)
+            goes_on = bool(text) and _hermes_goes_on(text)  # Can read a file.
             published_text = _as_published(text)
             with self.lock:
                 self._assert_current(run_id, row)
                 if row["invalid"]:
                     raise ValueError("web-evidence-capture-refused")
+                if not _matches_incomplete_turn(row["incomplete_turn"], turn_id):
+                    raise ValueError("web-evidence-binding")
+                web_only = row["web_seen"] and not row["other_tool_seen"]
+                if incomplete and (api_mode == "codex_responses" or web_only):
+                    if type(turn_id) is not str or not turn_id:
+                        raise ValueError("web-evidence-binding")
+                    if web_only and time.monotonic() >= row["deadline"]:
+                        raise ValueError("web-evidence-deadline")
+                    row["incomplete_turn"] = turn_id
+                    return response
                 # These two keep their sources until the run is retired: the same turn can
                 # still take the decision back.
                 if row["other_tool_seen"] and row["web_seen"]:
+                    row["incomplete_turn"] = None
                     row["disposition"] = "mixed_ungrounded"
                     row["output_sha256"] = hashlib.sha256(published_text.encode()).hexdigest()
                     row["closed"] = True
@@ -883,6 +946,7 @@ class NativeWebEvidence:
                     self._store_report_locked(run_id, row)
                     return response
                 if not row["web_seen"]:
+                    row["incomplete_turn"] = None
                     row["disposition"] = "no_web"
                     row["output_sha256"] = hashlib.sha256(published_text.encode()).hexdigest()
                     row["closed"] = True
@@ -1071,38 +1135,39 @@ class NativeWebEvidence:
         completed output); a web-only run, which may reach the user only through the
         passage-backed presenter, is refused.
         """
-        marker: str | None = None
-        with self.lock:
-            row = self.rows.get(run_id)
-            if row is None:
-                row = self._unsettled.pop(run_id, None)
+        marker: tuple[str, str] | None = None
+        try:
+            with self.lock:
+                row = self.rows.get(run_id)
                 if row is None:
-                    return self.reports.get(run_id)
-            row["turn"] = None  # The host has read the end, so nothing takes it back.
-            if status == "completed":
-                if row["disposition"] is None:
-                    row["closed"] = True
-                    self._drop_source_locked(row)
-                    # What an observed final would have been without presentation: a
-                    # web-only run may reach the user only through the presenter.
-                    if (type(output) is str and not row.get("presentation_active")
-                            and (not row["web_seen"] or row["other_tool_seen"])):
-                        row["disposition"] = "ungrounded"
-                        row["reason"] = "unobserved"
-                        marker = "ungrounded"
-                    else:
-                        self._refused_locked(row, "unobserved")
-                        marker = "refused"
-                if (type(output) is str and row["output_sha256"] is None
-                        and row["disposition"] in {"ungrounded", "refused"}):
-                    # Bind the decision to this exact terminal output.
-                    row["output_sha256"] = hashlib.sha256(output.encode("utf-8")).hexdigest()
-            report = self._store_report_locked(run_id, row)
-        if marker == "ungrounded":
-            self._marker("ungrounded", "unobserved", "status")
-        elif marker == "refused":
-            self._marker("refused", "unobserved", "status")
-        return report
+                    row = self._unsettled.pop(run_id, None)
+                    if row is None:
+                        return self.reports.get(run_id)
+                row["turn"] = None  # The host has read the end, so nothing takes it back.
+                if status == "completed":
+                    if row["disposition"] is None:
+                        row["closed"] = True
+                        self._drop_source_locked(row)
+                        if row["incomplete_turn"] is not None:
+                            self._refused_locked(row, "final_response")
+                            marker = ("refused", "final_response")
+                        elif (type(output) is str and not row.get("presentation_active")
+                                and (not row["web_seen"] or row["other_tool_seen"])):
+                            row["disposition"] = "ungrounded"
+                            row["reason"] = "unobserved"
+                            marker = ("ungrounded", "unobserved")
+                        else:
+                            # Web-only runs can publish only through the presenter.
+                            self._refused_locked(row, "unobserved")
+                            marker = ("refused", "unobserved")
+                    if (type(output) is str and row["output_sha256"] is None
+                            and row["disposition"] in {"ungrounded", "refused"}):
+                        # Bind the decision to this exact terminal output.
+                        row["output_sha256"] = hashlib.sha256(output.encode("utf-8")).hexdigest()
+                return self._store_report_locked(run_id, row)
+        finally:
+            if marker is not None:
+                self._marker(*marker, "status")
 
     def _store_report_locked(self, run_id: str, row: dict[str, Any]) -> str:
         report = self._report(run_id, row)
