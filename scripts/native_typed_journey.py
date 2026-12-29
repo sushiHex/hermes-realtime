@@ -1903,13 +1903,14 @@ class Journey:
             inputWindowAudioFrames=input_frames, inputWindowAudioMs=input_ms,
         )
         _, row = self._require_first_utterance(trace, receipt)
-        receipt["voiceTimingMs"] = trace.voice_timing()
         receipt["pairCompleted"] = row["completed"] and not row["interrupted"]
         require(receipt["pairCompleted"], "journey_speak_turn_incomplete")
         require(set(tracker.tasks) == before_tasks and self.admissions == before_runs,
                 "journey_followup_dispatched")
         require(not voice.meter.ambiguous, "journey_speak_audio_track")
         require(agent_ms >= _SPEAK_MIN_AUDIO_MS, "journey_speak_no_audio")
+        if (timing := trace.voice_timing()) is not None:
+            receipt["voiceTimingMs"] = timing
 
     def _require_task_dispatch(
         self, trace: TaskSpeakTrace, receipt: dict[str, Any],
