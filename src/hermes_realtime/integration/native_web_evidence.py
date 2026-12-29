@@ -863,9 +863,6 @@ class NativeWebEvidence:
         if row is None:
             return next_call(request)
         if not turn_matches:
-            with contextlib.suppress(Exception):
-                self._marker(
-                    "refused", "binding", "llm-binding", ValueError("web-evidence-binding"))
             return self._local_refusal(kw, next_call, request)
         try:
             self.presentation.validate_route(kw)
@@ -1063,6 +1060,10 @@ class NativeWebEvidence:
         except Exception:
             # Raising through Hermes would retry the original, unfiltered request.
             return next_call(request)
+        finally:
+            with contextlib.suppress(Exception):
+                self._marker(
+                    "refused", "binding", "llm-binding", ValueError("web-evidence-binding"))
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:

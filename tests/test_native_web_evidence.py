@@ -1241,7 +1241,7 @@ def _final_turn(observer: NativeWebEvidence, response: Any) -> Any:
 @pytest.mark.parametrize("threaded", [False, True], ids=["async caller", "sync caller"])
 @pytest.mark.parametrize("retired", [False, True])
 async def test_late_model_request_preserves_finished_run_report(
-    monkeypatch: Any, threaded: bool, retired: bool,
+    monkeypatch: Any, threaded: bool, retired: bool, capsys: Any,
 ) -> None:
     _install_fake_openai_models(monkeypatch)
     observer = _observer()
@@ -1260,6 +1260,7 @@ async def test_late_model_request_preserves_finished_run_report(
         with observer.lock:
             observer._retire_locked()
         assert RUN_ID not in observer.rows
+    capsys.readouterr()
     late = _tool_call_response()
     if retired:
         # The independent review has no row through which to change the job.
@@ -1269,7 +1270,17 @@ async def test_late_model_request_preserves_finished_run_report(
     else:
         returned = await _final_turn(observer, late)
 
-    if not retired:
+    lines = capsys.readouterr().out.splitlines()
+    if retired:
+        assert lines == []
+    else:
+        [line] = lines
+        prefix, body = line.split(" ", 1)
+        assert prefix == "[web-evidence]"
+        marker = json.loads(body)
+        assert (marker["category"], marker["reason"], marker["phase"]) == (
+            "refused", "binding", "llm-binding",
+        )
         assert returned.choices[0].message.content == '{"error": "policy_refused"}'
     assert row["invalid"] is False
     assert row["disposition"] == "no_web"
