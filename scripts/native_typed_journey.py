@@ -230,7 +230,7 @@ def _load_clip(path: Path, sha256: str) -> tuple[tuple[bytes, ...], int, int]:
 
 
 class SpeakTrace:
-    """In-memory evidence of one synthetic-microphone step. Only booleans and counts leave it."""
+    """In-memory evidence of one synthetic-microphone step. Only bounded metadata leaves it."""
 
     def __init__(self, prior: frozenset[tuple[str, int]], expected: tuple[str, ...],
                  incarnation: int) -> None:
@@ -240,6 +240,7 @@ class SpeakTrace:
         self.ended: int | None = None
         self.final_count = 0
         self.first_final: tuple[int, bool] | None = None
+        self.timing: list[tuple[str, float]] = []
         self.unbound = 0
         self.pairs: dict[tuple[str, int], dict[str, Any]] = {}
 
@@ -275,6 +276,18 @@ class SpeakTrace:
                 record["completed"] = True
             elif kind == "assistant_turn_interrupted":
                 record["interrupted"] = True
+
+    def voice_timing(self) -> dict[str, float] | None:
+        """Only after the step has established one user final and one new response pair."""
+        if [name for name, _ in self.timing] != [
+            "speech_ended", "transcript_final", "first_foreground_token", "first_playable_audio",
+        ]:
+            return None
+        end, final, token, audio = (clock for _, clock in self.timing)
+        if not end <= final <= token <= audio:
+            return None
+        return {"endToTranscript": final - end, "transcriptToToken": token - final,
+                "tokenToPlayable": audio - token, "endToPlayable": audio - end}
 
     def terminal(self) -> bool:
         return any(row["completed"] or row["interrupted"] for row in self.pairs.values())
@@ -1225,6 +1238,12 @@ class EventTracker:
                 self.speak.observe(kind, data, seq, pair if valid_pair else None,
                                    server_clock=event.monotonic_ms)
             elif self.speak is not None:
+                # A fifth mark invalidates the sample. Never retain text or unbounded events.
+                if (type(self.speak) is SpeakTrace and len(self.speak.timing) < 5
+                        and (kind in {"speech_ended", "first_foreground_token",
+                                      "first_playable_audio"}
+                             or (kind == "transcript_final" and data.get("role") == "user"))):
+                    self.speak.timing.append((kind, event.monotonic_ms))
                 self.speak.observe(kind, data, seq, pair if valid_pair else None)
             if self.current is None:
                 if valid_pair:
@@ -1849,7 +1868,7 @@ class Journey:
         Microphone input emits no typed admission, so attribution is strict instead: a quiet
         start, one user final with the exact words, one new foreground pair bound by its
         first token after that final, that completes, and worker audio inside its window.
-        Anything ambiguous fails. The receipt keeps booleans and counts only.
+        Anything ambiguous fails. The receipt keeps bounded diagnostics and optional server timings.
         """
         voice, tracker = self.voice, self.tracker
         require(voice is not None, "journey_speak_unavailable")
@@ -1890,6 +1909,8 @@ class Journey:
                 "journey_followup_dispatched")
         require(not voice.meter.ambiguous, "journey_speak_audio_track")
         require(agent_ms >= _SPEAK_MIN_AUDIO_MS, "journey_speak_no_audio")
+        if (timing := trace.voice_timing()) is not None:
+            receipt["voiceTimingMs"] = timing
 
     def _require_task_dispatch(
         self, trace: TaskSpeakTrace, receipt: dict[str, Any],
@@ -2676,8 +2697,11 @@ def main(argv: list[str] | None = None) -> int:
         if _journal_read_denials:
             receipt["journalReadDenials"] = _journal_read_denials
         raw = json.dumps(receipt, sort_keys=True)
+        if len(raw) > 65_536 and type(receipt.get("speak")) is dict:
+            receipt["speak"].pop("voiceTimingMs", None)
+            raw = json.dumps(receipt, sort_keys=True)
         if len(raw) > 65_536 and "diagnostics" in receipt:
-            # Diagnosis is the most optional evidence: it goes first, never the verdict.
+            # Drop diagnostics after optional voice timing, preserving the verdict.
             receipt.pop("diagnostics")
             raw = json.dumps(receipt, sort_keys=True)
         if len(raw) > 65_536 and type(receipt.get("turns")) is list:

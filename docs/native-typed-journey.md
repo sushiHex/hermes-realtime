@@ -164,7 +164,7 @@ synchronously before cleanup acts, so nothing optional can delay or skip mandato
 cleanup. Diagnostics perform no native I/O: the native category is the one
 `collect()` already retained for that task, or null meaning "not read; collect()
 did not run". Cleanup's own later collection does not change the snapshot. No
-tuple, ID or text is recorded, and `diagnostics` is dropped first if it would
+tuple, ID or text is recorded, and `diagnostics` is dropped after voice timing if it would
 overflow the receipt.
 
 When the existing failure handler catches an `OSError`, its receipt may include
@@ -231,7 +231,14 @@ only a completed preceding typed step's observation state (so the microphone fin
 also checked as that step's typed input) and keeps seen identities, admissions, task
 baselines and sequence authority; a typed turn still active is rejected
 (`journey_speak_previous_turn_active`), never erased.
-Client and server clocks are never mixed; the step computes no latency.
+For a completed `speak`, `voiceTimingMs` measures three adjacent intervals on the
+server clock, from `speech_ended` through the user final and first foreground token
+to first playable audio. The fourth interval measures the total directly. The start
+is the detector endpoint and the end is the transport play call. This excludes
+physical endpointing delay and speaker playback. Token to playable includes waiting
+for enough text to synthesize. Missing, repeated, out-of-order
+or regressing markers leave timing unavailable without changing the verdict.
+Optional timings are dropped first if the receipt would overflow.
 
 Microphone input emits no `typed_input_admitted`, so the step is attributed strictly.
 It passes only when the session starts quiet (no active task, no open foreground turn,
@@ -240,7 +247,7 @@ new user `transcript_final` whose lowercased, punctuation-stripped words equal t
 fixture's, exactly one new foreground pair bound by `first_foreground_token` after that
 final and completed, no new task, and non-silent worker audio inside that response
 window. More than one final, an unbound or concurrent turn, a missing pair or no audio
-fails. The receipt's `speak` object holds booleans and counts only: no transcript text,
+fails. The receipt's `speak` object holds only bounded metadata, including optional durations. No transcript text,
 identity or audio.
 
 ### `speak_barge`
@@ -477,6 +484,25 @@ echo cancellation. It does not prove source-attributed microphone qualification 
 naturalness of the conversation.
 
 Offline checks: `uv run pytest -q tests/test_native_typed_journey.py`.
+
+### Repeat the synthetic benchmark
+
+Use only disposable sessions. The client closes its session and the turns can
+enter history. Run these as separate scenarios with fresh receipts in this order.
+Use the invocation above first offline, then with `--execute` on an idle copy.
+Each microphone case uses the same JSON shape as the first row.
+
+| Scenario | Steps | Check alongside timing |
+| --- | --- | --- |
+| Greeting | `{"version":1,"steps":[{"label":"hello","kind":"speak"}]}` | Exact transcript, one completed reply and received audio |
+| Interruption | `speak_barge` | Recognized Stop, silence and no fresh reply. Record a target ending early as inconclusive |
+| Delegation | `speak_task` | One spoken start and cancellation. Early completion is inconclusive |
+| Confirmation | `speak_confirm_cancel` | Two typed starts, then spoken confirmation |
+| Recall | Typed example above, with a fixed harmless objective | No second dispatch. Check answer accuracy separately |
+
+Keep every attempt. Compare the greeting's `voiceTimingMs` separately from typed
+`firstPlayableAudioMs` and receiver-side Stop measurements. Report sample counts,
+median and p95 per interval. Check `completedGreetingsWithoutTiming` for missing samples. Never add percentiles. These measurements are descriptive.
 
 ### Compare voice runs
 

@@ -2410,7 +2410,12 @@ def speak(journey, seconds=5):
 
 def passing_speak(tmp_path, monkeypatch, **overrides):
     kwargs = {"audio_at": {4: 6}} | overrides.pop("kwargs", {})
-    journey = speak_journey(tmp_path, monkeypatch, speak_flow(**overrides), **kwargs)
+    flow = speak_flow(**overrides)
+    if overrides.get("vad", True):
+        flow[2].insert(1, ("speech_ended", {}))
+    for batch in flow[3:-1]:
+        batch.append(("first_playable_audio", batch[0][1]))
+    journey = speak_journey(tmp_path, monkeypatch, flow, **kwargs)
     return journey
 
 
@@ -2449,7 +2454,12 @@ def test_speak_receipt_is_metadata_only(tmp_path, monkeypatch):
     raw = json.dumps(journey.speak_receipt)
     for private in ("hello", "speak_turn", "can you hear"):
         assert private not in raw.lower()
-    assert all(type(value) in {bool, int, str} for value in journey.speak_receipt.values())
+    metadata = journey.speak_receipt.copy()
+    timings = metadata.pop("voiceTimingMs")
+    assert set(timings) == {"endToTranscript", "transcriptToToken", "tokenToPlayable",
+                            "endToPlayable"}
+    assert all(type(value) in {int, float} for value in timings.values())
+    assert all(type(value) in {bool, int, str} for value in metadata.values())
 
 
 @pytest.mark.parametrize("text", ["Hello, can you hear you?", "Hello can you hear me please",
@@ -2692,7 +2702,7 @@ def test_measurement_windows_only_advance(tmp_path, monkeypatch):
         meter.advance("response")
 
 
-def test_speak_never_reads_server_monotonic_values(tmp_path, monkeypatch):
+def test_speak_bad_clock_preserves_verdict_and_client_audio(tmp_path, monkeypatch):
     journey = passing_speak(tmp_path, monkeypatch)
     inner = journey.request
 
@@ -2704,6 +2714,9 @@ def test_speak_never_reads_server_monotonic_values(tmp_path, monkeypatch):
 
     journey.request = request
     speak(journey)
+    assert journey.speak_receipt["agentAudioMs"] == 60
+    assert journey.speak_receipt["pairCompleted"] is True
+    assert "voiceTimingMs" not in journey.speak_receipt
     timings = {"agentAudioMs", "inputWindowAudioMs", "quietGateMs"}
     assert not any("ms" in key.lower() and key not in timings
                    for key in journey.speak_receipt)
@@ -6038,3 +6051,43 @@ def test_recall_fails_closed_when_no_announcement_reaches_a_terminal(tmp_path, m
     assert journey.announcements["steps"]["recall"] == {
         "terminal": None, "deliveredSegments": 0, "totalSegments": 0, "turns": 1,
     }
+
+
+@pytest.mark.parametrize("case", ["valid", "missing", "duplicate", "reversed"])
+def test_voice_timing_needs_one_ordered_server_sample(tmp_path, monkeypatch, case):
+    batches = speak_flow()
+    batches[2].insert(1, ("speech_ended", {}))
+    if case == "duplicate":
+        batches[2].insert(1, ("speech_ended", {}))
+    if case != "missing":
+        batches[3].insert(0 if case == "reversed" else 2, ("first_playable_audio", SPEAK_PAIR))
+    journey = speak_journey(tmp_path, monkeypatch, batches, audio_at={4: 6})
+    speak(journey)
+    assert journey.speak_receipt.get("voiceTimingMs") == ({
+        "endToTranscript": 2, "transcriptToToken": 1, "tokenToPlayable": 2,
+        "endToPlayable": 5,
+    } if case == "valid" else None)
+
+
+def test_voice_timing_never_displaces_existing_evidence(tmp_path, monkeypatch, capsys):
+    import scripts.native_typed_journey as client
+    _, receipt, argv = os_error_options(tmp_path)
+    baseline = {"version": 1, "outcome": "completed", "executed": True,
+                "stepCount": 1, "speak": {"pairCompleted": True}, "diagnostics": {}, "pad": ""}
+    baseline["pad"] = "x" * (65536 - len(json.dumps(baseline, sort_keys=True)))
+
+    async def execute(options, steps, result):
+        result.update(baseline, speak=dict(baseline["speak"], voiceTimingMs={"endToPlayable": 5}))
+
+    monkeypatch.setattr(client, "execute", execute)
+    assert client.main([*argv, "--execute"]) == 0
+    assert json.loads(receipt.read_text()) == baseline
+    capsys.readouterr()
+
+
+def test_voice_timing_omits_clock_regressions():
+    from scripts.native_typed_journey import SpeakTrace
+    trace = SpeakTrace(frozenset(), (), 1)
+    trace.timing = [("speech_ended", 3), ("transcript_final", 5),
+                    ("first_foreground_token", 4), ("first_playable_audio", 7)]
+    assert trace.voice_timing() is None
