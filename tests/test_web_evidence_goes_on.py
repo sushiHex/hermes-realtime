@@ -210,7 +210,10 @@ async def test_a_search_whose_answer_was_not_observed_is_refused_after_a_first_r
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("turn", ["turn-2", None, 1, "missing"])
-async def test_only_a_request_of_the_same_turn_takes_a_decision_back(turn: object) -> None:
+async def test_only_a_request_of_the_same_turn_takes_a_decision_back(
+    turn: object, monkeypatch: Any,
+) -> None:
+    _install_fake_openai_models(monkeypatch)
     observer = _job()
     await _reply(observer, FIRST, turn=None if turn == "missing" else "turn-1")
     before = observer.reports[RUN_ID]
@@ -603,3 +606,38 @@ async def test_malformed_commentary_is_not_passed_through(shape: str) -> None:
     published = await _reply(observer, malformed, api_mode="codex_responses")
     assert published.output_text == REFUSAL
     assert _outcome(observer, REFUSAL) == ("refused", "internal")
+
+@pytest.mark.asyncio
+async def test_tool_call_ends_pending_reply_before_hermes_summary() -> None:
+    observer = _job()
+    await _reply(observer, _commentary_response(), api_mode="codex_responses")
+    call = _tool_call_response()
+    assert await _reply(observer, call) is call
+    assert _outcome(observer, ANSWER) == ("ungrounded", "unobserved")
+
+
+@pytest.mark.asyncio
+async def test_review_cannot_replace_presented_answer(monkeypatch: Any) -> None:
+    _install_fake_openai_models(monkeypatch)
+    observer = _job(_Presentation())
+    await _reply(observer, _commentary_response(), api_mode="codex_responses")
+    _web_turn(observer)
+    published = _text(await _reply(observer, ANSWER))
+    requests: list[object] = []
+    await _reply(observer, FIRST, turn="review", requests=requests)
+    assert _outcome(observer, published) == ("presented", None)
+    assert requests == []
+
+@pytest.mark.asyncio
+async def test_review_already_in_flight_cannot_replace_answer(monkeypatch: Any) -> None:
+    _install_fake_openai_models(monkeypatch)
+    observer = _job(_Presentation())
+    _web_turn(observer)
+    late = observer.llm_execution(
+        request={"model": "test"}, provider="test", base_url="https://example.com",
+        model="test", api_mode="chat_completions", turn_id="review",
+        next_call=lambda _: _final_response(FIRST),
+    )
+    published = _text(await _reply(observer, ANSWER))
+    assert _text(await late) == REFUSAL
+    assert _outcome(observer, published) == ("presented", None)
