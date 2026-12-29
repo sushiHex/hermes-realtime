@@ -41,3 +41,14 @@ def test_ordinary_speech_and_refused_stops_are_visible():
     assert report["refusedStopFromWordEndMs"]["median"] == 3000
     assert report["bargeCompleted"] == 0
     assert report["confirmCancelCompleted"] == 0
+
+
+def test_voice_timing_keeps_missing_and_refused_out_of_the_distribution():
+    sample = {"endToTranscript": 10, "transcriptToToken": 90,
+              "tokenToPlayable": 30, "endToPlayable": 130}
+    base = {"version": 1, "executed": True, "outcome": "completed"}
+    report = summarize([dict(base, speak={"voiceTimingMs": sample}),
+                        dict(base, speak={}),
+                        dict(base, speak={"voiceTimingMs": sample}, outcome="refused")])
+    assert report["voiceTimingMs"]["endToPlayable"] == {"n": 1, "median": 130, "p95": 130}
+    assert summarize([base])["voiceTimingMs"]["endToPlayable"] is None

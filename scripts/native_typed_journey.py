@@ -240,6 +240,7 @@ class SpeakTrace:
         self.ended: int | None = None
         self.final_count = 0
         self.first_final: tuple[int, bool] | None = None
+        self.timing: list[tuple[str, float]] = []
         self.unbound = 0
         self.pairs: dict[tuple[str, int], dict[str, Any]] = {}
 
@@ -275,6 +276,18 @@ class SpeakTrace:
                 record["completed"] = True
             elif kind == "assistant_turn_interrupted":
                 record["interrupted"] = True
+
+    def voice_timing(self) -> dict[str, float] | None:
+        """Only after the step has established one user final and one new response pair."""
+        if [name for name, _ in self.timing] != [
+            "speech_ended", "transcript_final", "first_foreground_token", "first_playable_audio",
+        ]:
+            return None
+        end, final, token, audio = (clock for _, clock in self.timing)
+        if not end <= final <= token <= audio:
+            return None
+        return {"endToTranscript": final - end, "transcriptToToken": token - final,
+                "tokenToPlayable": audio - token, "endToPlayable": audio - end}
 
     def terminal(self) -> bool:
         return any(row["completed"] or row["interrupted"] for row in self.pairs.values())
@@ -1225,6 +1238,12 @@ class EventTracker:
                 self.speak.observe(kind, data, seq, pair if valid_pair else None,
                                    server_clock=event.monotonic_ms)
             elif self.speak is not None:
+                # A fifth mark invalidates the sample. Never retain text or unbounded events.
+                if (type(self.speak) is SpeakTrace and len(self.speak.timing) < 5
+                        and (kind in {"speech_ended", "first_foreground_token",
+                                      "first_playable_audio"}
+                             or (kind == "transcript_final" and data.get("role") == "user"))):
+                    self.speak.timing.append((kind, event.monotonic_ms))
                 self.speak.observe(kind, data, seq, pair if valid_pair else None)
             if self.current is None:
                 if valid_pair:
@@ -1849,7 +1868,7 @@ class Journey:
         Microphone input emits no typed admission, so attribution is strict instead: a quiet
         start, one user final with the exact words, one new foreground pair bound by its
         first token after that final, that completes, and worker audio inside its window.
-        Anything ambiguous fails. The receipt keeps booleans and counts only.
+        Anything ambiguous fails. The receipt keeps bounded diagnostics and optional server timings.
         """
         voice, tracker = self.voice, self.tracker
         require(voice is not None, "journey_speak_unavailable")
@@ -1884,6 +1903,7 @@ class Journey:
             inputWindowAudioFrames=input_frames, inputWindowAudioMs=input_ms,
         )
         _, row = self._require_first_utterance(trace, receipt)
+        receipt["voiceTimingMs"] = trace.voice_timing()
         receipt["pairCompleted"] = row["completed"] and not row["interrupted"]
         require(receipt["pairCompleted"], "journey_speak_turn_incomplete")
         require(set(tracker.tasks) == before_tasks and self.admissions == before_runs,
@@ -2676,6 +2696,9 @@ def main(argv: list[str] | None = None) -> int:
         if _journal_read_denials:
             receipt["journalReadDenials"] = _journal_read_denials
         raw = json.dumps(receipt, sort_keys=True)
+        if len(raw) > 65_536 and type(receipt.get("speak")) is dict:
+            receipt["speak"].pop("voiceTimingMs", None)
+            raw = json.dumps(receipt, sort_keys=True)
         if len(raw) > 65_536 and "diagnostics" in receipt:
             # Diagnosis is the most optional evidence: it goes first, never the verdict.
             receipt.pop("diagnostics")

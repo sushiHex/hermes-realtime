@@ -6038,3 +6038,43 @@ def test_recall_fails_closed_when_no_announcement_reaches_a_terminal(tmp_path, m
     assert journey.announcements["steps"]["recall"] == {
         "terminal": None, "deliveredSegments": 0, "totalSegments": 0, "turns": 1,
     }
+
+
+@pytest.mark.parametrize("case", ["valid", "missing", "duplicate", "reversed"])
+def test_voice_timing_needs_one_ordered_server_sample(tmp_path, monkeypatch, case):
+    batches = speak_flow()
+    batches[2].insert(1, ("speech_ended", {}))
+    if case == "duplicate":
+        batches[2].insert(1, ("speech_ended", {}))
+    if case != "missing":
+        batches[3].insert(0 if case == "reversed" else 2, ("first_playable_audio", SPEAK_PAIR))
+    journey = speak_journey(tmp_path, monkeypatch, batches, audio_at={4: 6})
+    speak(journey)
+    assert journey.speak_receipt.get("voiceTimingMs") == ({
+        "endToTranscript": 2, "transcriptToToken": 1, "tokenToPlayable": 2,
+        "endToPlayable": 5,
+    } if case == "valid" else None)
+
+
+def test_voice_timing_never_displaces_existing_evidence(tmp_path, monkeypatch, capsys):
+    import scripts.native_typed_journey as client
+    _, receipt, argv = os_error_options(tmp_path)
+    baseline = {"version": 1, "outcome": "completed", "executed": True,
+                "stepCount": 1, "speak": {"pairCompleted": True}, "diagnostics": {}, "pad": ""}
+    baseline["pad"] = "x" * (65536 - len(json.dumps(baseline, sort_keys=True)))
+
+    async def execute(options, steps, result):
+        result.update(baseline, speak=dict(baseline["speak"], voiceTimingMs={"endToPlayable": 5}))
+
+    monkeypatch.setattr(client, "execute", execute)
+    assert client.main([*argv, "--execute"]) == 0
+    assert json.loads(receipt.read_text()) == baseline
+    capsys.readouterr()
+
+
+def test_voice_timing_omits_clock_regressions():
+    from scripts.native_typed_journey import SpeakTrace
+    trace = SpeakTrace(frozenset(), (), 1)
+    trace.timing = [("speech_ended", 3), ("transcript_final", 5),
+                    ("first_foreground_token", 4), ("first_playable_audio", 7)]
+    assert trace.voice_timing() is None
