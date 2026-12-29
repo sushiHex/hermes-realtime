@@ -441,6 +441,7 @@ async def test_the_model_is_never_offered_a_tool_its_provider_runs(monkeypatch, 
         await hermes.reply(_final_response("Done."))
         monkeypatch.setattr(hermes.observer, "_refusal_response", lambda _: 1 // 0)
     if state == "lost":
+        _install_fake_openai_models(monkeypatch)
         hermes.observer.adapter._active_run_tasks.clear()
     if state == "other route":
         monkeypatch.setattr(hermes.observer.presentation, "validate_route", lambda _: 1 // 0)
