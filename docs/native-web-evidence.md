@@ -61,11 +61,13 @@ all, the run is `refused` with reason `unobserved`. An empty or cut-off next rep
 
 Completed Codex replies containing only validated commentary or reasoning, and text Hermes
 recognizes as a leaked Codex tool call, are passed through for native continuation. A chat
-reply containing only a thinking block after web use is also passed through. These cases use
+reply containing only a thinking block is also passed through. These cases use
 Hermes's own retry budgets. The web-only deadline still applies. The observer ties the
 incomplete reply to the native turn that received it and waits for that turn's final answer.
 If Hermes instead ends the run, the host withholds its terminal text as `final_response`,
-including the error Hermes returns when Codex exhausts its retries.
+including the error Hermes returns when Codex exhausts its retries and any summary Hermes
+produces outside middleware while that reply is pending. Ambiguous Codex phases and empty
+chat replies are refused. The Ollama/GLM stop heuristic is outside this continuation check.
 
 For `no_web` and `mixed_ungrounded` the hash covers the reply as Hermes publishes it: without
 think and tool tags and the whitespace around the text. The observer uses Hermes's own function

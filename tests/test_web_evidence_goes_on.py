@@ -140,12 +140,19 @@ async def test_a_reply_that_hermes_tidies_is_attested_as_published(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mixed", [False, True], ids=["no web", "mixed"])
 async def test_a_reply_that_hermes_would_empty_is_never_attested_as_empty(
-    monkeypatch: Any,
+    monkeypatch: Any, mixed: bool,
 ) -> None:
     _hermes(monkeypatch)
     observer = _job()
-    await _reply(observer, "<think>Fine.</think>")
+    if mixed:
+        _web_turn(observer)
+        _other_turn(observer)
+    reasoning = "<think>Fine.</think>"
+    assert _text(await _reply(observer, reasoning)) == reasoning
+    assert RUN_ID not in observer.reports
+    assert _outcome(observer, reasoning) == ("refused", "final_response")
     assert not attestation_valid(observer.reports[RUN_ID], GENERATION, RUN_ID, "")
 
 
@@ -505,20 +512,23 @@ async def test_only_the_pending_turn_can_supply_its_final_reply(turn: object) ->
         observer, final, api_mode="codex_responses", turn=turn, requests=requests)
     assert requests == []
     assert published.output_text == REFUSAL
-    assert _outcome(observer, REFUSAL) == ("refused", "binding")
+    assert await _reply(observer, final, api_mode="codex_responses") is final
+    assert _outcome(observer, ANSWER) == ("no_web", None)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_call", [False, True], ids=["final message", "tool call"])
-async def test_only_the_pending_turn_can_finish_an_already_admitted_reply(tool_call: bool) -> None:
+@pytest.mark.parametrize("kind", ["final", "tool", "malformed"])
+async def test_only_the_pending_turn_can_finish_an_already_admitted_reply(kind: str) -> None:
     observer = _job()
 
     async def reply(_request: object) -> Any:
-        if tool_call:
+        if kind == "tool":
             return SimpleNamespace(status="completed", output=[SimpleNamespace(
                 type="function_call", status="completed", call_id="call_1", name="web_search",
                 arguments='{"query": "late"}',
             )])
+        if kind == "malformed":
+            return SimpleNamespace(status="completed", output=[])
         final = _commentary_response()
         final.output[0].phase = "final_answer"
         return final
@@ -532,7 +542,37 @@ async def test_only_the_pending_turn_can_finish_an_already_admitted_reply(tool_c
     assert await _reply(observer, interim, api_mode="codex_responses") is interim
     published = await late
     assert published.output_text == REFUSAL
-    assert _outcome(observer, REFUSAL) == ("refused", "binding")
+    final = _commentary_response()
+    final.output[0].phase = "final_answer"
+    final.output[0].content[0].text = ANSWER
+    assert await _reply(observer, final, api_mode="codex_responses") is final
+    assert _outcome(observer, ANSWER) == ("no_web", None)
+
+
+@pytest.mark.asyncio
+async def test_a_pending_turn_cannot_be_taken_over_while_presentation_runs(
+    monkeypatch: Any,
+) -> None:
+    _hermes(monkeypatch)
+    _install_fake_openai_models(monkeypatch)
+    presentation = _Presentation()
+    presentation.started = threading.Event()
+    presentation.release = threading.Event()
+    observer = _job(presentation)
+    _web_turn(observer)
+    # Before another turn establishes ownership, an earlier reply starts a presenter call.
+    late = asyncio.create_task(_reply(observer, FIRST, turn="another-turn"))
+    try:
+        assert await asyncio.to_thread(presentation.started.wait, 5)
+        interim = _final_response("<think>Fine.</think>")
+        assert await _reply(observer, interim) is interim
+    finally:
+        presentation.release.set()
+        published = await late
+    assert _text(published) == REFUSAL
+    assert RUN_ID not in observer.reports
+    published = await _reply(observer, ANSWER)
+    assert _outcome(observer, _text(published)) == ("presented", None)
 
 
 @pytest.mark.asyncio
@@ -546,7 +586,7 @@ async def test_an_incomplete_web_reply_cannot_go_past_the_deadline() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("shape", ["wrong role", "empty output", "unknown type"])
+@pytest.mark.parametrize("shape", ["wrong role", "empty output", "unknown type", "ambiguous phase"])
 async def test_malformed_commentary_is_not_passed_through(shape: str) -> None:
     observer = _job()
     malformed = _commentary_response()
@@ -554,8 +594,12 @@ async def test_malformed_commentary_is_not_passed_through(shape: str) -> None:
         malformed.output[0].role = "user"
     elif shape == "empty output":
         malformed.output = []
-    else:
+    elif shape == "unknown type":
         malformed.output[0].type = "unknown"
+    else:
+        final = _commentary_response().output[0]
+        final.phase = None
+        malformed.output.append(final)
     published = await _reply(observer, malformed, api_mode="codex_responses")
     assert published.output_text == REFUSAL
     assert _outcome(observer, REFUSAL) == ("refused", "internal")

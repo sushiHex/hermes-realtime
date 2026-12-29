@@ -68,7 +68,6 @@ _REASONLESS = frozenset({"presented", "no_web", "mixed_ungrounded"})
 # Every withdrawn decision counts too, so this limit can be reached before Hermes's own.
 # That is the safe side: the job then gets an early answer instead of none.
 _MAX_WENT_ON = 2
-_INCOMPLETE_TURN_MISMATCH = object()
 # Fixed error categories raised in this package -> refusal reason. Unlisted errors take
 # the default of the stage that raised them.
 _REASONS = MappingProxyType({
@@ -394,6 +393,10 @@ def _hermes_needs_more_output(text: str, api_mode: str) -> bool:
 
 def _matches_incomplete_turn(pending: object, turn_id: object) -> bool:
     return pending is None or (type(turn_id) is str and pending == turn_id)
+
+
+class _IncompleteTurnMismatch(Exception):
+    pass
 
 
 def _with_own_tools_only(request: object) -> dict[str, Any]:
@@ -860,15 +863,15 @@ class NativeWebEvidence:
             if retired:
                 return self._local_refusal(kw.get("api_mode", "chat_completions"))
             return next_call(request)
-        if turn_matches:
-            try:
-                self.presentation.validate_route(kw)
-            except BaseException as error:
-                with contextlib.suppress(Exception):
-                    self._refuse(run_id, row, _reason(error, "route"), phase="route", error=error)
-            result = next_call(request)
-        else:
-            result = _INCOMPLETE_TURN_MISMATCH
+        if not turn_matches:
+            return self._refuse_incomplete_turn(
+                kw.get("api_mode", "chat_completions"), "llm-binding")
+        try:
+            self.presentation.validate_route(kw)
+        except BaseException as error:
+            with contextlib.suppress(Exception):
+                self._refuse(run_id, row, _reason(error, "route"), phase="route", error=error)
+        result = next_call(request)
         if inspect.isawaitable(result):
             return self._finish_after_await(run_id, row, result, kw)
         try:
@@ -889,12 +892,9 @@ class NativeWebEvidence:
         stage = "internal"
         phase = "final"
         evidence: dict[str, Any] | None = None
+        api_mode = kw.get("api_mode", "chat_completions")
+        turn_id = kw.get("turn_id")
         try:
-            api_mode = kw.get("api_mode", "chat_completions")
-            turn_id = kw.get("turn_id")
-            if response is _INCOMPLETE_TURN_MISMATCH:
-                phase = "llm-binding"
-                raise ValueError("web-evidence-binding")
             try:
                 has_tools = _has_tool_calls(response, api_mode)
             except ValueError as error:
@@ -910,19 +910,19 @@ class NativeWebEvidence:
             if has_tools:
                 with self.lock:
                     if not _matches_incomplete_turn(row["incomplete_turn"], turn_id):
-                        raise ValueError("web-evidence-binding")
+                        raise _IncompleteTurnMismatch
                 return response
             incomplete = not text or _hermes_needs_more_output(text, api_mode)
             goes_on = bool(text) and _hermes_goes_on(text)  # Can read a file.
             published_text = _as_published(text)
             with self.lock:
+                if not _matches_incomplete_turn(row["incomplete_turn"], turn_id):
+                    raise _IncompleteTurnMismatch
                 self._assert_current(run_id, row)
                 if row["invalid"]:
                     raise ValueError("web-evidence-capture-refused")
-                if not _matches_incomplete_turn(row["incomplete_turn"], turn_id):
-                    raise ValueError("web-evidence-binding")
                 web_only = row["web_seen"] and not row["other_tool_seen"]
-                if incomplete and (api_mode == "codex_responses" or web_only):
+                if incomplete:
                     if type(turn_id) is not str or not turn_id:
                         raise ValueError("web-evidence-binding")
                     if web_only and time.monotonic() >= row["deadline"]:
@@ -1007,6 +1007,8 @@ class NativeWebEvidence:
                 formatted, shown_catalog, api_mode, evidence, passages=shown_passages)
             phase = "publish"
             with self.lock:
+                if not _matches_incomplete_turn(row["incomplete_turn"], turn_id):
+                    raise _IncompleteTurnMismatch
                 self._assert_current(run_id, row, enforce_deadline=True)
                 if row["urls"] != set(catalog) or row["passages"] is not passages:
                     raise ValueError("web-evidence-source-changed")
@@ -1022,20 +1024,28 @@ class NativeWebEvidence:
                     choice.message = message
                     published.choices = [choice]
                 row["disposition"] = "presented"
+                row["incomplete_turn"] = None
                 row["output_sha256"] = hashlib.sha256(rendered.encode()).hexdigest()
                 row["closed"] = True
                 self._store_report_locked(run_id, row)
                 self._drop_source_locked(row)
                 return published
+        except _IncompleteTurnMismatch:
+            return self._refuse_incomplete_turn(api_mode, phase)
         except asyncio.CancelledError as error:
             self._refuse(run_id, row, "closed", phase=phase, error=error, evidence=evidence)
             raise
         except BaseException as error:
-            self._refuse(run_id, row, _reason(error, stage), phase=phase, error=error,
-                         evidence=evidence)
-            refusal = self._refusal_response(kw.get("api_mode", "chat_completions"))
+            with self.lock:
+                turn_matches = _matches_incomplete_turn(row["incomplete_turn"], turn_id)
+                if turn_matches:
+                    self._refuse(run_id, row, _reason(error, stage), phase=phase, error=error,
+                                 evidence=evidence)
+            if not turn_matches:
+                return self._refuse_incomplete_turn(api_mode, phase)
+            refusal = self._refusal_response(api_mode)
             try:
-                text = _terminal_text(refusal, kw.get("api_mode", "chat_completions"))
+                text = _terminal_text(refusal, api_mode)
                 with self.lock:
                     if self._can_change_locked(run_id, row):
                         row["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
@@ -1055,6 +1065,12 @@ class NativeWebEvidence:
         refused = loop.create_future()
         refused.set_result(refusal)
         return refused
+
+    def _refuse_incomplete_turn(self, api_mode: str, phase: str) -> Any:
+        try:
+            return self._refusal_response(api_mode)
+        finally:
+            self._marker("refused", "binding", phase, ValueError("web-evidence-binding"))
 
     @staticmethod
     def _refusal_response(api_mode: str) -> Any:
@@ -1170,8 +1186,12 @@ class NativeWebEvidence:
                         row["output_sha256"] = hashlib.sha256(output.encode("utf-8")).hexdigest()
                 return self._store_report_locked(run_id, row)
         finally:
-            if marker is not None:
-                self._marker(*marker, "status")
+            if marker == ("refused", "final_response"):
+                self._marker("refused", "final_response", "status")
+            elif marker == ("ungrounded", "unobserved"):
+                self._marker("ungrounded", "unobserved", "status")
+            elif marker == ("refused", "unobserved"):
+                self._marker("refused", "unobserved", "status")
 
     def _store_report_locked(self, run_id: str, row: dict[str, Any]) -> str:
         report = self._report(run_id, row)
