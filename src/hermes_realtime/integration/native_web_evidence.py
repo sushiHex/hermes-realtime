@@ -597,19 +597,28 @@ class NativeWebEvidence:
             row["reason"] = reason
         row["disposition"] = "refused"
 
+    def _can_change_locked(self, run_id: str, row: dict[str, Any]) -> bool:
+        """A stale caller cannot change a retired or decided, finished run."""
+        return self.rows.get(run_id) is row and (
+            row["disposition"] is None or not row["native_task"].done()
+        )
+
     def _refuse(
         self, run_id: str, row: dict[str, Any] | None, reason: str, *, phase: str,
         error: BaseException | None = None, evidence: dict[str, Any] | None = None,
-    ) -> None:
+    ) -> bool:
+        """Record the refusal if this caller can still change the row."""
         emit: str | None = None
         try:
             with self.lock:
-                if row is not None and self.rows.get(run_id) is row:
-                    row["invalid"] = True
-                    self._refused_locked(row, reason)
-                    if not row.get("refusal_logged", False):
-                        emit = row["reason"]
-                    row["refusal_logged"] = True
+                if row is None or not self._can_change_locked(run_id, row):
+                    return False
+                row["invalid"] = True
+                self._refused_locked(row, reason)
+                if not row.get("refusal_logged", False):
+                    emit = row["reason"]
+                row["refusal_logged"] = True
+                return True
         finally:
             if emit is not None:
                 self._marker("refused", emit, phase, error, evidence)
@@ -809,11 +818,22 @@ class NativeWebEvidence:
                 row = None
             if row is None:
                 return next_call(request)
-            # The row is refused even if that cannot be printed; raising here would make Hermes
-            # send the original request, with the tools left out above.
+            # Raising here would make Hermes send the original request, with the tools left
+            # out above. An active row is refused even if that cannot be printed.
+            recorded = True
             with contextlib.suppress(Exception):
-                self._refuse(run_id, row, _reason(error, "binding"), phase="llm-binding",
-                             error=error)
+                recorded = self._refuse(
+                    run_id, row, _reason(error, "binding"), phase="llm-binding", error=error,
+                )
+            if not recorded:
+                refusal = self._refusal_response(kw.get("api_mode", "chat_completions"))
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    return refusal
+                refused = loop.create_future()
+                refused.set_result(refusal)
+                return refused
         if row is None:
             return next_call(request)
         try:
@@ -955,20 +975,21 @@ class NativeWebEvidence:
         except BaseException as error:
             self._refuse(run_id, row, _reason(error, stage), phase=phase, error=error,
                          evidence=evidence)
-            refusal = self._refusal_response(response, kw.get("api_mode", "chat_completions"))
+            refusal = self._refusal_response(kw.get("api_mode", "chat_completions"))
             try:
                 text = _terminal_text(refusal, kw.get("api_mode", "chat_completions"))
                 with self.lock:
-                    row["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
-                    row["closed"] = True
-                    self._store_report_locked(run_id, row)
-                    self._drop_source_locked(row)
+                    if self._can_change_locked(run_id, row):
+                        row["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+                        row["closed"] = True
+                        self._store_report_locked(run_id, row)
+                        self._drop_source_locked(row)
             except BaseException:
                 pass
             return refusal
 
     @staticmethod
-    def _refusal_response(response: Any, api_mode: str) -> Any:
+    def _refusal_response(api_mode: str) -> Any:
         if api_mode == "codex_responses":
             return _codex_refusal_response()
         from openai.types.chat import ChatCompletion  # type: ignore[import-not-found]
