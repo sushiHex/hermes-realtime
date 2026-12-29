@@ -30,6 +30,7 @@ from tests.test_native_web_evidence import (
     GENERATION,
     _final_response,
     _final_turn,
+    _install_fake_openai_models,
     _Presentation,
     _search_result,
     _tool_call_response,
@@ -339,7 +340,10 @@ async def test_the_worker_answers_in_its_own_words_after_a_refusal(order, outcom
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool", TOOLS)
 @pytest.mark.parametrize("asked", ["nobody", "another turn", "no turn", "after the end"])
-async def test_a_call_after_the_answer_does_not_run_unless_its_own_turn_went_on(tool, asked):
+async def test_a_call_after_the_answer_does_not_run_unless_its_own_turn_went_on(
+    tool, asked, monkeypatch,
+):
+    _install_fake_openai_models(monkeypatch)
     hermes = Hermes()
     hermes.start()
     await hermes.reply(_final_response("Done."))
@@ -426,12 +430,18 @@ def sent(observer, request, run=RUN):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("printing", [True, False], ids=["", "cannot print"])
-@pytest.mark.parametrize("state", ["no session", "no job", "running", "lost", "other route"])
+@pytest.mark.parametrize("state", [
+    "no session", "no job", "running", "lost", "other route", "another turn",
+])
 async def test_the_model_is_never_offered_a_tool_its_provider_runs(monkeypatch, state, printing):
     hermes = Hermes()
     if state not in {"no session", "no job"}:
         hermes.start()
+    if state == "another turn":
+        await hermes.reply(_final_response("Done."))
+        monkeypatch.setattr(hermes.observer, "_refusal_response", lambda _: 1 // 0)
     if state == "lost":
+        _install_fake_openai_models(monkeypatch)
         hermes.observer.adapter._active_run_tasks.clear()
     if state == "other route":
         monkeypatch.setattr(hermes.observer.presentation, "validate_route", lambda _: 1 // 0)

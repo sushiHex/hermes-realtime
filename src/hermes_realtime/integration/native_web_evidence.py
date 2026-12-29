@@ -372,6 +372,34 @@ def _hermes_goes_on(text: str) -> bool:
         return False
 
 
+def _hermes_needs_more_output(text: str, api_mode: str) -> bool:
+    """Recognize draft text that Hermes consumes as incomplete output."""
+    try:
+        if api_mode == "codex_responses":
+            from agent.codex_responses_adapter import (  # type: ignore[import-not-found]
+                _TOOL_CALL_LEAK_PATTERN,
+            )
+
+            return _TOOL_CALL_LEAK_PATTERN.search(text) is not None
+        if re.search(r"<(?:think|thinking|reasoning)>", text, re.IGNORECASE):
+            from agent.agent_runtime_helpers import strip_think_blocks
+
+            stripped = strip_think_blocks(None, text)
+            return type(stripped) is str and not stripped.strip()
+    except Exception:
+        return False
+    return False
+
+
+def _matches_turn(row: dict[str, Any], turn_id: object) -> bool:
+    owner = row["incomplete_turn"] or row["turn"]
+    return owner is None or (type(turn_id) is str and owner == turn_id)
+
+
+class _TurnMismatch(Exception):
+    pass
+
+
 def _with_own_tools_only(request: object) -> dict[str, Any]:
     """A copy of the model request that offers only the tools Hermes itself would run.
 
@@ -475,6 +503,8 @@ class NativeWebEvidence:
             # The Hermes turn whose reply decided this row, while that can be taken back.
             "turn": None,
             "went_on": 0,
+            # A known incomplete output needs a subsequent final from the same turn.
+            "incomplete_turn": None,
         }
 
     def _take_back_locked(self, run_id: str, row: dict[str, Any], turn_id: object) -> None:
@@ -597,19 +627,29 @@ class NativeWebEvidence:
             row["reason"] = reason
         row["disposition"] = "refused"
 
+    def _can_change_locked(self, run_id: str, row: dict[str, Any]) -> bool:
+        """Only the status read may settle a finished task."""
+        return self.rows.get(run_id) is row and not row["native_task"].done()
+
     def _refuse(
         self, run_id: str, row: dict[str, Any] | None, reason: str, *, phase: str,
         error: BaseException | None = None, evidence: dict[str, Any] | None = None,
-    ) -> None:
+        turn_id: object = ...,
+    ) -> bool:
+        """Record the refusal if this caller can still change the row."""
         emit: str | None = None
         try:
             with self.lock:
-                if row is not None and self.rows.get(run_id) is row:
-                    row["invalid"] = True
-                    self._refused_locked(row, reason)
-                    if not row.get("refusal_logged", False):
-                        emit = row["reason"]
-                    row["refusal_logged"] = True
+                if row is None or not self._can_change_locked(run_id, row):
+                    return False
+                if turn_id is not ... and not _matches_turn(row, turn_id):
+                    return False
+                row["invalid"] = True
+                self._refused_locked(row, reason)
+                if not row.get("refusal_logged", False):
+                    emit = row["reason"]
+                row["refusal_logged"] = True
+                return True
         finally:
             if emit is not None:
                 self._marker("refused", emit, phase, error, evidence)
@@ -796,26 +836,34 @@ class NativeWebEvidence:
             raise RuntimeError("native LLM execution middleware payload invalid")
         if self.one_kind:
             request = _with_own_tools_only(request)
+        turn_id = kw.get("turn_id")
+        turn_matches = True
         try:
             with self.lock:  # The run cannot be retired between the two steps.
                 run_id, row = self.scope()
                 if row is not None:
-                    self._take_back_locked(run_id, row, kw.get("turn_id"))
+                    turn_matches = _matches_turn(row, turn_id)
+                    if turn_matches:
+                        self._take_back_locked(run_id, row, turn_id)
         except BaseException as error:
             try:
                 run_id = self._get_run_id()
                 row = self.rows.get(run_id)
             except BaseException:
-                row = None
-            if row is None:
                 return next_call(request)
-            # The row is refused even if that cannot be printed; raising here would make Hermes
-            # send the original request, with the tools left out above.
-            with contextlib.suppress(Exception):
-                self._refuse(run_id, row, _reason(error, "binding"), phase="llm-binding",
-                             error=error)
+            if row is not None:
+                # Raising here would make Hermes send the original request.
+                recorded = True
+                with contextlib.suppress(Exception):
+                    recorded = self._refuse(
+                        run_id, row, _reason(error, "binding"), phase="llm-binding", error=error,
+                    )
+                if not recorded:
+                    return self._local_refusal(kw, next_call, request)
         if row is None:
             return next_call(request)
+        if not turn_matches:
+            return self._local_refusal(kw, next_call, request)
         try:
             self.presentation.validate_route(kw)
         except BaseException as error:
@@ -842,20 +890,48 @@ class NativeWebEvidence:
         stage = "internal"
         phase = "final"
         evidence: dict[str, Any] | None = None
+        api_mode = kw.get("api_mode", "chat_completions")
+        turn_id = kw.get("turn_id")
         try:
-            api_mode = kw.get("api_mode", "chat_completions")
-            if _has_tool_calls(response, api_mode):
+            try:
+                has_tools = _has_tool_calls(response, api_mode)
+            except ValueError as error:
+                if api_mode != "codex_responses" or error.args not in (
+                    ("responses-no-final-answer",), ("responses-no-message",),
+                ):
+                    raise
+                # The strict parser validated every item. Only a final message is absent.
+                has_tools = False
+                text = ""
+            else:
+                text = "" if has_tools else _terminal_text(response, api_mode)
+            if has_tools:
+                with self.lock:
+                    if not _matches_turn(row, turn_id):
+                        raise _TurnMismatch
+                    row["incomplete_turn"] = None
                 return response
-            text = _terminal_text(response, api_mode)
-            goes_on = _hermes_goes_on(text)  # Outside the lock: it can read a file.
+            incomplete = not text or _hermes_needs_more_output(text, api_mode)
+            goes_on = bool(text) and _hermes_goes_on(text)  # Can read a file.
             published_text = _as_published(text)
             with self.lock:
+                if not _matches_turn(row, turn_id):
+                    raise _TurnMismatch
                 self._assert_current(run_id, row)
                 if row["invalid"]:
                     raise ValueError("web-evidence-capture-refused")
+                web_only = row["web_seen"] and not row["other_tool_seen"]
+                if incomplete:
+                    if type(turn_id) is not str or not turn_id:
+                        raise ValueError("web-evidence-binding")
+                    if web_only and time.monotonic() >= row["deadline"]:
+                        raise ValueError("web-evidence-deadline")
+                    row["incomplete_turn"] = turn_id
+                    return response
                 # These two keep their sources until the run is retired: the same turn can
                 # still take the decision back.
                 if row["other_tool_seen"] and row["web_seen"]:
+                    row["incomplete_turn"] = None
                     row["disposition"] = "mixed_ungrounded"
                     row["output_sha256"] = hashlib.sha256(published_text.encode()).hexdigest()
                     row["closed"] = True
@@ -863,6 +939,7 @@ class NativeWebEvidence:
                     self._store_report_locked(run_id, row)
                     return response
                 if not row["web_seen"]:
+                    row["incomplete_turn"] = None
                     row["disposition"] = "no_web"
                     row["output_sha256"] = hashlib.sha256(published_text.encode()).hexdigest()
                     row["closed"] = True
@@ -929,6 +1006,8 @@ class NativeWebEvidence:
                 formatted, shown_catalog, api_mode, evidence, passages=shown_passages)
             phase = "publish"
             with self.lock:
+                if not _matches_turn(row, turn_id):
+                    raise _TurnMismatch
                 self._assert_current(run_id, row, enforce_deadline=True)
                 if row["urls"] != set(catalog) or row["passages"] is not passages:
                     raise ValueError("web-evidence-source-changed")
@@ -944,31 +1023,63 @@ class NativeWebEvidence:
                     choice.message = message
                     published.choices = [choice]
                 row["disposition"] = "presented"
+                row["turn"] = turn_id
+                row["incomplete_turn"] = None
                 row["output_sha256"] = hashlib.sha256(rendered.encode()).hexdigest()
                 row["closed"] = True
                 self._store_report_locked(run_id, row)
                 self._drop_source_locked(row)
                 return published
+        except _TurnMismatch:
+            return self._refuse_other_turn(api_mode, phase)
         except asyncio.CancelledError as error:
             self._refuse(run_id, row, "closed", phase=phase, error=error, evidence=evidence)
             raise
         except BaseException as error:
-            self._refuse(run_id, row, _reason(error, stage), phase=phase, error=error,
-                         evidence=evidence)
-            refusal = self._refusal_response(response, kw.get("api_mode", "chat_completions"))
+            if not self._refuse(
+                run_id, row, _reason(error, stage), phase=phase, error=error,
+                evidence=evidence, turn_id=turn_id,
+            ):
+                return self._refuse_other_turn(api_mode, phase)
+            refusal = self._refusal_response(api_mode)
             try:
-                text = _terminal_text(refusal, kw.get("api_mode", "chat_completions"))
+                text = _terminal_text(refusal, api_mode)
                 with self.lock:
-                    row["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
-                    row["closed"] = True
-                    self._store_report_locked(run_id, row)
-                    self._drop_source_locked(row)
+                    if self._can_change_locked(run_id, row):
+                        row["output_sha256"] = hashlib.sha256(text.encode()).hexdigest()
+                        row["closed"] = True
+                        self._store_report_locked(run_id, row)
+                        self._drop_source_locked(row)
             except BaseException:
                 pass
             return refusal
 
+    def _local_refusal(self, kw: dict[str, Any], next_call: Any, request: Any) -> Any:
+        try:
+            refusal = self._refusal_response(kw.get("api_mode", "chat_completions"))
+        except Exception:
+            # Raising through Hermes would retry the original, unfiltered request.
+            return next_call(request)
+        finally:
+            with contextlib.suppress(Exception):
+                self._marker(
+                    "refused", "binding", "llm-binding", ValueError("web-evidence-binding"))
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return refusal
+        refused = loop.create_future()
+        refused.set_result(refusal)
+        return refused
+
+    def _refuse_other_turn(self, api_mode: str, phase: str) -> Any:
+        try:
+            return self._refusal_response(api_mode)
+        finally:
+            self._marker("refused", "binding", phase, ValueError("web-evidence-binding"))
+
     @staticmethod
-    def _refusal_response(response: Any, api_mode: str) -> Any:
+    def _refusal_response(api_mode: str) -> Any:
         if api_mode == "codex_responses":
             return _codex_refusal_response()
         from openai.types.chat import ChatCompletion  # type: ignore[import-not-found]
@@ -1050,38 +1161,43 @@ class NativeWebEvidence:
         completed output); a web-only run, which may reach the user only through the
         passage-backed presenter, is refused.
         """
-        marker: str | None = None
-        with self.lock:
-            row = self.rows.get(run_id)
-            if row is None:
-                row = self._unsettled.pop(run_id, None)
+        marker: tuple[str, str] | None = None
+        try:
+            with self.lock:
+                row = self.rows.get(run_id)
                 if row is None:
-                    return self.reports.get(run_id)
-            row["turn"] = None  # The host has read the end, so nothing takes it back.
-            if status == "completed":
-                if row["disposition"] is None:
-                    row["closed"] = True
-                    self._drop_source_locked(row)
-                    # What an observed final would have been without presentation: a
-                    # web-only run may reach the user only through the presenter.
-                    if (type(output) is str and not row.get("presentation_active")
-                            and (not row["web_seen"] or row["other_tool_seen"])):
-                        row["disposition"] = "ungrounded"
-                        row["reason"] = "unobserved"
-                        marker = "ungrounded"
-                    else:
-                        self._refused_locked(row, "unobserved")
-                        marker = "refused"
-                if (type(output) is str and row["output_sha256"] is None
-                        and row["disposition"] in {"ungrounded", "refused"}):
-                    # Bind the decision to this exact terminal output.
-                    row["output_sha256"] = hashlib.sha256(output.encode("utf-8")).hexdigest()
-            report = self._store_report_locked(run_id, row)
-        if marker == "ungrounded":
-            self._marker("ungrounded", "unobserved", "status")
-        elif marker == "refused":
-            self._marker("refused", "unobserved", "status")
-        return report
+                    row = self._unsettled.pop(run_id, None)
+                    if row is None:
+                        return self.reports.get(run_id)
+                row["turn"] = None  # The host has read the end, so nothing takes it back.
+                if status == "completed":
+                    if row["disposition"] is None:
+                        row["closed"] = True
+                        self._drop_source_locked(row)
+                        if row["incomplete_turn"] is not None:
+                            self._refused_locked(row, "final_response")
+                            marker = ("refused", "final_response")
+                        elif (type(output) is str and not row.get("presentation_active")
+                                and (not row["web_seen"] or row["other_tool_seen"])):
+                            row["disposition"] = "ungrounded"
+                            row["reason"] = "unobserved"
+                            marker = ("ungrounded", "unobserved")
+                        else:
+                            # Web-only runs can publish only through the presenter.
+                            self._refused_locked(row, "unobserved")
+                            marker = ("refused", "unobserved")
+                    if (type(output) is str and row["output_sha256"] is None
+                            and row["disposition"] in {"ungrounded", "refused"}):
+                        # Bind the decision to this exact terminal output.
+                        row["output_sha256"] = hashlib.sha256(output.encode("utf-8")).hexdigest()
+                return self._store_report_locked(run_id, row)
+        finally:
+            if marker == ("refused", "final_response"):
+                self._marker("refused", "final_response", "status")
+            elif marker == ("ungrounded", "unobserved"):
+                self._marker("ungrounded", "unobserved", "status")
+            elif marker == ("refused", "unobserved"):
+                self._marker("refused", "unobserved", "status")
 
     def _store_report_locked(self, run_id: str, row: dict[str, Any]) -> str:
         report = self._report(run_id, row)

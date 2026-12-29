@@ -1237,6 +1237,111 @@ def _final_turn(observer: NativeWebEvidence, response: Any) -> Any:
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("threaded", [False, True], ids=["async caller", "sync caller"])
+@pytest.mark.parametrize("retired", [False, True])
+async def test_late_model_request_preserves_finished_run_report(
+    monkeypatch: Any, threaded: bool, retired: bool, capsys: Any,
+) -> None:
+    _install_fake_openai_models(monkeypatch)
+    observer = _observer()
+    native = _final_response("The finished answer.")
+
+    async def native_run() -> Any:
+        return await _final_turn(observer, native)
+
+    task = asyncio.create_task(native_run())
+    _bind_run(observer, task)
+    assert await task is native
+    row = observer.rows[RUN_ID]
+    cached = observer.reports[RUN_ID]
+
+    if retired:
+        with observer.lock:
+            observer._retire_locked()
+        assert RUN_ID not in observer.rows
+    capsys.readouterr()
+    late = _tool_call_response()
+    if retired:
+        # The independent review has no row through which to change the job.
+        assert _final_turn(observer, late) is late
+    elif threaded:
+        returned = await asyncio.to_thread(_final_turn, observer, late)
+    else:
+        returned = await _final_turn(observer, late)
+
+    lines = capsys.readouterr().out.splitlines()
+    if retired:
+        assert lines == []
+    else:
+        [line] = lines
+        prefix, body = line.split(" ", 1)
+        assert prefix == "[web-evidence]"
+        marker = json.loads(body)
+        assert (marker["category"], marker["reason"], marker["phase"]) == (
+            "refused", "binding", "llm-binding",
+        )
+        assert returned.choices[0].message.content == '{"error": "policy_refused"}'
+    assert row["invalid"] is False
+    assert row["disposition"] == "no_web"
+    assert observer.reports[RUN_ID] == cached
+    raw = await _terminal_status(
+        observer, {"status": "completed", "output": "The finished answer."},
+    )
+    assert raw == cached
+    assert attestation_valid(raw, GENERATION, RUN_ID, "The finished answer.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("retired", "observed"), [(False, True), (True, True), (True, False), (False, False)],
+    ids=["finished", "retired", "retired without an observed answer", "finished unobserved"],
+)
+async def test_late_model_reply_preserves_finished_run_report(
+    monkeypatch: Any, retired: bool, observed: bool,
+) -> None:
+    _install_fake_openai_models(monkeypatch)
+    observer = _observer()
+    native = _final_response("The finished answer.")
+
+    async def late_reply() -> Any:
+        assert task.done()
+        return _final_response("A late answer.")
+
+    async def native_run() -> tuple[Any, Any]:
+        pending = _final_turn(observer, late_reply())
+        published = await _final_turn(observer, native) if observed else native
+        return published, pending
+
+    task = asyncio.create_task(native_run())
+    _bind_run(observer, task)
+    published, pending = await task
+    assert published is native
+    row = observer.rows[RUN_ID]
+    cached = observer.reports.get(RUN_ID)
+    assert (cached is not None) is observed
+    if retired:
+        with observer.lock:
+            observer._retire_locked()
+        assert RUN_ID not in observer.rows
+
+    returned = await pending
+
+    assert returned.choices[0].message.content == '{"error": "policy_refused"}'
+    assert row["invalid"] is False
+    assert observer.reports.get(RUN_ID) == cached
+    raw = await _terminal_status(
+        observer, {"status": "completed", "output": "The finished answer."},
+    )
+    if observed:
+        assert raw == cached
+    else:
+        assert attestation_outcome(raw, GENERATION, RUN_ID, "The finished answer.") == (
+            "ungrounded", "unobserved",
+        )
+    assert attestation_valid(raw, GENERATION, RUN_ID, "The finished answer.")
+
+
 def _web_turn(observer: NativeWebEvidence, raw: str | None = None) -> None:
     observer.tool_execution(
         tool_name="web_search", args={"query": "current report"},

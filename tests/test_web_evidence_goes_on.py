@@ -84,15 +84,21 @@ def _job(presentation: _Presentation | None = None) -> NativeWebEvidence:
 
 async def _reply(
     observer: NativeWebEvidence, response: Any, *, turn: object = "turn-1",
-    api_mode: str = "chat_completions",
+    api_mode: str = "chat_completions", requests: list[object] | None = None,
 ) -> Any:
     """One model request of ``turn`` that brings back ``response`` (a text is a final reply)."""
     if type(response) is str:
         response = _final_response(response)
+
+    def reply(request: object) -> Any:
+        if requests is not None:
+            requests.append(request)
+        return response
+
     return await asyncio.to_thread(
         observer.llm_execution, request={"model": "test"}, provider="test",
         base_url="https://example.com", model="test", api_mode=api_mode, turn_id=turn,
-        next_call=lambda _request: response,
+        next_call=reply,
     )
 
 
@@ -134,12 +140,19 @@ async def test_a_reply_that_hermes_tidies_is_attested_as_published(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mixed", [False, True], ids=["no web", "mixed"])
 async def test_a_reply_that_hermes_would_empty_is_never_attested_as_empty(
-    monkeypatch: Any,
+    monkeypatch: Any, mixed: bool,
 ) -> None:
     _hermes(monkeypatch)
     observer = _job()
-    await _reply(observer, "<think>Fine.</think>")
+    if mixed:
+        _web_turn(observer)
+        _other_turn(observer)
+    reasoning = "<think>Fine.</think>"
+    assert _text(await _reply(observer, reasoning)) == reasoning
+    assert RUN_ID not in observer.reports
+    assert _outcome(observer, reasoning) == ("refused", "final_response")
     assert not attestation_valid(observer.reports[RUN_ID], GENERATION, RUN_ID, "")
 
 
@@ -197,7 +210,10 @@ async def test_a_search_whose_answer_was_not_observed_is_refused_after_a_first_r
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("turn", ["turn-2", None, 1, "missing"])
-async def test_only_a_request_of_the_same_turn_takes_a_decision_back(turn: object) -> None:
+async def test_only_a_request_of_the_same_turn_takes_a_decision_back(
+    turn: object, monkeypatch: Any,
+) -> None:
+    _install_fake_openai_models(monkeypatch)
     observer = _job()
     await _reply(observer, FIRST, turn=None if turn == "missing" else "turn-1")
     before = observer.reports[RUN_ID]
@@ -450,3 +466,178 @@ async def test_a_cut_off_reply_is_refused_also_after_a_job_went_on(
     # A refusal is never taken back.
     await _reply(observer, ANSWER)
     assert _outcome(observer, published) == ("refused", "final_response")
+
+
+def _commentary_response() -> Any:
+    return SimpleNamespace(status="completed", output=[SimpleNamespace(
+        type="message", role="assistant", status="completed", phase="commentary",
+        content=[SimpleNamespace(type="output_text", text="Working on it.")],
+    )])
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_reply_requires_a_native_turn_id() -> None:
+    observer = _job()
+    published = await _reply(
+        observer, _commentary_response(), api_mode="codex_responses", turn=None)
+    assert published.output_text == REFUSAL
+    assert _outcome(observer, REFUSAL) == ("refused", "binding")
+
+
+@pytest.mark.asyncio
+async def test_a_pending_turn_cannot_publish_an_unobserved_terminal_reply(capsys: Any) -> None:
+    observer = _job()
+    interim = _commentary_response()
+    assert await _reply(observer, interim, api_mode="codex_responses") is interim
+    assert _outcome(observer, ANSWER) == ("refused", "final_response")
+    assert _outcome(observer, ANSWER) == ("refused", "final_response")
+    [line] = capsys.readouterr().out.splitlines()
+    prefix, body = line.split(" ", 1)
+    assert prefix == "[web-evidence]"
+    assert json.loads(body) == {
+        "category": "refused", "cause": "none", "count": 1, "error_class": "none",
+        "phase": "status", "reason": "final_response", "rendered_detail_length": None,
+        "selected_source_count": None, "stage": "none",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn", [None, "another-turn"])
+async def test_only_the_pending_turn_can_supply_its_final_reply(turn: object) -> None:
+    observer = _job()
+    interim = _commentary_response()
+    assert await _reply(observer, interim, api_mode="codex_responses") is interim
+    final = _commentary_response()
+    final.output[0].phase = "final_answer"
+    final.output[0].content[0].text = ANSWER
+    requests: list[object] = []
+    published = await _reply(
+        observer, final, api_mode="codex_responses", turn=turn, requests=requests)
+    assert requests == []
+    assert published.output_text == REFUSAL
+    assert await _reply(observer, final, api_mode="codex_responses") is final
+    assert _outcome(observer, ANSWER) == ("no_web", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["final", "tool", "malformed"])
+async def test_only_the_pending_turn_can_finish_an_already_admitted_reply(kind: str) -> None:
+    observer = _job()
+
+    async def reply(_request: object) -> Any:
+        if kind == "tool":
+            return SimpleNamespace(status="completed", output=[SimpleNamespace(
+                type="function_call", status="completed", call_id="call_1", name="web_search",
+                arguments='{"query": "late"}',
+            )])
+        if kind == "malformed":
+            return SimpleNamespace(status="completed", output=[])
+        final = _commentary_response()
+        final.output[0].phase = "final_answer"
+        return final
+
+    # A competing request was admitted before the incomplete reply arrived.
+    late = observer.llm_execution(
+        request={"model": "test"}, provider="test", base_url="https://example.com",
+        model="test", api_mode="codex_responses", turn_id="another-turn", next_call=reply,
+    )
+    interim = _commentary_response()
+    assert await _reply(observer, interim, api_mode="codex_responses") is interim
+    published = await late
+    assert published.output_text == REFUSAL
+    final = _commentary_response()
+    final.output[0].phase = "final_answer"
+    final.output[0].content[0].text = ANSWER
+    assert await _reply(observer, final, api_mode="codex_responses") is final
+    assert _outcome(observer, ANSWER) == ("no_web", None)
+
+
+@pytest.mark.asyncio
+async def test_a_pending_turn_cannot_be_taken_over_while_presentation_runs(
+    monkeypatch: Any,
+) -> None:
+    _hermes(monkeypatch)
+    _install_fake_openai_models(monkeypatch)
+    presentation = _Presentation()
+    presentation.started = threading.Event()
+    presentation.release = threading.Event()
+    observer = _job(presentation)
+    _web_turn(observer)
+    # Before another turn establishes ownership, an earlier reply starts a presenter call.
+    late = asyncio.create_task(_reply(observer, FIRST, turn="another-turn"))
+    try:
+        assert await asyncio.to_thread(presentation.started.wait, 5)
+        interim = _final_response("<think>Fine.</think>")
+        assert await _reply(observer, interim) is interim
+    finally:
+        presentation.release.set()
+        published = await late
+    assert _text(published) == REFUSAL
+    assert RUN_ID not in observer.reports
+    published = await _reply(observer, ANSWER)
+    assert _outcome(observer, _text(published)) == ("presented", None)
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_web_reply_cannot_go_past_the_deadline() -> None:
+    observer = _job()
+    _web_turn(observer)
+    observer.rows[RUN_ID]["deadline"] = 0.0
+    published = await _reply(observer, _commentary_response(), api_mode="codex_responses")
+    assert published.output_text == REFUSAL
+    assert _outcome(observer, REFUSAL) == ("refused", "deadline")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["wrong role", "empty output", "unknown type", "ambiguous phase"])
+async def test_malformed_commentary_is_not_passed_through(shape: str) -> None:
+    observer = _job()
+    malformed = _commentary_response()
+    if shape == "wrong role":
+        malformed.output[0].role = "user"
+    elif shape == "empty output":
+        malformed.output = []
+    elif shape == "unknown type":
+        malformed.output[0].type = "unknown"
+    else:
+        final = _commentary_response().output[0]
+        final.phase = None
+        malformed.output.append(final)
+    published = await _reply(observer, malformed, api_mode="codex_responses")
+    assert published.output_text == REFUSAL
+    assert _outcome(observer, REFUSAL) == ("refused", "internal")
+
+@pytest.mark.asyncio
+async def test_tool_call_ends_pending_reply_before_hermes_summary() -> None:
+    observer = _job()
+    await _reply(observer, _commentary_response(), api_mode="codex_responses")
+    call = _tool_call_response()
+    assert await _reply(observer, call) is call
+    assert _outcome(observer, ANSWER) == ("ungrounded", "unobserved")
+
+
+@pytest.mark.asyncio
+async def test_review_cannot_replace_presented_answer(monkeypatch: Any) -> None:
+    _install_fake_openai_models(monkeypatch)
+    observer = _job(_Presentation())
+    await _reply(observer, _commentary_response(), api_mode="codex_responses")
+    _web_turn(observer)
+    published = _text(await _reply(observer, ANSWER))
+    requests: list[object] = []
+    await _reply(observer, FIRST, turn="review", requests=requests)
+    assert _outcome(observer, published) == ("presented", None)
+    assert requests == []
+
+@pytest.mark.asyncio
+async def test_review_already_in_flight_cannot_replace_answer(monkeypatch: Any) -> None:
+    _install_fake_openai_models(monkeypatch)
+    observer = _job(_Presentation())
+    _web_turn(observer)
+    late = observer.llm_execution(
+        request={"model": "test"}, provider="test", base_url="https://example.com",
+        model="test", api_mode="chat_completions", turn_id="review",
+        next_call=lambda _: _final_response(FIRST),
+    )
+    published = _text(await _reply(observer, ANSWER))
+    assert _text(await late) == REFUSAL
+    assert _outcome(observer, published) == ("presented", None)
