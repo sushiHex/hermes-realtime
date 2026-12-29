@@ -192,7 +192,7 @@ def test_with_a_project_copy_no_call_runs_after_the_answer(tmp_path):
         # Not the late call, and not the search that a later turn under the same key asked for.
         assert (job["ran"], job["late"]["ran"]) == ([], []), name
     assert value["jobs"]["ended-review"]["late"]["review"] == REFUSAL
-    assert model.given["review"] == len(SCRIPTS["review"])
+    assert model.given["review"] == 0  # Refused before reaching the provider.
 
 
 @pytest.mark.asyncio
