@@ -624,10 +624,8 @@ class NativeWebEvidence:
         row["disposition"] = "refused"
 
     def _can_change_locked(self, run_id: str, row: dict[str, Any]) -> bool:
-        """A stale caller cannot change a retired or decided, finished run."""
-        return self.rows.get(run_id) is row and (
-            row["disposition"] is None or not row["native_task"].done()
-        )
+        """Only the status read may settle a finished task."""
+        return self.rows.get(run_id) is row and not row["native_task"].done()
 
     def _refuse(
         self, run_id: str, row: dict[str, Any] | None, reason: str, *, phase: str,
@@ -845,26 +843,22 @@ class NativeWebEvidence:
                 run_id = self._get_run_id()
                 row = self.rows.get(run_id)
             except BaseException:
-                row = None
-            if row is None:
                 return next_call(request)
-            # Raising here would make Hermes send the original request, with the tools left
-            # out above. An active row is refused even if that cannot be printed.
-            recorded = True
-            with contextlib.suppress(Exception):
-                recorded = self._refuse(
-                    run_id, row, _reason(error, "binding"), phase="llm-binding", error=error,
-                )
-            if not recorded:
-                refusal = self._refusal_response(kw.get("api_mode", "chat_completions"))
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    return refusal
-                refused = loop.create_future()
-                refused.set_result(refusal)
-                return refused
+            if row is not None:
+                # Raising here would make Hermes send the original request.
+                recorded = False
+                with contextlib.suppress(Exception):
+                    recorded = self._refuse(
+                        run_id, row, _reason(error, "binding"), phase="llm-binding", error=error,
+                    )
+                if not recorded:
+                    return self._local_refusal(kw.get("api_mode", "chat_completions"))
         if row is None:
+            # A retired job is still known until its bounded report or pending status ages out.
+            with self.lock:
+                retired = run_id in self.reports or run_id in self._unsettled
+            if retired:
+                return self._local_refusal(kw.get("api_mode", "chat_completions"))
             return next_call(request)
         if turn_matches:
             try:
@@ -1051,6 +1045,16 @@ class NativeWebEvidence:
             except BaseException:
                 pass
             return refusal
+
+    def _local_refusal(self, api_mode: str) -> Any:
+        refusal = self._refusal_response(api_mode)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return refusal
+        refused = loop.create_future()
+        refused.set_result(refusal)
+        return refused
 
     @staticmethod
     def _refusal_response(api_mode: str) -> Any:

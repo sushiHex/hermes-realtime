@@ -1239,8 +1239,9 @@ def _final_turn(observer: NativeWebEvidence, response: Any) -> Any:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("threaded", [False, True], ids=["async caller", "sync caller"])
+@pytest.mark.parametrize("retired", [False, True])
 async def test_late_model_request_preserves_finished_run_report(
-    monkeypatch: Any, threaded: bool,
+    monkeypatch: Any, threaded: bool, retired: bool,
 ) -> None:
     _install_fake_openai_models(monkeypatch)
     observer = _observer()
@@ -1255,6 +1256,10 @@ async def test_late_model_request_preserves_finished_run_report(
     row = observer.rows[RUN_ID]
     cached = observer.reports[RUN_ID]
 
+    if retired:
+        with observer.lock:
+            observer._retire_locked()
+        assert RUN_ID not in observer.rows
     late = _tool_call_response()
     if threaded:
         returned = await asyncio.to_thread(_final_turn, observer, late)
@@ -1274,8 +1279,8 @@ async def test_late_model_request_preserves_finished_run_report(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("retired", "observed"), [(False, True), (True, True), (True, False)],
-    ids=["finished", "retired", "retired without an observed answer"],
+    ("retired", "observed"), [(False, True), (True, True), (True, False), (False, False)],
+    ids=["finished", "retired", "retired without an observed answer", "finished unobserved"],
 )
 async def test_late_model_reply_preserves_finished_run_report(
     monkeypatch: Any, retired: bool, observed: bool,
@@ -1305,6 +1310,9 @@ async def test_late_model_reply_preserves_finished_run_report(
             observer._retire_locked()
         assert RUN_ID not in observer.rows
 
+    if retired and not observed:
+        refused = await _final_turn(observer, _tool_call_response())
+        assert refused.choices[0].message.content == '{"error": "policy_refused"}'
     returned = await pending
 
     assert returned.choices[0].message.content == '{"error": "policy_refused"}'
