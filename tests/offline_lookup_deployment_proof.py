@@ -32,6 +32,7 @@ FILES = (
     "tests/generation_source.py",
     "tests/generation_imports.py",
     "scripts/local_livekit.py",
+    "scripts/port_table.py",
     "scripts/real_gate_support.py",
     "scripts/rehearse_desktop_mvp.py",
     "tests/fixtures/plugin_generation_candidate/entrypoint.py",
@@ -267,7 +268,7 @@ def main():
     )
     started = time.monotonic()
     if args.profile is None:
-        for name in ("local_livekit", "real_gate_support", "rehearse_desktop_mvp"):
+        for name in ("local_livekit", "port_table", "real_gate_support", "rehearse_desktop_mvp"):
             module = load("scripts/" + name + ".py")
             sys.modules[name] = module
         owner = module.Containment()

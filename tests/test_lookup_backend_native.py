@@ -65,7 +65,7 @@ async def prove(port, key, witness, case):
     raw = task_path.read_bytes()
     tree = ast.parse(raw)
     imports = [node for node in tree.body if isinstance(node, ast.Import) or
-               isinstance(node, ast.ImportFrom) and node.module != "scripts.setup_lookup_backend"]
+               isinstance(node, ast.ImportFrom) and not node.module.startswith("scripts.")]
     functions = [node for node in tree.body
                  if isinstance(node, ast.AsyncFunctionDef) and node.name == "execute"]
     assert len(functions) == 1
@@ -142,8 +142,8 @@ def prepare_native_proof(directory: Path) -> None:
                         fixture / name)
     scripts = directory / "scripts"
     scripts.mkdir()
-    for name in ("local_livekit.py", "real_gate_support.py", "rehearse_desktop_mvp.py",
-                 "lookup_backend_task.py", "setup_lookup_backend.py"):
+    for name in ("local_livekit.py", "port_table.py", "real_gate_support.py",
+                 "rehearse_desktop_mvp.py", "lookup_backend_task.py", "setup_lookup_backend.py"):
         shutil.copyfile(PROJECT / "scripts" / name, scripts / name)
     shutil.copytree(PROJECT / "src", directory / "src")
     (tests / "generation_native_cases.py").write_text(NATIVE_CASE, encoding="utf-8")

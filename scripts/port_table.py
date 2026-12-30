@@ -12,6 +12,7 @@ import json
 import socket
 import struct
 import sys
+from contextlib import suppress
 from typing import Literal, NamedTuple
 
 IPV4, IPV6 = 2, 23  # Windows AF_INET and AF_INET6; Linux gives AF_INET6 another number.
@@ -23,7 +24,6 @@ _MAX_READS = 8
 Kind = Literal["tcp-ipv4", "tcp-ipv6", "udp-ipv4", "udp-ipv6"]
 Category = Literal[
     "port_table_unavailable", "port_table_api", "port_table_growing", "port_table_truncated",
-    "port_table_row",
 ]
 
 
@@ -39,11 +39,11 @@ class PortTableUnreadable(RuntimeError):
 class _Table(NamedTuple):
     """One kernel table: a DWORD count, then its rows.
 
-    ``row`` reads (local address, port, remote address, remote port, owner). An IPv6 local
-    address keeps its scope id. A port is the first two bytes of its DWORD, in network order;
-    the other two are undefined. UDP has no remote end. A listener's state is skipped: being in
-    the listener table is what makes it a listener, and some Windows builds report state 0 for
-    one (#514).
+    ``row`` reads (local address, port, owner). An IPv6 address keeps its scope id. A port is
+    the first two bytes of its DWORD, in network order; the other two are skipped. A listener's
+    state and remote end are skipped too: being in the listener table is what makes it a
+    listener. Some Windows builds report state 0 for one (#514), and Windows gives the remote
+    address of a listener no meaning.
     """
 
     kind: Kind
@@ -54,14 +54,12 @@ class _Table(NamedTuple):
 
 
 _LISTENERS = {  # TCP_TABLE_OWNER_PID_LISTENER
-    IPV4: _Table("tcp-ipv4", "GetExtendedTcpTable", IPV4, 3, struct.Struct("<4x4s2s2x4s2s2xI")),
-    IPV6: _Table(
-        "tcp-ipv6", "GetExtendedTcpTable", IPV6, 3, struct.Struct("<20s2s2x16s4x2s2x4xI")
-    ),
+    IPV4: _Table("tcp-ipv4", "GetExtendedTcpTable", IPV4, 3, struct.Struct("<4x4s2s2x8xI")),
+    IPV6: _Table("tcp-ipv6", "GetExtendedTcpTable", IPV6, 3, struct.Struct("<20s2s2x28xI")),
 }
 _UDP = {  # UDP_TABLE_OWNER_PID
-    IPV4: _Table("udp-ipv4", "GetExtendedUdpTable", IPV4, 1, struct.Struct("<4s2s2x0s0sI")),
-    IPV6: _Table("udp-ipv6", "GetExtendedUdpTable", IPV6, 1, struct.Struct("<20s2s2x0s0sI")),
+    IPV4: _Table("udp-ipv4", "GetExtendedUdpTable", IPV4, 1, struct.Struct("<4s2s2xI")),
+    IPV6: _Table("udp-ipv6", "GetExtendedUdpTable", IPV6, 1, struct.Struct("<20s2s2xI")),
 }
 
 
@@ -85,14 +83,12 @@ def _rows(table: _Table, port: int) -> list[tuple[str, int]]:
         end = 4 + int.from_bytes(raw[:4], "little") * table.row.size
         if end > len(raw):
             raise PortTableUnreadable("port_table_truncated")
-        found = []
-        for local, held, remote, remote_port, owner in table.row.iter_unpack(raw[4:end]):
-            if int.from_bytes(held, "big") == port:
-                if any(remote + remote_port):  # A listener has no remote end.
-                    raise PortTableUnreadable("port_table_row")
-                # An owner of 0 stays: the port is held, by a process Windows does not name.
-                found.append((_address(local), owner))
-        return found
+        # An owner of 0 stays: the port is held, by a process Windows does not name.
+        return [
+            (_address(local), owner)
+            for local, held, owner in table.row.iter_unpack(raw[4:end])
+            if int.from_bytes(held, "big") == port
+        ]
     except PortTableUnreadable as error:
         refusal = error
         raise
@@ -102,9 +98,13 @@ def _rows(table: _Table, port: int) -> list[tuple[str, int]]:
 
 
 def _report(kind: Kind, category: Category, status: int) -> None:
-    print("[port-table] " + json.dumps({
-        "version": 1, "table": kind, "refusal": category, "windows_status": status,
-    }), file=sys.stderr, flush=True)
+    stream = sys.stderr
+    if stream is None:  # print would write to stdout instead.
+        return
+    with suppress(OSError, ValueError):  # A closed stream must not replace the refusal.
+        print("[port-table] " + json.dumps({
+            "version": 1, "table": kind, "refusal": category, "windows_status": status,
+        }), file=stream, flush=True)
 
 
 def _read(table: _Table) -> bytes:

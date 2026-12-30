@@ -425,7 +425,7 @@ def settle(owner, containment, roots, port):
 def controller(args):
     global listeners
     binding = verify_repository(args.expected_head)
-    for name in ("local_livekit", "real_gate_support", "rehearse_desktop_mvp"):
+    for name in ("local_livekit", "port_table", "real_gate_support", "rehearse_desktop_mvp"):
         owner_module = load_source(name, ROOT / "scripts")
     listeners = owner_module.listeners
     owner = owner_module.Processes(args.home)

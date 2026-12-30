@@ -7,6 +7,7 @@ row: another program may hold the same number in the other family.
 
 from __future__ import annotations
 
+import ast
 import ctypes
 import hashlib
 import json
@@ -194,17 +195,29 @@ def test_duplicate_rows_and_an_unnamed_owner_stay_in_the_answer(kernel, function
 
 @pytest.mark.parametrize("remote", [{"remote": b"\x7f\0\0\1"}, {"remote_port": 443}])
 @pytest.mark.parametrize("family", [_V4, _V6])
-def test_a_listener_with_a_remote_end_is_refused_on_its_port_only(
-    kernel, capsys, family, remote
-) -> None:
-    kernel.tables[_TCP, family] = _table(
-        _row(_TCP, _address(family), _PID), _row(_TCP, _address(family), _PID, **remote)
-    )
-    _refused(capsys, _TCP, family, "port_table_row")
-    assert port_table.listener_rows(_PORT + 1) == []
+def test_a_listener_stays_one_whatever_its_remote_fields_say(kernel, family, remote) -> None:
+    """Windows gives them no meaning for a listener."""
+    kernel.tables[_TCP, family] = _table(_row(_TCP, _address(family), _PID, **remote))
+    assert [pid for _, pid in port_table.listener_rows(_PORT)] == [_PID]
 
 
 # ---- what is no answer -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fault", [None, OSError("synthetic"), ValueError("closed file")])
+def test_a_refusal_stays_one_when_its_line_cannot_be_written(
+    kernel, monkeypatch, capsys, fault
+) -> None:
+    def write(_text):
+        raise fault
+
+    kernel.tables[_TCP, _V4] = 5
+    monkeypatch.setattr(
+        sys, "stderr", fault and SimpleNamespace(write=write, flush=lambda: None)
+    )
+    with pytest.raises(port_table.PortTableUnreadable, match="port_table_api"):
+        port_table.listener_rows(_PORT)
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("fault", ["empty", "short count", "row missing", "half a row"])
@@ -237,7 +250,7 @@ class _Bare:
         return self.call(*arguments)
 
 
-@pytest.mark.parametrize("status", [5, 50, 87, 1])
+@pytest.mark.parametrize("status", [5, 50, 87, 232])
 @pytest.mark.parametrize(("function", "family"), _TABLES)
 def test_an_api_error_in_either_family_is_no_answer(
     kernel, capsys, function, family, status
@@ -561,6 +574,29 @@ def test_the_reader_ships_and_is_digested_with_the_guard_that_uses_it() -> None:
         qualification_launch._RESOURCE_SOURCE_NAMES
     )
     assert "scripts/port_table.py" in release_gate.required_sdist_paths()
+
+
+def test_whoever_lists_the_rehearsal_lists_the_scripts_it_imports() -> None:
+    """Isolated proofs load it by name. In a full run a missing one is found on the path."""
+    rehearsal = ast.parse((ROOT / "scripts/rehearse_desktop_mvp.py").read_bytes())
+    imported = {alias.name for node in rehearsal.body if isinstance(node, ast.Import)
+                for alias in node.names}
+    imported |= {node.module for node in rehearsal.body if isinstance(node, ast.ImportFrom)}
+    needed = {name for name in imported if (ROOT / "scripts" / f"{name}.py").exists()}
+    assert "port_table" in needed
+    missing, lists = {}, 0
+    for path in (ROOT / "tests").glob("*.py"):
+        raw = path.read_bytes()
+        for node in ast.walk(ast.parse(raw)) if b"rehearse_desktop_mvp" in raw else ():
+            if not isinstance(node, ast.Tuple):
+                continue
+            names = {Path(item.value).stem for item in node.elts
+                     if isinstance(item, ast.Constant) and type(item.value) is str}
+            if "rehearse_desktop_mvp" in names and names & needed:
+                lists += 1
+                if needed - names:
+                    missing[path.name, node.lineno] = needed - names
+    assert lists and missing == {}
 
 
 @_WINDOWS
