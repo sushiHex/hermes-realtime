@@ -52,9 +52,11 @@ can express uncertainty without that footer. The shared formatter input carries
 per-request `limits` derived from the catalog: a 220-character lead, at most
 `limits.sources` source IDs (the largest count whose longest-URL footer fits 600
 characters) and the rest of the bound for support. The per-request schema sets each
-bound one past its accepted bound, so a field the backend cut at its bound is refused
-rather than published. This fixture passes its complete admitted catalog; it does not
-apply the product observer's displayable-source filter.
+bound one past its accepted bound, so a lead or source list the backend cut at its bound
+is refused rather than published. A cut support is shortened to its last complete sentence
+or line that fits, followed by a fixed notice, or refused if there is none. This fixture
+passes its complete admitted catalog; it does not apply the product observer's
+displayable-source filter.
 Spoken summaries omit source names, domains and citations unless the objective
 explicitly requests sources; the detailed result retains its source catalog.
 The trusted route must equal the actual middleware route and request model.

@@ -95,8 +95,9 @@ mismatch), `capture` (a web result could not be read), `closed` (stopped, cancel
 or unloaded), `deadline`, `final_response` (the observed final answer was not a
 complete stop), `input_bound`, `insufficient` (no usable passage, or no displayable
 source), `internal`, `presentation_failed`, `route` (formatter route does not match the
-native route), `source_changed`, `too_long` (the formatter's answer was cut: a field
-reached its schema bound, the formatter reported a length or `max_output_tokens` stop,
+native route), `source_changed`, `too_long` (the formatter's answer was cut: the lead or
+the source list reached its schema bound, the support did and nothing complete in it
+fits, the formatter reported a length or `max_output_tokens` stop,
 or its stream passed the text bound), and `unobserved` (a web-only run's final answer
 was never observed, or a completed status had no bindable output). The
 first reason of a refusal is the one reported. The plugin's content-free
@@ -170,19 +171,33 @@ longest URLs) fits 600 characters, and `limits.support` is the rest of the bound
 the 220-character lead and its separator. Each schema bound is one past its accepted
 bound (lead 221, support `limits.support + 1`, `source_ids` `limits.sources + 1`, with
 an `enum` of the shown IDs), because the formatter backend cuts a field at its bound
-rather than overflow it. A field past its accepted bound, a lone surrogate, a chat
-`finish_reason` of `length`, or a Codex `incomplete` stop for `max_output_tokens` is
+rather than overflow it. A lead or source list past its accepted bound, a lone surrogate,
+a chat `finish_reason` of `length`, or a Codex `incomplete` stop for `max_output_tokens` is
 therefore a cut, refused as `too_long` before any other content or source check. Bounds
-count code points, as Python `len` does. The instructions are one fixed text followed
-by this request's numeric budgets (lead, support and source count), rendered by
-`presentation_instructions` from the same validated top-level `limits` object that sets
-the schema bounds, so instructions, schema and input always agree; evidence and
-objective text cannot change a stated budget. The schema is likewise a per-request
-copy. The Codex route attests the exact rendered instructions; chat records their
-hash. Support is written concisely in priority order: requested findings first, then
-material qualifications and uncertainty, then requested dates, context and
-attribution. When the requested findings cannot all fit, the presenter gives a bounded
-summary and states its scope (for example, the main points) rather than claiming
+count code points, as Python `len` does.
+
+If only the support is past its bound, the answer is shown with a shorter support. The
+rules for tags, Unicode, sources and links read the complete support first and refuse as
+usual. Then the support is cut after its last complete sentence or line that fits, and the
+app adds a fixed sentence: "The rest of this answer did not fit here." If sources are
+listed, it also says "The sources below are those of the full answer." The room for these
+words is taken off the support limit before the cut. A line is complete if a line break
+ends it. The end of the text never counts as complete, because the backend may have cut it
+there. An end that is in doubt, such as the full stop after a list number or a common
+abbreviation, is passed over. If nothing complete fits, the answer is refused as
+`too_long`. The lead and the sources do not change, so nothing about the cut is spoken. The
+fixed sentence says that something is missing, not what: the part left out can hold a
+qualification, or the finding a listed source belongs to.
+
+The instructions are one fixed text followed by this request's numeric budgets (lead,
+support and source count), rendered by `presentation_instructions` from the same
+validated top-level `limits` object that sets the schema bounds, so instructions, schema
+and input always agree; evidence and objective text cannot change a stated budget. The
+schema is likewise a per-request copy. The Codex route attests the exact rendered
+instructions; chat records their hash. Support is written concisely in priority order:
+requested findings first, then material qualifications and uncertainty, then requested
+dates, context and attribution. When the requested findings cannot all fit, the presenter
+gives a bounded summary and states its scope (for example, the main points) rather than claiming
 completeness or weakening uncertainty. Support can be empty when the lead fully
 answers the request, including honest uncertainty. Overlong leads are refused, never truncated or independently summarized.
 Normal speech normalization still applies after this projection. An empty source

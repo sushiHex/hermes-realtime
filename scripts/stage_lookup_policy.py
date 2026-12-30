@@ -20,13 +20,13 @@ REVIEWED_SOURCES = {
 }
 REVIEWED_SIZES = {'entrypoint.py': 2612, 'policy.py': 53739}
 REVIEWED_SHARED_SOURCES = {
-    "evidence_presentation": "d081ccceac935c6b4c16d68cd0bbf7368aea1305bcc63f49ef740d267792bb1e",
+    "evidence_presentation": "35ce8355800b14aa615f53dca597ef300ce3bff532e80c568a701175c4cfc79b",
     "presentation_transport": "f147a36d75964aa79761d4198ead3584e13ca7f91691341f51840ba0015bca16",
     "result_limits": "cdb48e4dd7d001b00086a7d816f2d9821e4419ef0799f619f776e16a065adfdb",
     "json_limits": "61aee2bf5abc92397e1fa25a8dc24735fbcc55b1dca4527dd875ba84e2f096ba",
 }
 REVIEWED_SHARED_SIZES = {
-    "evidence_presentation": 31639, "presentation_transport": 26825, "result_limits": 833,
+    "evidence_presentation": 33749, "presentation_transport": 26825, "result_limits": 833,
     "json_limits": 2170,
 }
 # Shared modules that live at the package root rather than under integration/.

@@ -1,8 +1,10 @@
-"""Every presenter output the per-request schema admits renders, or is cut and refused (#550).
+"""Every presenter output the per-request schema admits renders, or is cut (#550).
 
 The presenter backend lands exactly on a schema bound instead of overflowing it, so each
-schema bound is one past the bound the host accepts: an output that reaches a bound was cut
-and is refused as ``too_long`` before any other content check. Every output within the
+schema bound is one past the bound the host accepts: an output that reaches a bound was cut.
+A cut lead or source list is refused as ``too_long`` before any other content check. A cut
+support is shown up to its last complete sentence or line, with the app's own notice, once
+the complete text passed every other rule. Every output within the
 accepted bounds renders inside the unchanged 1800-character detail bound, because the
 footer budget is reserved for the longest sources the presenter may cite, and a source
 whose URL the host could not display is never offered to it.
@@ -190,23 +192,135 @@ def test_accepted_maximum_renders() -> None:
     assert HermesApiTaskSession._completed_result_text(content) == content
 
 
-@pytest.mark.parametrize("field", ["lead", "support", "sources"])
+@pytest.mark.parametrize("field", ["lead", "sources"])
 def test_a_field_at_its_schema_bound_is_cut_and_refused_before_other_checks(field: str) -> None:
     limits = presenter.presentation_limits(CATALOG)
     # Each cut also carries a fault a later check would name, so order is observable.
     lead, support, ids = "Lead.", "", [0]
     if field == "lead":
         lead = "two\nlines" + "x" * (limits["lead"] + 1 - len("two\nlines"))
-    elif field == "support":
-        support = "<detail>" + "y" * (limits["support"] + 1 - len("<detail>"))
-        ids = [9]
     else:
         ids = [0, 0, 7][: limits["sources"] + 1]
         assert len(ids) == limits["sources"] + 1
-    cause = {"lead": "presentation-lead-length", "support": "presentation-support-length",
+    cause = {"lead": "presentation-lead-length",
              "sources": "presentation-source-count"}[field]
     with pytest.raises(ValueError, match=f"^{cause}$"):
         _render(CATALOG, _answer(lead, support, ids))
+
+
+# -- a support past its limit is shortened ----------------------------------------------
+
+SUPPORT = presenter.presentation_limits(CATALOG)["support"]
+NOTICE = "\n\nThe rest of this answer did not fit here."
+SOURCED_NOTICE = NOTICE + " The sources below are those of the full answer."
+
+
+def _cut(text: str, tail: str = "") -> str:
+    """``text`` as the service cuts it: words that end nothing, up to the schema bound."""
+    filler = " Further words without an end" * 80
+    return (text + filler)[: SUPPORT + 1 - len(tail)] + tail
+
+
+def _shown_support(support: str, ids: list[int]) -> str:
+    content = _render(CATALOG, _answer("Lead.", support, ids))
+    assert HermesApiTaskSession._completed_result_text(content) == content
+    head = "<voice>Lead.</voice><detail>Lead.\n\n"
+    foot = (HEADING + "\n".join(CATALOG[index] for index in ids) if ids else "") + "</detail>"
+    assert content.startswith(head) and content.endswith(foot)
+    return content[len(head): -len(foot)]
+
+
+ENDS = {
+    "sentences": ("Paris costs 3 EUR. Rome costs 4 EUR.", "Paris costs 3 EUR. Rome costs 4 EUR."),
+    "question": ("Is it free? Yes! It", "Is it free? Yes!"),
+    "price": ("Paris costs 3 EUR. Rome costs 3.50", "Paris costs 3 EUR."),
+    "price-with-its-sign": ("Paris costs 3 EUR. Rome costs €3.50", "Paris costs 3 EUR."),
+    "price-at-the-end": ("Paris costs €3.50. Rome", "Paris costs €3.50."),
+    "list-lines": ("- Paris: 3 EUR\n- Rome: 4 EUR\n- Berlin",
+                   "- Paris: 3 EUR\n- Rome: 4 EUR"),
+    "windows-lines": ("- Paris: 3 EUR\r\n- Rome", "- Paris: 3 EUR"),
+    "blank-lines": ("- Paris: 3 EUR  \n\n\n- Rome", "- Paris: 3 EUR"),
+    "list-number": ("1. Paris: 3 EUR\n2. Rome", "1. Paris: 3 EUR"),
+    "bold-list-number": ("Fares follow.\n**12.** Rome", "Fares follow."),
+    "numbers-in-one-line": ("1. Paris: 3 EUR. 2. Rome: 4 EUR. 3. Berlin",
+                            "1. Paris: 3 EUR. 2. Rome: 4 EUR."),
+    "title": ("It is old. It was built by Dr. Smith", "It is old."),
+    "initials": ("It is old. The U.S. Treasury", "It is old."),
+    "number-abbreviation": ("It is old. Entry costs approx. 3", "It is old."),
+    "small-letter": ("It is old. Trams, buses etc. and more", "It is old."),
+    "accented-small-letter": ("It is old. Trams, buses etc. également", "It is old."),
+    "opening-hours": ("It is old. It opens 9 a.m. – 6", "It is old."),
+    "afternoon": ("It is open until 6 p.m. Rome", "It is open until 6 p.m."),
+    "quote": ('The sign says "it is free." Rome', 'The sign says "it is free."'),
+    "bold-in-brackets": ("(**Rome is free.**) Berlin", "(**Rome is free.**)"),
+    "cjk": ("パリは3.50ユーロです。ローマは無料です！次は",
+            "パリは3.50ユーロです。ローマは無料です！"),
+    "cjk-quote": ("「無料です。」次は", "「無料です。」"),
+}
+
+
+@pytest.mark.parametrize(("text", "kept"), ENDS.values(), ids=list(ENDS))
+@pytest.mark.parametrize(("ids", "notice"), [([0, 1], SOURCED_NOTICE), ([], NOTICE)],
+                         ids=["sources", "no-sources"])
+def test_a_cut_support_is_shown_up_to_its_last_complete_sentence_or_line(
+    text: str, kept: str, ids: list[int], notice: str,
+) -> None:
+    assert _shown_support(_cut(text), ids) == kept + notice
+
+
+@pytest.mark.parametrize("text", [
+    "", "1. Paris", "\n\n Paris", "Dr. Smith", "Paris costs €3.50",
+], ids=["words", "list-number", "blank-lines", "title", "price"])
+def test_a_cut_support_without_a_complete_sentence_or_line_is_refused(text: str) -> None:
+    with pytest.raises(ValueError, match="^presentation-support-length$"):
+        _render(CATALOG, _answer("Lead.", _cut(text), [0]))
+
+
+@pytest.mark.parametrize("tail", [".", ".\n", "。", "\n"])
+def test_the_end_of_a_cut_support_is_never_a_complete_sentence_or_line(tail: str) -> None:
+    assert _shown_support(_cut("Rome is free.", tail), [0]) == "Rome is free." + SOURCED_NOTICE
+    with pytest.raises(ValueError, match="^presentation-support-length$"):
+        _render(CATALOG, _answer("Lead.", _cut("", tail), [0]))
+
+
+@pytest.mark.parametrize(("ids", "notice"), [([0, 1], SOURCED_NOTICE), ([], NOTICE)],
+                         ids=["sources", "no-sources"])
+def test_room_for_the_notice_is_reserved_before_the_cut(ids: list[int], notice: str) -> None:
+    fits = "y" * (SUPPORT - len(notice) - 1) + "."
+    shown = _shown_support(_cut(fits), ids)
+    assert shown == fits + notice and len(shown) == SUPPORT
+    with pytest.raises(ValueError, match="^presentation-support-length$"):
+        _render(CATALOG, _answer("Lead.", _cut("y" + fits), ids))
+
+
+def test_a_support_exactly_at_its_limit_is_unchanged() -> None:
+    support = _cut("Rome is free.")[:SUPPORT]
+    assert _shown_support(support, [0]) == support
+
+
+@pytest.mark.parametrize(("tail", "ids", "cause"), [
+    ("", [0, 0, 7], "presentation-source-count"),
+    ("\ud83d", [0], "presentation-result-unicode"),
+    ("<detail>", [0], "presentation-content-shape"),
+    ("", ["0"], "presentation-source-id-type"),
+    ("", [9], "presentation-source-id-range"),
+    ("", [0, 0], "presentation-source-id-duplicate"),
+    ("https://", [0], "presentation-inline-link"),
+])
+@pytest.mark.parametrize("text", ["Rome is free.", ""], ids=["can-be-shortened", "cannot"])
+def test_every_other_rule_reads_the_complete_support_first(
+    text: str, tail: str, ids: list[Any], cause: str,
+) -> None:
+    # The fault stands in the part that would not be shown.
+    with pytest.raises(ValueError, match=f"^{cause}$"):
+        _render(CATALOG, _answer("Lead.", _cut(text, tail), ids))
+
+
+def test_a_cut_support_does_not_excuse_a_source_without_evidence() -> None:
+    with pytest.raises(ValueError, match="^presentation-source-without-evidence$"):
+        presenter.render_presentation_response(
+            _chat(_answer("Lead.", _cut("Rome is free."), [0])), CATALOG, "chat_completions", {},
+            passages=MappingProxyType({url: () for url in CATALOG}))
 
 
 def test_a_duplicate_within_the_accepted_count_is_still_refused_as_a_duplicate() -> None:
@@ -281,6 +395,39 @@ async def test_a_cut_reaches_the_attestation_as_too_long(
     cause = "presentation-lead-length" if finish_reason == "stop" else (
         "presentation-content-length")
     assert (marker["reason"], marker["cause"], marker["stage"]) == ("too_long", cause, stage)
+
+
+@pytest.mark.asyncio
+async def test_a_shortened_answer_is_delivered_as_a_normal_grounded_answer(
+    monkeypatch: Any, capsys: Any,
+) -> None:
+    from hermes_realtime.conversation import result_projection
+
+    _install_fake_openai_models(monkeypatch)
+    lead = "Rome is the cheapest."
+    cut = _answer(lead, "- Paris: 3 EUR\n- Rome: 2 EUR\n" + "- Berlin " * 250, [0])
+    observer = _observer(_Formatted(cut))
+    task = asyncio.current_task()
+    assert task is not None
+    _bind_run(observer, task)
+    _web_turn(observer)
+    returned = await asyncio.to_thread(_final_turn, observer, _final_response())
+    published = returned.choices[0].message.content
+
+    body = lead + "\n\n- Paris: 3 EUR\n- Rome: 2 EUR" + SOURCED_NOTICE
+    assert published == (
+        f"<voice>{lead}</voice><detail>{body}{HEADING}{URL}</detail>")
+    assert attestation_outcome(observer.reports[RUN_ID], GENERATION, RUN_ID, published) == (
+        "presented", None)
+    assert _markers(capsys) == []
+    # The host accepts it, speaks the lead alone, and a follow-up still finds the source.
+    assert HermesApiTaskSession._completed_result_text(published) == published
+    voice, visual = result_projection._completion_projections(published)
+    assert (voice, visual) == (lead, body + HEADING + URL)
+    assert result_projection._completion_reference_text(visual) == (
+        body + HEADING + "example.com")
+    handoff = result_projection._conversation_completion_text("completed", voice, visual)
+    assert handoff == " ".join((body + HEADING + "example.com").split())
 
 
 def test_too_long_is_a_refusal_reason() -> None:
@@ -407,7 +554,8 @@ def test_every_admitted_selection_renders_and_passes_the_host_contract() -> None
         longest = sorted(range(len(shown)), key=lambda index: -len(shown[index]))
         selections = [longest[:count], rng.sample(range(len(shown)), rng.randint(0, count)), []]
         for ids in selections:
-            for support in ("y" * limits["support"], ""):
+            cut = ("A word. " * 400)[: limits["support"] + 1]
+            for support in ("y" * limits["support"], "", cut):
                 content = presenter.render_presentation_response(
                     _chat(_answer("x" * limits["lead"], support, ids)), shown,
                     "chat_completions", {}, passages=shown_passages)
