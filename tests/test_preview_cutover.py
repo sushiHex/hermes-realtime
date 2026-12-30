@@ -3175,10 +3175,12 @@ _EXAMPLES = Path(__file__).resolve().parents[1] / "scripts"
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the example plan uses Windows paths")
 def test_shipped_native_examples_satisfy_the_offline_validators(tmp_path):
+    from hermes_realtime.host_launcher import _build_argument_parser
     from scripts.native_work_profile import StatusServer, build_native_work_profile
 
     plan = preview_cutover.load_plan(_EXAMPLES / "preview-plan.example.json")
     assert plan.policy_mode == "native"
+    assert plan.models["foreground"] == _build_argument_parser().parse_args([]).codex_model
     config = preview_cutover._profile_config(
         (_EXAMPLES / "native-profile-config.example.yaml").read_bytes()
     )

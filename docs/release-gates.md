@@ -231,7 +231,7 @@ against the release model and effort:
 
 ```sh
 env -u PYTHONPATH uv run --frozen python scripts/evaluate_conversation_quality.py \
-  --model gpt-5.6-terra \
+  --model gpt-6.1-terra \
   --effort low \
   --label candidate \
   --output .runtime/conversation-quality.json
@@ -524,7 +524,7 @@ env -u PYTHONPATH \
   PYTHONPATH="$HERMES_REALTIME_SOURCE;$HERMES_AGENT_SOURCE" \
   python scripts/real_natural_work_gate.py \
     --env-file "$HERMES_HOME/.env" \
-    --model gpt-5.6-terra \
+    --model gpt-6.1-terra \
     --effort low \
     --pairs 125 \
     --warmups-per-arm 5 \

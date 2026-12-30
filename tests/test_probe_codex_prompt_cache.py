@@ -341,7 +341,7 @@ def test_output_is_numbers_and_fixed_labels_only(
                         "request", "usageUpdates")
         )
     allowed = {
-        "0.167.0", "gpt-5.6-terra", "a", "b", "c", "codex-prompt-cache/1", "completed",
+        "0.167.0", "gpt-6.1-terra", "a", "b", "c", "codex-prompt-cache/1", "completed",
         "affinity_per_thread", probe.VERDICT_MEANINGS["affinity_per_thread"],
         *report, *report["requests"][0],
     }

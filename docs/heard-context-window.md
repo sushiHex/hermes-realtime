@@ -265,8 +265,8 @@ as historical result evidence, rather than establishing the current task invento
 ## Codex
 
 The Codex adapter renders the conversation snapshot as one prompt. About 30,000 characters is roughly
-10,000 tokens. The default model, `gpt-5.6-terra`, reports a context window of 272,000 tokens
-in the local Codex model catalog, so the snapshot is under 4% of it. No context-window override
+10,000 tokens. The default model, `gpt-6.1-terra`, reports a context window of 500,000 tokens
+in the local Codex model catalog, so the snapshot is about 2% of it. No context-window override
 is required for Codex.
 
 ## Review windows within the companion's byte budget

@@ -422,7 +422,7 @@ def parse_args() -> argparse.Namespace:
         description="Characterize bounded realtime conversation quality"
     )
     parser.add_argument("--corpus", type=Path, default=_DEFAULT_CORPUS)
-    parser.add_argument("--model", default="gpt-5.6-terra")
+    parser.add_argument("--model", default="gpt-6.1-terra")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--label", default="conversation-quality")
     parser.add_argument("--output", type=Path)

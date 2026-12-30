@@ -2139,7 +2139,7 @@ async def run_real_gate(
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=Path.cwd() / ".env")
-    parser.add_argument("--model", default="gpt-5.6-terra")
+    parser.add_argument("--model", default="gpt-6.1-terra")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--codex-executable")
     parser.add_argument("--pairs", type=int, default=125)

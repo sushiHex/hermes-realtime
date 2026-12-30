@@ -474,7 +474,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(QUOTA_FLAG, dest="acknowledged", action="store_true",
                         help=f"required: the probe sends {REQUEST_COUNT} model requests")
-    parser.add_argument("--model", default="gpt-5.6-terra")
+    parser.add_argument("--model", default="gpt-6.1-terra")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--codex-executable", default=None)
     parser.add_argument("--pause-seconds", type=_bounded_seconds(0, 60), default=5.0,
