@@ -428,6 +428,9 @@ EMIT_SITES: dict[str, dict[str, int]] = {
     "playback-volume-preference": {
         "web/src/playback-volume.ts": 1,
     },
+    "port-table": {
+        "scripts/port_table.py": 1,
+    },
     "presentation-credential-refused": {
         "src/hermes_realtime/integration/presentation_transport.py": 1,
     },

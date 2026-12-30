@@ -1840,14 +1840,14 @@ def test_state_root_is_checked_before_a_run_owns_anything(tmp_path, fault, categ
 
 def test_serve_refuses_a_held_state_root_before_it_owns_anything(tmp_path, monkeypatch):
     from hermes_realtime.integration.run_record import lock_run_record, unlock_run_record
-    from scripts import lookup_backend_task, rehearse_desktop_mvp
+    from scripts import port_table, rehearse_desktop_mvp
 
     plan = preview_cutover.load_plan(_plan(tmp_path)[0])
     plan.output.mkdir()
     monkeypatch.setattr(preview_cutover.sys, "platform", "win32")
     monkeypatch.setattr(preview_cutover, "_active_plan", lambda path: (plan, {}, plan.output))
     monkeypatch.setattr(preview_cutover, "preflight", lambda *_: None)
-    monkeypatch.setattr(lookup_backend_task, "listener_rows", lambda _: [])
+    monkeypatch.setattr(port_table, "listener_rows", lambda _: [])
     monkeypatch.setattr(
         rehearse_desktop_mvp, "Containment",
         lambda: pytest.fail("a run that cannot have the store must not own children"),
@@ -2849,7 +2849,7 @@ def test_persistent_launch_preserves_fixed_spawn_refusal(tmp_path, monkeypatch):
 
 
 def test_actual_serve_refuses_inherited_job_before_containment_or_children(tmp_path, monkeypatch):
-    from scripts import lookup_backend_task, rehearse_desktop_mvp
+    from scripts import port_table, rehearse_desktop_mvp
 
     (tmp_path / "state").mkdir()
     (tmp_path / "state/hermes-runs-v1.json").write_text(
@@ -2863,7 +2863,7 @@ def test_actual_serve_refuses_inherited_job_before_containment_or_children(tmp_p
     monkeypatch.setattr(preview_cutover.sys, "platform", "win32")
     monkeypatch.setattr(preview_cutover, "_active_plan", lambda path: (plan, {}, tmp_path))
     monkeypatch.setattr(preview_cutover, "preflight", lambda *_: None)
-    monkeypatch.setattr(lookup_backend_task, "listener_rows", lambda _: [])
+    monkeypatch.setattr(port_table, "listener_rows", lambda _: [])
     monkeypatch.setattr(preview_cutover, "_require_ports_bindable", lambda _plan: None)
 
     def inherited(*, interpreter):
@@ -3381,12 +3381,12 @@ def _media_plan(tmp_path: Path, tcp: int, udp: int) -> preview_cutover.PreviewPl
     )
 
 
-_REAL_NETSTAT = pytest.mark.skipif(
-    sys.platform != "win32", reason="enumerates real Windows netstat rows"
+_REAL_PORTS = pytest.mark.skipif(
+    sys.platform != "win32", reason="reads the Windows port tables"
 )
 
 
-@_REAL_NETSTAT
+@_REAL_PORTS
 def test_wildcard_bound_udp_socket_is_observed_and_release_is_seen():
     held = _ephemeral_udp_socket()
     try:
@@ -3397,7 +3397,7 @@ def test_wildcard_bound_udp_socket_is_observed_and_release_is_seen():
     assert preview_cutover._bound_udp_count([taken]) == 0
 
 
-@_REAL_NETSTAT
+@_REAL_PORTS
 def test_loopback_tcp_listener_is_observed_and_release_is_seen():
     held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -3419,37 +3419,6 @@ def test_the_port_probe_never_shares_a_port_another_program_holds(monkeypatch, k
         )
         with pytest.raises(preview_cutover.PreviewRefusal, match="selected_port_occupied"):
             preview_cutover._require_ports_bindable(None)
-
-
-_NETSTAT_UDP = {
-    "udp": (
-        "\nActive Connections\n\n  Proto  Local Address          Foreign Address        State\n"
-        "  UDP    0.0.0.0:7882           *:*                                    4242\n"
-        "  UDP    192.168.1.5:7882       *:*                                    4242\n"
-        "  UDP    127.0.0.1:17882        *:*                                    77\n"
-        "  TCP    127.0.0.1:7882         0.0.0.0:0              LISTENING       9\n"
-    ),
-    "udpv6": "  UDP    [::]:7882              *:*                                    4242\n",
-}
-
-
-def test_udp_rows_parse_every_local_address_on_the_port(monkeypatch):
-    from scripts import lookup_backend_task
-
-    def run(command, **_kwargs):
-        assert command[:3] == ["netstat", "-ano", "-p"]
-        return subprocess.CompletedProcess(command, 0, stdout=_NETSTAT_UDP[command[3]])
-
-    # CREATE_NO_WINDOW exists only on Windows; the parser test must also run elsewhere.
-    monkeypatch.setattr(lookup_backend_task.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
-    monkeypatch.setattr(lookup_backend_task.subprocess, "run", run)
-
-    assert lookup_backend_task.udp_rows(7882) == [
-        ("0.0.0.0", 4242), ("192.168.1.5", 4242), ("[::]", 4242),
-    ]
-    assert lookup_backend_task.udp_rows(17882) == [("127.0.0.1", 77)]
-    assert lookup_backend_task.udp_rows(788) == []
-
 
 
 def test_plan_without_media_ports_checks_no_udp_port(tmp_path):
@@ -3482,7 +3451,7 @@ def _normal_stop_previous(
     return previous
 
 
-@_REAL_NETSTAT
+@_REAL_PORTS
 def test_normal_stop_accepts_released_previous_media_ports(tmp_path, monkeypatch):
     tcp, udp = _free_udp_port(), _free_udp_port()
     plan = _media_plan(tmp_path, 17891, 17892)
@@ -3496,7 +3465,7 @@ def test_normal_stop_accepts_released_previous_media_ports(tmp_path, monkeypatch
     )
 
 
-@_REAL_NETSTAT
+@_REAL_PORTS
 def test_normal_stop_refuses_previous_media_udp_still_held(tmp_path, monkeypatch):
     plan = _media_plan(tmp_path, 17891, 17892)
     held = _ephemeral_udp_socket()
@@ -3514,7 +3483,7 @@ def test_normal_stop_refuses_previous_media_udp_still_held(tmp_path, monkeypatch
         held.close()
 
 
-@_REAL_NETSTAT
+@_REAL_PORTS
 def test_normal_stop_refuses_previous_media_tcp_still_listening(tmp_path, monkeypatch):
     plan = _media_plan(tmp_path, 17891, 17892)
     tcp = _free_udp_port()
@@ -3529,7 +3498,7 @@ def test_normal_stop_refuses_previous_media_tcp_still_listening(tmp_path, monkey
         preview_cutover.verify_normal_stop(previous, plan)
 
 
-@_REAL_NETSTAT
+@_REAL_PORTS
 def test_normal_stop_refuses_the_new_plans_udp_media_port_in_use(tmp_path, monkeypatch):
     held = _ephemeral_udp_socket()
     try:
@@ -3556,7 +3525,7 @@ def test_normal_stop_refuses_malformed_previous_media_ports(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("which", ["tcp", "udp"])
-@_REAL_NETSTAT
+@_REAL_PORTS
 def test_abandoned_run_refuses_previous_media_port_still_held(tmp_path, monkeypatch, which):
     plan_path, _ = _plan(tmp_path)
     plan = preview_cutover.load_plan(plan_path)

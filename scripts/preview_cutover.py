@@ -178,7 +178,7 @@ def _checked_ports(plan: PreviewPlanV1) -> list[int]:
 
 
 def _udp_rows(port: int) -> list[tuple[str, int]]:
-    from scripts.lookup_backend_task import udp_rows
+    from scripts.port_table import udp_rows
 
     rows: list[tuple[str, int]] = udp_rows(port)
     return rows
@@ -1551,7 +1551,7 @@ def _read_json_file(path: Path, limit: int = _JSON_LIMIT) -> dict[str, Any]:
 
 
 def _listener_rows(port: int) -> list[tuple[str, int]]:
-    from scripts.lookup_backend_task import listener_rows
+    from scripts.port_table import listener_rows
 
     return listener_rows(port)
 
@@ -3258,9 +3258,12 @@ def stop_preview(output: Path, timeout: float = 180.0) -> dict[str, Any]:
 def _is_category_refusal(error: BaseException) -> bool:
     """Only these exact types carry a fixed category that is safe to retain verbatim."""
     from scripts.native_work_profile import NativeProfileRefusal
+    from scripts.port_table import PortTableUnreadable
     from scripts.preview_readiness import PreviewReadinessRefusal
 
-    return type(error) in (PreviewRefusal, PreviewReadinessRefusal, NativeProfileRefusal)
+    return type(error) in (
+        PreviewRefusal, PreviewReadinessRefusal, NativeProfileRefusal, PortTableUnreadable,
+    )
 
 
 # The error types a status line may name. ``prepare`` reads the line of its own preflight and

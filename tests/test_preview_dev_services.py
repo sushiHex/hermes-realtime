@@ -115,10 +115,11 @@ def dev_service_case(tmp_path, monkeypatch):
     import scripts.local_livekit as local_livekit
     import scripts.lookup_backend_logs as lookup_backend_logs
     import scripts.lookup_backend_task as lookup_backend_task
+    import scripts.port_table as port_table
     import scripts.preview_owner_launch as owner_launch
     import scripts.rehearse_desktop_mvp as owner
 
-    monkeypatch.setattr(lookup_backend_task, "listener_rows", kernel_listener_reader)
+    monkeypatch.setattr(port_table, "listener_rows", kernel_listener_reader)
     monkeypatch.setattr(preview_cutover, "_listener_rows", kernel_listener_reader)
     monkeypatch.setattr(owner_launch, "assert_independent_owner", lambda **_kwargs: None)
 
