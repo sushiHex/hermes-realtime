@@ -58,6 +58,9 @@ class CaseObservation(NamedTuple):
     response: str
     segments: tuple[str, ...]
     latency_ms: float
+    first_speakable_ms: float | None = None
+    tool_calls: int | None = None
+    knowledge_calls: int | None = None
 
 
 class ShadowWorkHandler:
@@ -291,6 +294,9 @@ def quality_report(
                 "response": observation.response,
                 "segments": list(observation.segments),
                 "latencyMs": observation.latency_ms,
+                "firstSpeakableMs": observation.first_speakable_ms,
+                "shadowToolCalls": observation.tool_calls,
+                "shadowKnowledgeCalls": observation.knowledge_calls,
                 "metrics": metrics,
                 "requirementMatches": requirement_matches,
                 "violations": violations,
@@ -340,21 +346,27 @@ async def evaluate(
     observations: list[CaseObservation] = []
     try:
         for revision, case in enumerate(corpus.cases, start=1):
+            work_before, knowledge_before = len(shadow.calls), len(knowledge.calls)
+            first_speakable = None
+            segments: list[str] = []
             started = time.perf_counter()
-            segments = tuple(
-                [
-                    segment
-                    async for segment in inference.stream(
-                        snapshot_for_case(case, revision=revision),
-                        turn_id=f"turn_conversation_quality_{revision:02d}",
-                    )
-                ]
-            )
+            async for segment in inference.stream(
+                snapshot_for_case(case, revision=revision),
+                turn_id=f"turn_conversation_quality_{revision:02d}",
+            ):
+                if not isinstance(segment, str):
+                    raise TypeError("expected conversation text")
+                if first_speakable is None and segment.strip():
+                    first_speakable = round((time.perf_counter() - started) * 1000, 3)
+                segments.append(segment)
             observations.append(
                 CaseObservation(
                     case_id=case.case_id,
                     response=" ".join(segments),
-                    segments=segments,
+                    segments=tuple(segments),
+                    first_speakable_ms=first_speakable,
+                    tool_calls=len(shadow.calls) - work_before,
+                    knowledge_calls=len(knowledge.calls) - knowledge_before,
                     latency_ms=round((time.perf_counter() - started) * 1000, 3),
                 )
             )

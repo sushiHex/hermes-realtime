@@ -177,3 +177,48 @@ def test_conversation_quality_report_passes_bounded_relevant_conversation() -> N
     )
     assert searched["gate"] == "failed"
     assert searched["summary"]["shadow_knowledge_calls"] == 1
+
+
+@pytest.mark.asyncio
+async def test_first_speakable_and_tool_counts_are_local_to_one_attempt(monkeypatch):
+    evaluator = _load_script()
+    corpus = evaluator.load_corpus(_FIXTURE)
+    corpus = corpus._replace(cases=corpus.cases[:2])
+    attempts = []
+    now = 0.0
+
+    class Inference:
+        def __init__(self, *, current_fact_lookup, **kwargs):
+            self.lookup = current_fact_lookup
+
+        def bind_work_tools(self, handler):
+            self.work = handler
+
+        async def stream(self, snapshot, *, turn_id):
+            nonlocal now
+            attempts.append(turn_id)
+            now += 0.125
+            yield " "
+            if snapshot.revision == 1:
+                await self.work.start_work(objective="test", invocation_id="one")
+                await self.lookup.lookup("test")
+                now += 0.25
+                yield "Doing well."
+                now += 0.5
+                yield "How about you?"
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr(evaluator, "CodexAppServerStreamingInference", Inference)
+    monkeypatch.setattr(evaluator, "time", type("Clock", (), {"perf_counter": lambda: now}))
+    report = await evaluator.evaluate(corpus, model="fake", effort="low", label="test")
+    assert len(set(attempts)) == len(attempts) == 2
+    first, empty = report["cases"]
+    assert first["firstSpeakableMs"] == 375
+    assert first["latencyMs"] == 875
+    assert first["shadowToolCalls"] == first["shadowKnowledgeCalls"] == 1
+    assert empty["firstSpeakableMs"] is None
+    assert empty["shadowToolCalls"] == empty["shadowKnowledgeCalls"] == 0
+    assert "empty_response" in empty["violations"]
+    assert report["gate"] == "failed"
