@@ -46,18 +46,19 @@ async def test_each_cut_predicate_has_its_own_cause_and_stays_too_long(
 
 @pytest.mark.parametrize(("first", "second"), [
     ("lead", "support"), ("lead", "sources"), ("lead", "unicode"),
-    ("support", "sources"), ("support", "unicode"), ("sources", "unicode"),
+    ("sources", "support"), ("unicode", "support"), ("sources", "unicode"),
 ])
 def test_an_input_breaking_two_predicates_is_named_by_the_first_in_order(
     first: str, second: str,
 ) -> None:
-    # Fixed order: lead length, support length, source count, Unicode.
+    # Fixed order: lead length, source count, Unicode. Support length comes after every
+    # other rule, because a support that passes them can still be shortened (#550).
     lead, support, ids = LEAD, "", [0]
     for name in (first, second):
         if name == "lead":
             lead = "x" * (LIMITS["lead"] + 1)
         elif name == "support":
-            support = "s" * (LIMITS["support"] + 1)
+            support += "s" * (LIMITS["support"] + 1)
         elif name == "sources":
             ids = [0] * (LIMITS["sources"] + 1)
         else:

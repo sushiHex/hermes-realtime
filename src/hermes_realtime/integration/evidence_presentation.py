@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import secrets
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
@@ -119,6 +120,24 @@ MAX_PRESENTATION_FOOTER_CHARS = 600
 
 SOURCES_HEADING = "\n\nSources:\n"
 
+# The app's own words after a support that was shortened; the second only above a footer.
+SHORTENED_NOTICE = "\n\nThe rest of this answer did not fit here."
+SHORTENED_SOURCES_NOTICE = " The sources below are those of the full answer."
+
+# Where a sentence or a line can end. Closing quotes, brackets and emphasis belong to the
+# sentence. A Latin sentence needs the space after it (3.50 has none), a CJK one does not.
+# The lookbehind tries a run of stops once, not once per stop.
+_CLOSERS = r"""["'”’»)\]*_`」』）】》]*"""
+_SENTENCE_OR_LINE_END = re.compile(
+    rf"\n|[。！？]+{_CLOSERS}|(?<![.!?…])[.!?…]+{_CLOSERS}(?=\s)")
+# A full stop that ends no sentence: after a list number, an initial, or an abbreviation that
+# stands before a name or a number. "a.m." and "p.m." often do end one, so "m" is left out.
+_OPEN_FULL_STOP = re.compile(
+    r"(?:(?<![^\s(*_])\d{1,3}"
+    r"|\b(?:[A-Za-ln-z]|Mrs?|Ms|Dr|Prof|St|Mt|No|vs|ca|approx|incl|excl))"
+    rf"\.{_CLOSERS}\Z"
+)
+
 _LIMIT_KEYS = frozenset({"lead", "support", "sources"})
 
 def frozen(value: object) -> str:
@@ -207,7 +226,8 @@ def presentation_schema(source_input: str) -> dict[str, Any]:
     """A per-request schema copy: every bound one past the limits packed in the input.
 
     The presenter backend cuts a field at its schema bound instead of overflowing it, so an
-    output that reaches a bound was cut, and the render refuses it as ``too_long``.
+    output that reaches a bound was cut. The render shortens a cut support to what is
+    complete, and refuses any other cut as ``too_long``.
     """
     limits, count = _input_limits(source_input)
     schema = copy.deepcopy(PRESENTATION_SCHEMA)
@@ -510,6 +530,24 @@ def captured_passages(
                 "category": "unbound", "kind": kind, "count": unbound}), flush=True)
 
 
+def _shortened_support(support: str, limit: int, *, sourced: bool) -> str:
+    """A support past ``limit`` up to its last complete sentence or line, and the notice.
+
+    The notice's room comes off the limit first. So whatever is kept ends before the text
+    does, and the last sentence or line, which the backend may have cut, is never taken for
+    a complete one. A doubtful end is passed over: that only shows less.
+    """
+    notice = SHORTENED_NOTICE + (SHORTENED_SOURCES_NOTICE if sourced else "")
+    for end in reversed([*_SENTENCE_OR_LINE_END.finditer(support)]):
+        kept = support[:end.end()].rstrip()
+        following = support[end.end():].lstrip()[:1]
+        if 0 < len(kept) <= limit - len(notice) and (end.group() == "\n" or not (
+                following.islower() or following in {"-", "–", "—"}
+                or _OPEN_FULL_STOP.search(kept))):
+            return kept + notice
+    raise ValueError("presentation-support-length")
+
+
 def render_presentation_response(
     formatted: Any, catalog: tuple[str, ...], api_mode: str, evidence: dict[str, Any],
     *, passages: Passages,
@@ -571,17 +609,15 @@ def render_presentation_response(
     ids = value["source_ids"]
     # Each schema bound is one past its accepted bound, and the backend lands on a bound
     # rather than overflow it: a field past its accepted bound was cut. Bounds count code
-    # points, as ``len`` does; a lone surrogate is a split character. Refused first.
+    # points, as ``len`` does; a lone surrogate is a split character. Refused first, except
+    # a cut support: the rules below read it whole, and only then is it shortened.
     # Each predicate names itself so the refusal marker says which one fired; all four
     # still map to the same user-visible reason (``too_long``). Fixed evaluation order,
-    # so an input violating several is named by the first: lead length, support length,
-    # source count, then Unicode. The order does not change what is refused, only the
-    # name given to it.
+    # so an input violating several is named by the first: lead length, source count, then
+    # Unicode; support length comes after every other rule on the fields.
     limits = presentation_limits(catalog)
     if len(lead) > limits["lead"]:
         raise ValueError("presentation-lead-length")
-    if len(support) > limits["support"]:
-        raise ValueError("presentation-support-length")
     if type(ids) is list and len(ids) > limits["sources"]:
         raise ValueError("presentation-source-count")
     if not has_valid_result_unicode(lead) or not has_valid_result_unicode(support):
@@ -616,10 +652,12 @@ def render_presentation_response(
     if any(marker in (lead + "\n\n" + support).casefold()
            for marker in ("http://", "https://", "www.")):
         raise ValueError("presentation-inline-link")
+    evidence["stage"] = "content"
+    if len(support) > limits["support"]:
+        support = _shortened_support(support, limits["support"], sourced=bool(ids))
     detail = lead + ("\n\n" + support if support else "")
     if ids:
         detail += SOURCES_HEADING + "\n".join(catalog[index] for index in ids)
-    evidence["stage"] = "content"
     # The backstop for a route that ignores bounds. Recorded before the check so a refusal
     # carries it.
     evidence["rendered_detail_length"] = len(detail)
