@@ -351,9 +351,57 @@ async def test_cancelled_publication_remains_owned_for_disconnect_cleanup() -> N
     room.local_participant.release.set()
     await peer.disconnect()
 
-    assert room.local_participant.unpublished == ["TR_delayed"]
     assert room.disconnect_calls == 1
     assert peer._audio_source is None
+    assert peer._publication_task is None
+    assert peer._publication_sid is None
+
+
+class _ClosedConnectionPublisher(_DelayedPublisher):
+    async def unpublish_track(self, track_sid: str) -> None:
+        raise RuntimeError("engine: internal webrtc failure")
+
+
+@pytest.mark.asyncio
+async def test_disconnect_leaves_a_room_whose_connection_has_already_closed() -> None:
+    """LiveKit can close the connection before the peer hears "disconnected"."""
+    peer = LiveKitRoomPeer(_connection(), identity="peer")
+    room = _DelayedPublicationRoom()
+    room.local_participant = _ClosedConnectionPublisher()
+    room.local_participant.release.set()
+    peer._room = cast(Any, room)
+    peer._connected = True
+    await peer.publish_audio(
+        AudioFrame(pcm=b"\x00\x00" * 480, sample_rate_hz=48_000, channels=1)
+    )
+
+    await peer.disconnect()
+
+    assert room.disconnect_calls == 1
+    assert not peer.connected
+    assert peer._closed
+    assert peer._audio_source is None
+    assert peer._publication_sid is None
+
+
+@pytest.mark.asyncio
+async def test_failed_leave_keeps_no_track_whose_source_is_closed() -> None:
+    """The room stays open for a retry, but nothing may count the silent track as usable."""
+    peer = LiveKitRoomPeer(_connection(), identity="peer")
+    source = _Closable()
+    peer._audio_source = cast(Any, source)
+    peer._local_track = cast(Any, object())
+    peer._publication_sid = "TR_silent"
+    peer._room = cast(Any, _FailingRoom())
+    peer._connected = True
+
+    with pytest.raises(RuntimeError, match="provider disconnect failed"):
+        await peer.disconnect()
+
+    assert source.closed
+    assert peer.connected
+    assert peer._publication_sid is None
+    assert peer._local_track is None
 
 
 @pytest.mark.asyncio
@@ -420,7 +468,8 @@ async def test_sequential_speech_chunks_reuse_one_publication_until_disconnect()
     assert room.local_participant.unpublished == []
 
     await peer.disconnect()
-    assert room.local_participant.unpublished == ["TR_delayed"]
+    assert room.disconnect_calls == 1
+    assert peer._publication_sid is None
 
 
 @pytest.mark.asyncio
@@ -442,7 +491,8 @@ async def test_disconnect_waits_for_in_flight_publication() -> None:
     await publish_task
     await disconnect_task
 
-    assert room.local_participant.unpublished == ["TR_delayed"]
+    assert room.disconnect_calls == 1
+    assert peer._publication_sid is None
     assert peer._audio_source is None
     assert not peer.connected
 

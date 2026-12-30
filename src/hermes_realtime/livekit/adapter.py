@@ -712,22 +712,15 @@ class LiveKitRoomPeer:
                                 self._audio_stream_name = None
                                 self._audio_stream_identity = None
 
-                        if self._connected and self._publication_sid is not None:
-                            publication_sid = self._publication_sid
-
-                            async def unpublish_track() -> None:
-                                await self._room.local_participant.unpublish_track(
-                                    publication_sid
-                                )
-
-                            if await attempt(unpublish_track):
-                                self._publication_sid = None
-                                self._local_track = None
-
+                        # The track isn't withdrawn here: leaving the room ends it. LiveKit
+                        # refuses to withdraw a track once its connection has closed, which
+                        # can be before the "disconnected" event arrives.
                         if self._audio_source is not None:
                             source = self._audio_source
                             if await attempt(source.aclose):
                                 self._audio_source = None
+                                self._publication_sid = None
+                                self._local_track = None
                                 self._active_speech_track_name = None
                                 self._active_speech_chunk_key = None
                                 self._speech_publication_ready = False
