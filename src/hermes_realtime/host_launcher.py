@@ -198,6 +198,7 @@ from hermes_realtime.speech import (
 _PublicValue = str | int | bool | None
 # Where Hermes serves its API unless told otherwise (its own default host and port).
 DEFAULT_HERMES_API_URL = "http://127.0.0.1:8642"
+_DEFAULT_CODEX_MODEL = "gpt-6.1-terra"
 _LIVEKIT_CONFIRMATION_MARGIN_SECONDS = 10.0
 _LIVEKIT_CONFIRMATION_TIMEOUT_SECONDS = (
     MAX_SPEECH_CHUNK_DURATION_SECONDS + _LIVEKIT_CONFIRMATION_MARGIN_SECONDS
@@ -2162,7 +2163,7 @@ def build_local_host_launcher(
     ollama_num_gpu: int | None = None,
     ollama_think: bool | None = None,
     local_model_selection: bool = False,
-    codex_model: str = "gpt-5.6-terra",
+    codex_model: str = _DEFAULT_CODEX_MODEL,
     codex_effort: str = "low",
     codex_executable: str | None = None,
     hermes_context: HermesRepresentativeContext | None = None,
@@ -3906,7 +3907,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="explicit model-supported thinking on/off; default omits the native request option")
     parser.add_argument("--local-model-selection", action="store_true",
         help="choose an installed Ollama model and context in the browser before connecting")
-    parser.add_argument("--codex-model", default="gpt-5.6-terra")
+    parser.add_argument("--codex-model", default=_DEFAULT_CODEX_MODEL)
     parser.add_argument(
         "--codex-effort",
         choices=("none", "low", "medium", "high", "xhigh", "max", "ultra"),

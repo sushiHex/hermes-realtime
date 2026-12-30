@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import subprocess
 import sys
@@ -42,6 +43,7 @@ from hermes_realtime.host_launcher import (
     _SerializedSpeechPlayback,
     _SessionTokenUsageAccumulator,
     _voice_input_ready_data,
+    build_local_host_launcher,
     main,
 )
 from hermes_realtime.integration import (
@@ -1031,6 +1033,12 @@ def test_host_cli_natural_work_tools_are_explicit_and_reversibly_disabled() -> N
     assert parser.parse_args(["--no-natural-work-tools"]).natural_work_tools is False
     with pytest.raises(SystemExit):
         parser.parse_args(["--natural-work-tools", "--no-natural-work-tools"])
+
+
+def test_host_cli_and_builder_share_the_default_codex_model() -> None:
+    assert _build_argument_parser().parse_args([]).codex_model == "gpt-6.1-terra"
+    builder = inspect.signature(build_local_host_launcher)
+    assert builder.parameters["codex_model"].default == "gpt-6.1-terra"
 
 
 def test_host_cli_task_start_policy_is_explicit_and_rejects_unknown():

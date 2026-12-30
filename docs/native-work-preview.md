@@ -72,7 +72,7 @@ names these commands create in it.
 
    ```powershell
    mkdir "$root\codex"
-   $codex = "https://github.com/openai/codex/releases/download/rust-v0.145.0"
+   $codex = "https://github.com/openai/codex/releases/download/rust-v0.180.0"
    curl.exe --fail --location --output "$root\codex.tar.gz" `
      "$codex/codex-package-x86_64-pc-windows-msvc.tar.gz"
    tar -xzf "$root\codex.tar.gz" -C "$root\codex"
@@ -240,12 +240,14 @@ into a new output.
 ### Codex CLI
 
 `executables.codex` is the absolute path to an installed Codex CLI executable. The setup
-installs `rust-v0.145.0`, whose Windows package release qualification admits by archive
-SHA-256 (`scripts/qualification_codex_files.py`); the preview itself does not check the CLI
-version. Sign in with a ChatGPT account; `codex login status` reports it. The live-credential
-route requires file-based CLI credential storage, and keyring-only storage is unsupported
+installs `rust-v0.180.0`, the version this preview was run with on `gpt-6.1-terra`; an older
+one may not offer that model. The preview itself does not check the CLI version. Release
+qualification does: it still admits only the `rust-v0.145.0` Windows package, by archive
+SHA-256 (`scripts/qualification_codex_files.py`). Sign in with a ChatGPT account;
+`codex login status` reports it. The live-credential route requires file-based CLI credential
+storage, and keyring-only storage is unsupported
 ([live credentials](live-credentials.md)). The signed-in account must have the plan's
-`models.foreground`, `gpt-5.6-terra` in the example, and on that route its
+`models.foreground`, `gpt-6.1-terra` in the example, and on that route its
 `models.background` too.
 
 ### vram-mcp

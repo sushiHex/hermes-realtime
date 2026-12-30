@@ -386,7 +386,7 @@ def _report(samples: list[dict[str, Any]]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--provider", choices=("openai-codex", "ollama"), default="openai-codex")
-    parser.add_argument("--model", default="gpt-5.6-terra")
+    parser.add_argument("--model", default="gpt-6.1-terra")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--samples", type=int, default=10)
     parser.add_argument("--history-turns", type=int, default=60)
