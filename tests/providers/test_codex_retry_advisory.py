@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 from collections.abc import Mapping
 
 import pytest
@@ -86,6 +87,17 @@ def refusal_category(error):
             return str(current).removeprefix("Codex error notification refused: ")
         current = current.__cause__
     return None
+
+
+def refusal_markers(output):
+    prefix = "[codex-error-notification] "
+    return [json.loads(line.removeprefix(prefix))
+            for line in output.splitlines() if line.startswith(prefix)]
+
+
+def coded(info, **changes):
+    return advisory(error={"message": "SYNTHETIC_PRIVATE_error", "codexErrorInfo": info,
+                           "additionalDetails": "SYNTHETIC_PRIVATE_details"}, **changes)
 
 
 @pytest.mark.asyncio
@@ -186,7 +198,8 @@ async def test_dynamic_request_counts_as_activity_before_async_routing():
     ({"turnId": "stale_turn"}, "identity"), ({"threadId": "stale_thread"}, "identity"),
     ({"willRetry": False}, "terminal"), ({"willRetry": 1}, "malformed"),
     ({"error": {"message": 1}}, "malformed"),
-    ({"error": {"message": "synthetic", "codexErrorInfo": "unknown_code"}}, "malformed"),
+    ({"error": {"message": "synthetic", "codexErrorInfo": "SYNTHETIC_PRIVATE_code"}},
+     "unknown_code"),
 ])
 async def test_noneligible_notifications_remain_fail_closed(change, category, capsys):
     transport = RetryTransport([advisory(**change), delta()])
@@ -200,6 +213,72 @@ async def test_noneligible_notifications_remain_fail_closed(change, category, ca
     output = capsys.readouterr().out
     assert "[codex-error-notification] " in output
     assert "SYNTHETIC_PRIVATE" not in output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("info,code", [
+    ("modelNotFound", "modelNotFound"),
+    ({"httpConnectionFailed": {"httpStatusCode": 429}}, "httpConnectionFailed"),
+    (None, None),
+])
+async def test_terminal_error_names_its_known_code_after_a_counted_retry(info, code, capsys):
+    transport = RetryTransport([coded("rateLimitExceeded"), coded(info, willRetry=False)])
+    inference = inference_for(transport)
+    try:
+        with pytest.raises(RuntimeError) as failure:
+            await collect(inference)
+        assert refusal_category(failure.value) == "terminal"
+    finally:
+        await inference.close()
+    output = capsys.readouterr().out
+    assert refusal_markers(output) == [{"category": "terminal", "advisories": 1, "code": code}]
+    assert "SYNTHETIC_PRIVATE" not in output
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_retry_notice_lets_the_turn_complete(capsys):
+    transport = RetryTransport([coded("rateLimitExceeded"), delta()])
+    inference = inference_for(transport)
+    try:
+        assert await collect(inference) == ["Four."]
+    finally:
+        await inference.close()
+    assert refusal_markers(capsys.readouterr().out) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("will_retry", [False, True])
+@pytest.mark.parametrize("info,category", [
+    ("SYNTHETIC_PRIVATE_code", "unknown_code"),
+    ({"SYNTHETIC_PRIVATE_code": {"detail": "SYNTHETIC_PRIVATE_detail"}}, "unknown_code"),
+    (404, "malformed"), (["modelNotFound"], "malformed"),
+    ({"SYNTHETIC_PRIVATE_code": None}, "malformed"),
+])
+async def test_unlisted_code_is_refused_apart_from_a_malformed_one(
+    info, category, will_retry, capsys, caplog,
+):
+    transport = RetryTransport([coded(info, willRetry=will_retry), delta()])
+    inference = inference_for(transport)
+    try:
+        with pytest.raises(RuntimeError) as failure:
+            await collect(inference)
+        assert refusal_category(failure.value) == category
+    finally:
+        await inference.close()
+    captured = capsys.readouterr()
+    assert refusal_markers(captured.out) == [{"category": category, "advisories": 0}]
+    assert "SYNTHETIC_PRIVATE" not in captured.out + captured.err + caplog.text
+
+
+@pytest.mark.asyncio
+async def test_malformed_identity_is_reported_before_an_unlisted_code():
+    inference = inference_for(RetryTransport([coded("synthetic_unknown", threadId=None)]))
+    try:
+        with pytest.raises(RuntimeError) as failure:
+            await collect(inference)
+        assert refusal_category(failure.value) == "malformed"
+    finally:
+        await inference.close()
 
 
 @pytest.mark.asyncio
@@ -311,8 +390,11 @@ async def test_invalid_turn_start_identity_does_not_leave_pending_request():
 
 @pytest.mark.parametrize("info", [
     None, "contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded",
-    "serverOverloaded", "cyberPolicy", "internalServerError", "unauthorized", "badRequest",
-    "threadRollbackFailed", "sandboxError", "other",
+    "apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded", "rateLimitExceeded", "flexUnavailable", "serverOverloaded",
+    "modelNotFound", "policyCapacityUnavailable", "cyberPolicy", "bioPolicy",
+    "misalignmentPolicyViolation", "tooManyDenials", "internalServerError", "unauthorized",
+    "badRequest", "threadRollbackFailed", "sandboxError", "other", "inferenceHookDenied",
     {"httpConnectionFailed": {}}, {"responseStreamConnectionFailed": {"httpStatusCode": None}},
     {"responseStreamDisconnected": {"httpStatusCode": 0}},
     {"responseTooManyFailedAttempts": {"httpStatusCode": 65535}},
@@ -320,12 +402,20 @@ async def test_invalid_turn_start_identity_does_not_leave_pending_request():
     {"activeTurnNotSteerable": {"turnKind": "compact"}},
 ])
 def test_pinned_error_info_schema_accepts_only_defined_shapes(info):
-    assert provider.CodexAppServerStreamingInference._valid_error_info(info) is True
+    code = next(iter(info)) if type(info) is dict else info
+    assert provider.CodexAppServerStreamingInference._error_info_code(info) == (None, code)
 
 
 @pytest.mark.parametrize("info", [
-    True, "synthetic_unknown", {}, {"synthetic_unknown": {}},
-    {"httpConnectionFailed": {}, "responseStreamDisconnected": {}},
+    "synthetic_unknown", "httpConnectionFailed", {"synthetic_unknown": {}}, {"modelNotFound": {}},
+])
+def test_pinned_error_info_schema_refuses_unlisted_codes(info):
+    assert provider.CodexAppServerStreamingInference._error_info_code(info) == (
+        "unknown_code", None)
+
+
+@pytest.mark.parametrize("info", [
+    True, {}, {1: {}}, {"httpConnectionFailed": {}, "responseStreamDisconnected": {}},
     {"httpConnectionFailed": None}, {"httpConnectionFailed": {"httpStatusCode": True}},
     {"httpConnectionFailed": {"httpStatusCode": -1}},
     {"httpConnectionFailed": {"httpStatusCode": 65536}},
@@ -333,8 +423,8 @@ def test_pinned_error_info_schema_accepts_only_defined_shapes(info):
     {"activeTurnNotSteerable": {}}, {"activeTurnNotSteerable": {"turnKind": "unknown"}},
     {"activeTurnNotSteerable": {"turnKind": []}},
 ])
-def test_pinned_error_info_schema_refuses_malformed_or_unknown_shapes(info):
-    assert provider.CodexAppServerStreamingInference._valid_error_info(info) is False
+def test_pinned_error_info_schema_refuses_malformed_shapes(info):
+    assert provider.CodexAppServerStreamingInference._error_info_code(info) == ("malformed", None)
 
 
 @pytest.mark.asyncio

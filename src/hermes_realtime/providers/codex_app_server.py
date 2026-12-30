@@ -130,6 +130,19 @@ _MAX_SEGMENT_CHARS = 4096
 _MAX_PROTOCOL_LINE_BYTES = 1_048_576
 # Pinned upstream permits five retries plus fallback. Bound advisory handling as well.
 _MAX_RETRY_ADVISORIES = 10
+# The codes in Codex 0.180.0's generated ErrorNotification/TurnError schema, by their shape.
+_STRING_ERROR_CODES = frozenset({
+    "contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded",
+    "apiKeySpendLimitExceeded", "projectSpendLimitExceeded", "organizationSpendLimitExceeded",
+    "gatewaySpendLimitExceeded", "rateLimitExceeded", "flexUnavailable", "serverOverloaded",
+    "modelNotFound", "policyCapacityUnavailable", "cyberPolicy", "bioPolicy",
+    "misalignmentPolicyViolation", "tooManyDenials", "internalServerError", "unauthorized",
+    "badRequest", "threadRollbackFailed", "sandboxError", "other", "inferenceHookDenied",
+})
+_OBJECT_ERROR_CODES = frozenset({
+    "httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected",
+    "responseTooManyFailedAttempts", "activeTurnNotSteerable",
+})
 # A Codex process never serves a turn on a login this close to expiry: it cannot refresh.
 _MIN_SESSION_ACCESS_SECONDS = 3600
 _SESSION_AUTH_REFUSAL_PREFIX = "[codex-session-auth] "
@@ -2521,29 +2534,26 @@ class CodexAppServerStreamingInference:
                 boundary.item_activity = True
 
     @staticmethod
-    def _valid_error_info(info: object) -> bool:
-        # Codex 0.145.0's generated ErrorNotification/TurnError schema permits null or absence.
-        if info is None:
-            return True
+    def _error_info_code(info: object) -> tuple[str | None, str | None]:
+        """Return the refusal category, if any, and the known code, if Codex sent one."""
+        if info is None:  # The schema permits null or absence.
+            return None, None
         if type(info) is str:
-            return info in {
-                "contextWindowExceeded", "sessionBudgetExceeded", "usageLimitExceeded",
-                "serverOverloaded", "cyberPolicy", "internalServerError", "unauthorized",
-                "badRequest", "threadRollbackFailed", "sandboxError", "other",
-            }
+            return (None, info) if info in _STRING_ERROR_CODES else ("unknown_code", None)
         if type(info) is not dict or len(info) != 1:
-            return False
+            return "malformed", None
         code, detail = next(iter(info.items()))
         if type(code) is not str or type(detail) is not dict:
-            return False
-        if code in {
-            "httpConnectionFailed", "responseStreamConnectionFailed",
-            "responseStreamDisconnected", "responseTooManyFailedAttempts",
-        }:
+            return "malformed", None
+        if code not in _OBJECT_ERROR_CODES:
+            return "unknown_code", None
+        if code == "activeTurnNotSteerable":
+            kind = detail.get("turnKind")
+            valid = type(kind) is str and kind in {"review", "compact"}
+        else:
             status = detail.get("httpStatusCode")
-            return status is None or type(status) is int and 0 <= status <= 65535
-        return (code == "activeTurnNotSteerable" and type(detail.get("turnKind")) is str
-                and detail.get("turnKind") in {"review", "compact"})
+            valid = status is None or type(status) is int and 0 <= status <= 65535
+        return (None, code) if valid else ("malformed", None)
 
     def _handle_error_notification(self, params: object) -> None:
         if type(params) is not dict or type(params.get("willRetry")) is not bool:
@@ -2551,18 +2561,21 @@ class CodexAppServerStreamingInference:
         error = params.get("error")
         if (type(error) is not dict or type(error.get("message")) is not str
                 or error.get("additionalDetails") is not None
-                and type(error.get("additionalDetails")) is not str
-                or not self._valid_error_info(error.get("codexErrorInfo"))):
+                and type(error.get("additionalDetails")) is not str):
             self._refuse_error_notification("malformed")
+        refusal, code = self._error_info_code(error.get("codexErrorInfo"))
         thread_id, turn_id = params.get("threadId"), params.get("turnId")
-        if (type(thread_id) is not str or not 1 <= len(thread_id) <= 256
+        if (refusal == "malformed"
+                or type(thread_id) is not str or not 1 <= len(thread_id) <= 256
                 or type(turn_id) is not str or not 1 <= len(turn_id) <= 256):
             self._refuse_error_notification("malformed")
+        if refusal is not None:
+            self._refuse_error_notification("unknown_code")
         boundary = self._retry_boundaries.get(thread_id)
         if boundary is None or boundary.turn_id != turn_id:
             self._refuse_error_notification("identity")
         if not params["willRetry"] or boundary.terminal:
-            self._refuse_error_notification("terminal", boundary.advisories)
+            self._refuse_error_notification("terminal", boundary.advisories, code)
         if boundary.item_activity:
             self._refuse_error_notification("activity", boundary.advisories)
         if boundary.advisories >= _MAX_RETRY_ADVISORIES:
@@ -2571,12 +2584,17 @@ class CodexAppServerStreamingInference:
         # Do not queue/wake the foreground waiter: its original timeout remains in force.
 
     @staticmethod
-    def _refuse_error_notification(category: str, count: int = 0) -> NoReturn:
+    def _refuse_error_notification(
+        category: str, count: int = 0, code: str | None = None,
+    ) -> NoReturn:
+        evidence: dict[str, object] = {"category": category, "advisories": count}
+        if category == "terminal":
+            evidence["code"] = code if code in _STRING_ERROR_CODES | _OBJECT_ERROR_CODES else None
         try:
             raise RuntimeError("Codex error notification refused: " + category)
         finally:
             print("[codex-error-notification] " + json.dumps(
-                {"category": category, "advisories": count}, separators=(",", ":")), flush=True)
+                evidence, separators=(",", ":")), flush=True)
 
     @staticmethod
     def _merge_prefetch_lookup_attempt(
