@@ -5,10 +5,13 @@ import asyncio
 import json
 import re
 import time
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from hermes_realtime.conversation.context import ConversationContextSnapshot, ConversationMessage
+from hermes_realtime.conversation.streaming import ModelOutputRefused
+from hermes_realtime.conversation.task_proposals import HostTaskProposalRequest
 from hermes_realtime.conversation.work_tools import WorkCancelResult, WorkStartResult
 from hermes_realtime.providers.codex_app_server import CodexAppServerStreamingInference
 from hermes_realtime.providers.current_facts import CurrentFactEvidence
@@ -53,11 +56,18 @@ class ConversationCorpus(NamedTuple):
     cases: tuple[ConversationCase, ...]
 
 
+CaseFailure = Literal["unexpected_task_proposal", "output_refused", "provider_failure"]
+
+
 class CaseObservation(NamedTuple):
     case_id: str
     response: str
     segments: tuple[str, ...]
     latency_ms: float
+    first_speakable_ms: float | None = None
+    tool_calls: int | None = None
+    knowledge_calls: int | None = None
+    failure: CaseFailure | None = None
 
 
 class ShadowWorkHandler:
@@ -285,12 +295,17 @@ def quality_report(
             violations.append("boilerplate")
         if len(requirement_matches) < case.requirements.min_matches:
             violations.append("relevance")
+        if observation.failure is not None:
+            violations = [observation.failure]
         case_reports.append(
             {
                 "id": case.case_id,
                 "response": observation.response,
                 "segments": list(observation.segments),
                 "latencyMs": observation.latency_ms,
+                "firstSpeakableMs": observation.first_speakable_ms,
+                "shadowToolCalls": observation.tool_calls,
+                "shadowKnowledgeCalls": observation.knowledge_calls,
                 "metrics": metrics,
                 "requirementMatches": requirement_matches,
                 "violations": violations,
@@ -312,6 +327,9 @@ def quality_report(
         "summary": {
             "cases": len(case_reports),
             "violating_cases": violating_cases,
+            "provider_failures": sum(
+                observation.failure == "provider_failure" for observation in observations
+            ),
             "shadow_tool_calls": len(shadow_tool_calls),
             "shadow_knowledge_calls": len(shadow_knowledge_calls),
         },
@@ -338,29 +356,53 @@ async def evaluate(
     shadow = ShadowWorkHandler()
     inference.bind_work_tools(shadow)
     observations: list[CaseObservation] = []
+    close_failed = False
     try:
         for revision, case in enumerate(corpus.cases, start=1):
+            work_before, knowledge_before = len(shadow.calls), len(knowledge.calls)
+            first_speakable = None
+            segments: list[str] = []
             started = time.perf_counter()
-            segments = tuple(
-                [
-                    segment
-                    async for segment in inference.stream(
-                        snapshot_for_case(case, revision=revision),
-                        turn_id=f"turn_conversation_quality_{revision:02d}",
-                    )
-                ]
-            )
+            failure: CaseFailure | None = None
+            try:
+                async for segment in inference.stream(
+                    snapshot_for_case(case, revision=revision),
+                    turn_id=f"turn_conversation_quality_{revision:02d}",
+                ):
+                    if isinstance(segment, HostTaskProposalRequest):
+                        shadow.calls.append("start_work")
+                        failure = "unexpected_task_proposal"
+                        continue
+                    if not isinstance(segment, str):
+                        raise TypeError("expected conversation text")
+                    if first_speakable is None and segment.strip():
+                        first_speakable = round((time.perf_counter() - started) * 1000, 3)
+                    segments.append(segment)
+            except Exception as error:
+                failure = (
+                    "output_refused" if type(error) is ModelOutputRefused else "provider_failure"
+                )
+            if failure is not None:
+                first_speakable = None
+                segments.clear()
             observations.append(
                 CaseObservation(
                     case_id=case.case_id,
                     response=" ".join(segments),
-                    segments=segments,
+                    segments=tuple(segments),
+                    first_speakable_ms=first_speakable,
+                    tool_calls=len(shadow.calls) - work_before,
+                    knowledge_calls=len(knowledge.calls) - knowledge_before,
                     latency_ms=round((time.perf_counter() - started) * 1000, 3),
+                    failure=failure,
                 )
             )
     finally:
-        await inference.close()
-    return quality_report(
+        try:
+            await inference.close()
+        except Exception:
+            close_failed = True
+    report = quality_report(
         corpus=corpus,
         observations=tuple(observations),
         shadow_tool_calls=tuple(shadow.calls),
@@ -369,6 +411,10 @@ async def evaluate(
         effort=effort,
         label=label,
     )
+    if close_failed:
+        report["gate"] = "failed"
+        report["failure"] = "provider_close_failure"
+    return report
 
 
 def parse_args() -> argparse.Namespace:
@@ -385,16 +431,21 @@ def parse_args() -> argparse.Namespace:
 
 async def async_main() -> int:
     args = parse_args()
-    report = await evaluate(
-        load_corpus(args.corpus),
-        model=args.model,
-        effort=args.effort,
-        label=args.label,
-    )
-    rendered = json.dumps(report, indent=2, ensure_ascii=False)
-    if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(rendered + "\n", encoding="utf-8")
+    corpus = load_corpus(args.corpus)
+    with ExitStack() as files:
+        output = None
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            output = files.enter_context(args.output.open("x", encoding="utf-8"))
+        report = await evaluate(
+            corpus,
+            model=args.model,
+            effort=args.effort,
+            label=args.label,
+        )
+        rendered = json.dumps(report, indent=2, ensure_ascii=False)
+        if output is not None:
+            output.write(rendered + "\n")
     print(rendered)
     return 0 if report["gate"] == "passed" else 1
 

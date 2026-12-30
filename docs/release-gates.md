@@ -246,6 +246,35 @@ context-free replies; they do not establish factual correctness. The report reta
 so it must still be inspected before sharing, even though the checked-in prompts contain no private
 user data.
 
+### Compare first replies
+
+Keep case IDs and order fixed, change one setting and retain the first attempt.
+Each case reports `firstSpeakableMs` to the first nonblank stream segment and
+`latencyMs` through completion. Both include provider startup when it occurs.
+Neither measures audible playback. Cases with no nonblank segment have no first
+timing. Failed cases count as misses and have no first timing even if they
+produced partial text. Exclude failed cases from timing medians. The case's
+`shadowToolCalls` and `shadowKnowledgeCalls` count attempts during that case.
+The report-level arrays retain all attempts.
+
+An `output_refused` case is a quality miss. A nonzero `summary.provider_failures`
+or a report-level `provider_close_failure` makes the comparison incomplete.
+Later cases can record provider failures without reaching the model if the
+adapter has already closed. The evaluator retains each case's first attempt.
+
+Before comparing speed, review replies with the model labels hidden. Count a
+reply as useful when it meets the request in context, needs no avoidable repair,
+meets the case limits and attempts no tool. Report useful replies over all cases,
+missing timings and regressions by case ID. This review leaves the automated
+gate unchanged. A keyword match alone can miss these distinctions.
+
+| Case | Useful first reply | Miss |
+| --- | --- | --- |
+| `tiny_fact` | Gives four | Mentions four but concludes five |
+| `requested_list` | Gives three distinct egg tips | Offers only one tip |
+| `correction` | Addresses delay after the first token | Repeats the turn-boundary explanation |
+| `easy_dinner` | Suggests a specific easy meal | Only asks what to cook |
+
 This is a bounded transcript characterization, not an acoustic or subjective acceptance claim.
 Blind A/B review can compare prompt candidates, but desktop/iPhone listening remains authoritative
 for warmth, pacing, silence, echo, repetition, barge-in feel, and whether optional follow-up
