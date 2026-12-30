@@ -42,8 +42,9 @@ def _foreground_failure_category(raw: bytes) -> str:
 
 
 _HOST_STAGES = {"configuration", "host_construction", "host_start", "serving", "host_close"}
+# A parity test binds these to the error types preview_cutover may name.
 _FAILURE_KINDS = {"ValueError", "RuntimeError", "OSError", "TimeoutError", "TypeError",
-                  "ImportError", "PermissionError", "other"}
+                  "ImportError", "PermissionError", "TimeoutExpired", "other"}
 _MCP_CATEGORIES = {
     "cleanup_unknown", "client_binding", "closed", "configuration_invalid",
     "interpreter_binding", "launch_attempted", "load_refused", "load_unknown",

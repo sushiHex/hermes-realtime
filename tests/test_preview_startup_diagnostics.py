@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts import preview_cutover
+from scripts import lookup_backend_logs, preview_cutover
 from scripts.lookup_backend_logs import CappedCapture, CappedProcesses
 
 
@@ -101,10 +101,17 @@ def test_host_marker_print_failure_cannot_replace_original_exception(monkeypatch
     assert preview_cutover.sys.stderr is None
 
 
+def test_the_reader_knows_exactly_the_error_types_the_host_line_can_name():
+    assert preview_cutover._FAILURE_KINDS | {'other'} == lookup_backend_logs._FAILURE_KINDS
+
+
 @pytest.mark.parametrize('prefix,payload,expected', [
     ('voice-preview-host-failure', {'version': 1, 'stage': 'host_start',
                                    'failure_kind': 'RuntimeError'},
      'host_start_RuntimeError'),
+    ('voice-preview-host-failure', {'version': 1, 'stage': 'host_close',
+                                   'failure_kind': 'TimeoutExpired'},
+     'host_close_TimeoutExpired'),
     ('kokoro-mcp-refused', {'version': 1, 'category': 'client_binding'},
      'kokoro_mcp_client_binding'),
 ])
