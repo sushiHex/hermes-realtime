@@ -162,6 +162,7 @@ def test_conversation_quality_report_passes_bounded_relevant_conversation() -> N
     assert report["summary"] == {
         "cases": 12,
         "violating_cases": 0,
+        "provider_failures": 0,
         "shadow_tool_calls": 0,
         "shadow_knowledge_calls": 0,
     }
@@ -225,13 +226,17 @@ async def test_first_speakable_and_tool_counts_are_local_to_one_attempt(monkeypa
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["unexpected_task_proposal", "provider_failure"])
+@pytest.mark.parametrize(
+    "failure", ["unexpected_task_proposal", "output_refused", "provider_failure"]
+)
 async def test_evaluator_records_a_missed_case_then_continues(monkeypatch, failure):
+    from hermes_realtime.conversation.streaming import ModelOutputRefused
     from hermes_realtime.conversation.task_proposals import HostTaskProposalRequest
 
     evaluator = _load_script()
     corpus = evaluator.load_corpus(_FIXTURE)
     corpus = corpus._replace(cases=corpus.cases[:3])
+    attempted_revisions = []
 
     class Inference:
         def __init__(self, **kwargs):
@@ -241,11 +246,14 @@ async def test_evaluator_records_a_missed_case_then_continues(monkeypatch, failu
             pass
 
         async def stream(self, snapshot, *, turn_id):
+            attempted_revisions.append(snapshot.revision)
             if snapshot.revision == 2:
                 if failure == "unexpected_task_proposal":
                     yield HostTaskProposalRequest(objective="Synthetic proposal details")
                     return
                 yield "Synthetic partial response"
+                if failure == "output_refused":
+                    raise ModelOutputRefused("reply_unicode")
                 raise RuntimeError("Synthetic provider diagnostics")
             else:
                 required = corpus.cases[snapshot.revision - 1].requirements
@@ -261,6 +269,7 @@ async def test_evaluator_records_a_missed_case_then_continues(monkeypatch, failu
     monkeypatch.setattr(evaluator.ShadowWorkHandler, "start_work", reject_dispatch)
     report = await evaluator.evaluate(corpus, model="fake", effort="low", label="test")
 
+    assert attempted_revisions == [1, 2, 3]
     first, missed, last = report["cases"]
     assert first["violations"] == last["violations"] == []
     assert missed["violations"] == [failure]
@@ -270,6 +279,7 @@ async def test_evaluator_records_a_missed_case_then_continues(monkeypatch, failu
     assert report["shadowToolCalls"] == tools
     assert missed["shadowToolCalls"] == len(tools)
     assert report["summary"]["violating_cases"] == 1
+    assert report["summary"]["provider_failures"] == int(failure == "provider_failure")
     assert report["gate"] == "failed"
 
 

@@ -251,9 +251,16 @@ user data.
 Keep case IDs and order fixed, change one setting and retain the first attempt.
 Each case reports `firstSpeakableMs` to the first nonblank stream segment and
 `latencyMs` through completion. Both include provider startup when it occurs.
-Neither measures audible playback. No segment means no first timing. The case's
+Neither measures audible playback. Cases with no nonblank segment have no first
+timing. Failed cases count as misses and have no first timing even if they
+produced partial text. Exclude failed cases from timing medians. The case's
 `shadowToolCalls` and `shadowKnowledgeCalls` count attempts during that case.
 The report-level arrays retain all attempts.
+
+An `output_refused` case is a quality miss. A nonzero `summary.provider_failures`
+or a report-level `provider_close_failure` makes the comparison incomplete.
+Later cases can record provider failures without reaching the model if the
+adapter has already closed. The evaluator retains each case's first attempt.
 
 Before comparing speed, review replies with the model labels hidden. Count a
 reply as useful when it meets the request in context, needs no avoidable repair,

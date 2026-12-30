@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 from hermes_realtime.conversation.context import ConversationContextSnapshot, ConversationMessage
+from hermes_realtime.conversation.streaming import ModelOutputRefused
 from hermes_realtime.conversation.task_proposals import HostTaskProposalRequest
 from hermes_realtime.conversation.work_tools import WorkCancelResult, WorkStartResult
 from hermes_realtime.providers.codex_app_server import CodexAppServerStreamingInference
@@ -55,6 +56,9 @@ class ConversationCorpus(NamedTuple):
     cases: tuple[ConversationCase, ...]
 
 
+CaseFailure = Literal["unexpected_task_proposal", "output_refused", "provider_failure"]
+
+
 class CaseObservation(NamedTuple):
     case_id: str
     response: str
@@ -63,7 +67,7 @@ class CaseObservation(NamedTuple):
     first_speakable_ms: float | None = None
     tool_calls: int | None = None
     knowledge_calls: int | None = None
-    failure: Literal["unexpected_task_proposal", "provider_failure"] | None = None
+    failure: CaseFailure | None = None
 
 
 class ShadowWorkHandler:
@@ -323,6 +327,9 @@ def quality_report(
         "summary": {
             "cases": len(case_reports),
             "violating_cases": violating_cases,
+            "provider_failures": sum(
+                observation.failure == "provider_failure" for observation in observations
+            ),
             "shadow_tool_calls": len(shadow_tool_calls),
             "shadow_knowledge_calls": len(shadow_knowledge_calls),
         },
@@ -356,7 +363,7 @@ async def evaluate(
             first_speakable = None
             segments: list[str] = []
             started = time.perf_counter()
-            failure: Literal["unexpected_task_proposal", "provider_failure"] | None = None
+            failure: CaseFailure | None = None
             try:
                 async for segment in inference.stream(
                     snapshot_for_case(case, revision=revision),
@@ -371,8 +378,10 @@ async def evaluate(
                     if first_speakable is None and segment.strip():
                         first_speakable = round((time.perf_counter() - started) * 1000, 3)
                     segments.append(segment)
-            except Exception:
-                failure = "provider_failure"
+            except Exception as error:
+                failure = (
+                    "output_refused" if type(error) is ModelOutputRefused else "provider_failure"
+                )
             if failure is not None:
                 first_speakable = None
                 segments.clear()
