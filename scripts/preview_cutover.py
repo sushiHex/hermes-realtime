@@ -3265,7 +3265,8 @@ def _is_category_refusal(error: BaseException) -> bool:
 
 # The error types a status line may name. ``prepare`` reads the line of its own preflight and
 # accepts these and "other", so both sides use this one list. ``TimeoutExpired``: a program
-# that preflight started ran over its limit.
+# that preflight started ran over its limit. The host's failure line names them too, and
+# lookup_backend_logs, which reads that one, has its own copy.
 _FAILURE_KINDS = frozenset({
     "ValueError", "RuntimeError", "OSError", "TimeoutError", "TypeError", "ImportError",
     "PermissionError", "TimeoutExpired",
