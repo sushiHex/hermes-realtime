@@ -169,7 +169,9 @@ receipt records `memory_provider_config_inspection` (`absent` or `builtin`). Thi
 configuration inspection only; no runtime readback of the gateway's effective memory
 state exists. `native_status.command` is the launcher of
 the public [vram-mcp](https://github.com/sushiHex/vram-mcp) server; the staged
-profile exposes only its `vram_status` tool.
+profile exposes only its `vram_status` tool. It returns the GPU's current use, the names of the
+programs using it and the loaded Ollama models. The plugin always has it leave out those
+programs' command lines, whatever the job asked for.
 
 Staging also sets the plugin's `read_only_tools` setting to `true`, and preflight refuses
 a profile without it. The plugin then blocks every Hermes tool call in that gateway

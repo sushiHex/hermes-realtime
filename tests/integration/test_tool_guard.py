@@ -17,6 +17,7 @@ READ_ONLY = {
     "web_search", "web_extract", "mcp__vram__vram_status", "tool_search", "tool_describe",
 }
 REVIEW = {"memory", "skill_manage", "skill_view", "skills_list"}
+STATUS = "mcp__vram__vram_status"
 guard_tool_call = ToolGuard(lambda: False).check
 strip_tool_arguments = ToolGuard(lambda: False).strip
 
@@ -188,7 +189,7 @@ def test_a_caller_cannot_change_the_next_answer():
 PATHS = {"path": "sub/a.txt", "file_path": "sub/b.txt", "workdir": "sub"}
 
 
-@pytest.mark.parametrize("name", sorted(READ_ONLY))
+@pytest.mark.parametrize("name", sorted(READ_ONLY - {STATUS}))
 def test_a_read_keeps_its_arguments_but_names_no_place_on_disk(name):
     given = {"query": "q", "urls": ["https://example.invalid/"], "limit": 0, **PATHS}
     assert strip_tool_arguments(tool_name=name, args=given, original_args=given) == {
@@ -197,9 +198,33 @@ def test_a_read_keeps_its_arguments_but_names_no_place_on_disk(name):
     assert given.keys() > PATHS.keys()
 
 
+@pytest.mark.parametrize("in_review", [False, True])
+@pytest.mark.parametrize("written", [
+    {}, *({"cmdline_chars": value} for value in (160, 0, None, True, False, "0")),
+])
+def test_a_status_call_always_leaves_out_command_lines(written, in_review):
+    given = {"other": [1], **written, **PATHS}
+    before = dict(given)
+    answer = ToolGuard(lambda: in_review).strip(tool_name=STATUS, args=given, original_args=given)
+    assert answer == {"args": {"other": [1], "cmdline_chars": 0}}
+    # The tool refuses False, which equals 0.
+    assert type(answer["args"]["cmdline_chars"]) is int
+    assert given == before
+
+
+@pytest.mark.parametrize("written", [{}, {"cmdline_chars": 160}])
 @pytest.mark.parametrize("name", [
-    "write_file", "terminal", "tool_call", "mcp__vram__warm", "",
-    NamedLikeARead("web_search"), b"web_search", None, 1, ["web_search"],
+    *sorted(READ_ONLY - {STATUS}), "project_list", "project_read", "project_search",
+    "this_pc_status",
+])
+def test_no_other_read_has_that_argument_changed(name, written):
+    guard = ToolGuard(lambda: False, project_copy=True, this_pc=True)
+    assert guard.strip(tool_name=name, args=dict(written)) == {"args": written}
+
+
+@pytest.mark.parametrize("name", [
+    "write_file", "terminal", "tool_call", "mcp__vram__warm", "mcp__other__vram_status", "",
+    NamedLikeARead("web_search"), NamedLikeARead(STATUS), b"web_search", None, 1, ["web_search"],
 ])
 def test_a_refused_call_loses_every_argument(name):
     given = {"command": "cat sub/a.txt", "content": "x", **PATHS}
@@ -215,6 +240,10 @@ class Hostile(dict):
 def test_arguments_that_are_not_an_exact_dict_are_dropped(given):
     # Hermes keeps the original arguments when middleware raises or returns anything else.
     assert strip_tool_arguments(tool_name="web_search", args=given) == {"args": {}}
+    # Without the argument, the status tool returns the start of every command line.
+    answer = strip_tool_arguments(tool_name=STATUS, args=given)
+    assert answer == {"args": {"cmdline_chars": 0}}
+    assert type(answer["args"]["cmdline_chars"]) is int
 
 
 def test_a_call_with_nothing_in_it_has_its_arguments_dropped():
