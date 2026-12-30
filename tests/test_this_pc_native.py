@@ -38,7 +38,8 @@ def test_hermes_offers_the_tool_and_runs_it_when_it_is_switched_on(tmp_path):
     assert calls.pop("argument") == [refused] * 2
     assert set(calls) == {"direct", "bridge"}
     for record in (*calls["direct"], *calls["bridge"]):
-        assert set(record) == {"fixed_drives", "memory", "windows_running_for", "local_time"}
+        assert set(record) == {
+            "fixed_drives", "memory", "windows_running_for", "windows_started", "local_time"}
         assert record["fixed_drives"] and all(
             set(drive) == {"drive", "total", "free"} for drive in record["fixed_drives"])
     # Only the two writes were blocked.
