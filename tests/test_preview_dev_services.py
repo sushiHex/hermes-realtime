@@ -35,6 +35,13 @@ class _FakeProcess:
         return self.exit_code
 
 
+_STATES = {"exited": 0, "running_or_terminating": 0, "identity_changed": 0, "unknown": 0}
+_LEFT_IN_JOB = {
+    "tracked": _STATES, "job_only": _STATES | {"running_or_terminating": 3, "unknown": 1},
+    "observation_failed": 0, "stop_failed": 0,
+}
+
+
 def _read_receipt(output, name: str):
     return json.loads((output / name).read_text(encoding="utf-8"))
 
@@ -146,11 +153,17 @@ def dev_service_case(tmp_path, monkeypatch):
             return members
 
     class FakeOwned:
+        first_cleanup_refusal = None
+        ended_through_job = 2
+
         def __init__(self, _directory):
             self.processes = {}
 
         def survivors(self, _containment):
-            return {}
+            if state["fault"] != "job_members_left":
+                return {}
+            self.first_cleanup_refusal = _LEFT_IN_JOB
+            return {"private-image.exe": 3, "<unknown>": 1}
 
     class FakeCappedProcesses:
         def __init__(self, owned, _directory):
@@ -239,6 +252,20 @@ def dev_service_case(tmp_path, monkeypatch):
     return types.SimpleNamespace(plan=plan, profile=profile, state=state, pids=pids)
 
 
+def test_stop_receipt_says_what_kind_of_process_was_left(dev_service_case):
+    case = dev_service_case
+    case.state["fault"] = "job_members_left"
+    assert preview_cutover.serve(case.plan.output / "active.private.json") == 1
+
+    stopped = _read_receipt(case.plan.output, "result-receipt.private.json")
+    assert stopped["category"] == "refused"
+    assert stopped["cleanup_settled"] is False
+    assert stopped["owned_survivor_count"] == 4
+    assert stopped["owned_survivor_states"] == _LEFT_IN_JOB
+    assert stopped["ended_through_job"] == 2
+    assert "private-image" not in json.dumps(stopped)
+
+
 def test_dev_serve_starts_ready_and_settles_without_kernel_listener_reads(dev_service_case):
     case = dev_service_case
     assert preview_cutover.serve(case.plan.output / "active.private.json") == 0
@@ -252,6 +279,9 @@ def test_dev_serve_starts_ready_and_settles_without_kernel_listener_reads(dev_se
     assert stopped["cleanup_settled"] is True
     assert stopped["remaining_accepting_endpoints"] == 0
     assert stopped["listener_ownership"] == "unavailable"
+    # What outlived the host was ended by the owner: a clean stop that still says so.
+    assert stopped["ended_through_job"] == 2
+    assert stopped["owned_survivor_states"] is None
     assert case.state["listener_calls"] == 0
     assert case.state["spawned"] == ["gateway", "livekit", "host"]
     assert case.state["health_calls"] == 1

@@ -958,7 +958,11 @@ breakaway or membership cannot be determined. `serve` checks the prepared bindin
 again, owns the gateway, LiveKit,
 and host children, and reports readiness only after their checks pass. Stop
 through the command so the owner can settle children and write its receipt; do
-not edit private receipts to advance a run. Ordinary `Start-Process` is not the
+not edit private receipts to advance a run. The owner first ends the trees of its
+three children and then everything else in its Job, such as a process that outlived
+the host. The receipt counts the latter as `ended_through_job`. If something is
+still left, the stop is `refused`, and `owned_survivor_states` says how many there
+were of each kind and state. Ordinary `Start-Process` is not the
 persistent launch path. Console hiding alone does not establish lifetime
 independence; the windowless flags and actual owner membership check serve
 different purposes. See Microsoft's [Job Objects contract](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects).

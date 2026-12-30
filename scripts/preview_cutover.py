@@ -3186,6 +3186,9 @@ def serve(active_path: Path) -> int:
             "cleanup_settled": settled,
             "cleanup_failed": cleanup_failed,
             "owned_survivor_count": survivor_count,
+            # Counts by kind and state, without a name. Null if nothing was left.
+            "owned_survivor_states": None if owned is None else owned.first_cleanup_refusal,
+            "ended_through_job": None if owned is None else owned.ended_through_job,
             "readiness_policy": plan.readiness_policy,
             "listener_ownership": "unavailable" if _dev_readiness(plan) else "verified",
             "remaining_owned_listeners": None if _dev_readiness(plan) else remaining,

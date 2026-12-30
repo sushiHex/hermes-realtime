@@ -238,6 +238,7 @@ step.
   task does not start again. A clean stop makes no restart announcement.
 - **Record:** the `stop` category; from the stop receipt, `category`,
   `failure_category`, `cleanup_settled`, `cleanup_failed`, `owned_survivor_count`,
+  `owned_survivor_states`, `ended_through_job`,
   `run_journal_empty`, `host_graceful_stop_timed_out`, `host_exit_code`, and
   `remaining_owned_listeners` or
   `remaining_accepting_endpoints`; the handoff category; the `[voice-tail]` line;

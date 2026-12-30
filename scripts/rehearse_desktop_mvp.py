@@ -542,6 +542,7 @@ class Containment:
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateJobObjectW.restype = ctypes.c_void_p
         kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.OpenProcess.restype = ctypes.c_void_p
         self._kernel = kernel
         self._job = kernel.CreateJobObjectW(None, None)
         if not self._job:
@@ -567,6 +568,42 @@ class Containment:
         count = int.from_bytes(bytes(buffer[4:8]), "little")
         ids = (ctypes.c_size_t * count).from_buffer(buffer, 8)
         return {int(pid) for pid in ids}
+
+    def end_others(self, deadline: float) -> int:
+        """End everything else in the job; how many of them nothing had ended before.
+
+        All of it is this run's own. A process whose parent has exited is below no root, so
+        ending the trees misses it. Whatever starts meanwhile is seen on the next look.
+        """
+
+        asked: set[int] = set()
+        ended = 0
+        while left := self.members() - asked - {os.getpid()}:
+            if time.monotonic() >= deadline:
+                break  # Whatever is left is counted as a survivor.
+            asked |= left
+            ended += sum(map(self._end, left))
+        return ended
+
+    def _end(self, pid: int) -> bool:
+        """Membership and the end go through one handle: a reused identifier is not touched."""
+
+        # SYNCHRONIZE | QUERY_LIMITED_INFORMATION | TERMINATE
+        handle = self._kernel.OpenProcess(0x00101001, False, pid)
+        if not handle:
+            return False
+        try:
+            member = ctypes.c_int()
+            return bool(
+                self._kernel.IsProcessInJob(
+                    ctypes.c_void_p(handle), ctypes.c_void_p(self._job), ctypes.byref(member)
+                )
+                and member.value
+                # Windows refuses this for a process that has ended or is being ended.
+                and self._kernel.TerminateProcess(ctypes.c_void_p(handle), 1)
+            )
+        finally:
+            self._kernel.CloseHandle(ctypes.c_void_p(handle))
 
 
 def _cleanup_process_state(
@@ -635,6 +672,7 @@ class Processes:
         self._logs: list[TextIO | Any] = []
         self.first_cleanup_refusal: dict[str, Any] | None = None
         self.cleanup_stop_failed = False
+        self.ended_through_job = 0
 
     def spawn(
         self,
@@ -712,7 +750,10 @@ class Processes:
             return None
 
     def stop_all(self, containment: Containment | None = None) -> float:
-        """Kill owned trees, then give their native handles one shared five-second wait budget.
+        """Kill owned trees and the rest of the job, then wait on their native handles.
+
+        The trees miss a process whose parent already exited; the job holds it (#743). The
+        wait has one shared five-second budget.
 
         Termination is asynchronous. This wait budget does not bound query/termination
         overhead or establish atomic cleanup. The caller must requery with survivors().
@@ -732,12 +773,15 @@ class Processes:
             with contextlib.suppress(OSError):
                 stream.close()
         observation = {
-            "wait_budget_ms": 5000, "candidates": 0, "exited": 0,
+            "wait_budget_ms": 5000, "ended_through_job": 0, "candidates": 0, "exited": 0,
             "running_or_terminating": 0, "identity_changed": 0, "unknown": 0,
             "observation_failed": 0,
         }
         deadline = time.monotonic() + observation["wait_budget_ms"] / 1000
         try:
+            if containment is not None:
+                self.ended_through_job = containment.end_others(deadline)
+                observation["ended_through_job"] = self.ended_through_job
             table, tracked, members, candidates = self._cleanup_candidates(containment)
             observation["candidates"] = len(candidates)
             for pid in sorted(candidates):
