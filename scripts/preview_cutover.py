@@ -1310,17 +1310,7 @@ def parse_preflight_result(completed: subprocess.CompletedProcess[str]) -> dict[
             raise ValueError("preflight_refused_schema")
         if (
             type(status["failure_kind"]) is not str
-            or status["failure_kind"]
-            not in {
-                "RuntimeError",
-                "ValueError",
-                "OSError",
-                "TimeoutError",
-                "TypeError",
-                "ImportError",
-                "PermissionError",
-                "other",
-            }
+            or status["failure_kind"] not in {*_FAILURE_KINDS, "other"}
             or type(status["failure_category"]) is not str
             or not _LABEL.fullmatch(status["failure_category"])
             or type(completed.returncode) is not int
@@ -3273,19 +3263,19 @@ def _is_category_refusal(error: BaseException) -> bool:
     return type(error) in (PreviewRefusal, PreviewReadinessRefusal, NativeProfileRefusal)
 
 
+# The error types a status line may name. ``prepare`` reads the line of its own preflight and
+# accepts these and "other", so both sides use this one list. ``TimeoutExpired``: a program
+# that preflight started ran over its limit.
+_FAILURE_KINDS = frozenset({
+    "ValueError", "RuntimeError", "OSError", "TimeoutError", "TypeError", "ImportError",
+    "PermissionError", "TimeoutExpired",
+})
+
+
 def _failure_status(error: BaseException) -> dict[str, str]:
-    known = {
-        "ValueError",
-        "RuntimeError",
-        "OSError",
-        "TimeoutError",
-        "TypeError",
-        "ImportError",
-        "PermissionError",
-    }
     refusal = _is_category_refusal(error)
     kind = "ValueError" if refusal else type(error).__name__
-    kind = kind if kind in known else "other"
+    kind = kind if kind in _FAILURE_KINDS else "other"
     category = "preflight_failed"
     if (refusal and len(error.args) == 1
             and type(error.args[0]) is str and _LABEL.fullmatch(error.args[0])):

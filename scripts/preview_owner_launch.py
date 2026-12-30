@@ -20,8 +20,8 @@ from scripts.qualification_launch import WINDOWLESS_BREAKAWAY_FLAGS, _outside_jo
 
 Category = Literal[
     "windows_required", "output_exists", "owner_output_unavailable",
-    "breakaway_not_permitted", "owner_spawn_failed", "owner_inherited_job",
-    "membership_unavailable",
+    "earlier_start_log_open", "breakaway_not_permitted", "owner_spawn_failed",
+    "owner_inherited_job", "membership_unavailable",
     "interpreter_probe_failed", "owner_runtime_mismatch",
 ]
 
@@ -132,6 +132,36 @@ def assert_independent_owner(*, interpreter: Path) -> None:
     _verify_owner_runtime(interpreter)
 
 
+_LOGS = ("owner.private.log", "owner.stderr.private.log")
+_REFUSED_STARTS_KEPT = 9
+
+
+def _set_aside_refused_start(output: Path) -> None:
+    """Free the log names of a start that ended before it used up the run.
+
+    ``serve`` writes its process id before it owns anything, so without one no run was used.
+    An owner that is still deciding holds both logs open, and Windows then refuses to rename
+    them. ``serve`` checks the run directory again itself.
+    """
+    logs = [output / name for name in _LOGS if (output / name).exists()]
+    if not logs:
+        return
+    if (output / "supervisor.pid.private.txt").exists():
+        raise PreviewOwnerLaunchRefusal("output_exists")
+    for number in range(1, _REFUSED_STARTS_KEPT + 1):
+        kept = [log.with_name(log.name.replace(".private.log", f".refused-{number}.private.log"))
+                for log in logs]
+        if any(path.exists() for path in kept):
+            continue
+        try:
+            for log, path in zip(logs, kept, strict=True):
+                log.rename(path)
+        except PermissionError:
+            raise PreviewOwnerLaunchRefusal("earlier_start_log_open") from None
+        return
+    raise PreviewOwnerLaunchRefusal("output_exists")
+
+
 def launch_preview_owner(
     *, interpreter: Path, active: Path, output: Path,
 ) -> subprocess.Popen[bytes]:
@@ -143,11 +173,10 @@ def launch_preview_owner(
     environment["__PYVENV_LAUNCHER__"] = binding["executable"]
     environment[_BINDING_ENV] = json.dumps(binding, separators=(",", ":"))
     try:
+        _set_aside_refused_start(output)
         # Inherit the prepared output directory's private ACL. Exclusive files
         # preserve earlier evidence and never depend on a caller-owned pipe.
-        with (output / "owner.private.log").open("xb") as stdout, (
-            output / "owner.stderr.private.log"
-        ).open("xb") as stderr:
+        with (output / _LOGS[0]).open("xb") as stdout, (output / _LOGS[1]).open("xb") as stderr:
             try:
                 return subprocess.Popen(
                     [binding["base_executable"], "-I", "-B",

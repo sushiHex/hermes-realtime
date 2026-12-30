@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,12 +60,76 @@ def test_launch_never_overwrites_existing_output(tmp_path, monkeypatch, name):
     _fake_runtime(monkeypatch, Path("python.exe"))
     path = tmp_path / name
     path.write_bytes(b"retained")
+    (tmp_path / "supervisor.pid.private.txt").write_text("104\n", encoding="ascii")
     monkeypatch.setattr(launch.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
     with pytest.raises(launch.PreviewOwnerLaunchRefusal) as error:
         launch.launch_preview_owner(interpreter=Path("python.exe"), active=Path("active"),
                                     output=tmp_path)
     assert error.value.category == "output_exists"
     assert path.read_bytes() == b"retained"
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_each_refused_start_keeps_its_logs_until_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(launch.sys, "platform", "win32")
+    _fake_runtime(monkeypatch, Path("python.exe"))
+    started = []
+
+    def popen(*args, **kwargs):
+        started.append(True)
+        kwargs["stdout"].write(b"out %d" % len(started))
+        kwargs["stderr"].write(b"err %d" % len(started))
+
+    monkeypatch.setattr(launch.subprocess, "Popen", popen)
+    allowed = launch._REFUSED_STARTS_KEPT + 1
+    for _ in range(allowed):
+        launch.launch_preview_owner(interpreter=Path("python.exe"), active=Path("active"),
+                                    output=tmp_path)
+    with pytest.raises(launch.PreviewOwnerLaunchRefusal) as error:
+        launch.launch_preview_owner(interpreter=Path("python.exe"), active=Path("active"),
+                                    output=tmp_path)
+    assert error.value.category == "output_exists"
+    assert len(started) == allowed
+    kept = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    assert kept == {
+        "owner.private.log": b"out %d" % allowed, "owner.stderr.private.log": b"err %d" % allowed,
+        **{f"owner.refused-{n}.private.log": b"out %d" % n for n in range(1, allowed)},
+        **{f"owner.stderr.refused-{n}.private.log": b"err %d" % n for n in range(1, allowed)}}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows keeps an open log from being renamed")
+def test_a_start_whose_owner_still_runs_is_left_alone(tmp_path, monkeypatch):
+    _fake_runtime(monkeypatch, Path("python.exe"))
+    log = tmp_path / "owner.private.log"
+    with log.open("xb") as stdout:
+        owner = subprocess.Popen([sys.executable, "-I", "-c", "input()"],
+                                 stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.DEVNULL)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(launch.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned"))
+            with pytest.raises(launch.PreviewOwnerLaunchRefusal) as error:
+                launch.launch_preview_owner(interpreter=Path("python.exe"),
+                                            active=Path("active"), output=tmp_path)
+        assert error.value.category == "earlier_start_log_open"
+        assert [path.name for path in tmp_path.iterdir()] == ["owner.private.log"]
+    finally:
+        owner.communicate(b"\n", timeout=60)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the preview owner is Windows only")
+def test_a_refused_owner_leaves_the_output_launchable(tmp_path, monkeypatch):
+    # The real launcher and the real serve, which refuses because there is no active plan. A
+    # test runner may forbid breaking away from its job, which is not what this is about.
+    monkeypatch.setattr(launch, "WINDOWLESS_BREAKAWAY_FLAGS", subprocess.CREATE_NO_WINDOW)
+    logs = [tmp_path / "owner.refused-1.private.log", tmp_path / "owner.private.log"]
+    for _ in logs:
+        owner = launch.launch_preview_owner(
+            interpreter=Path(sys.executable), active=tmp_path / "absent.json", output=tmp_path)
+        assert owner.wait(timeout=60) == 1
+    for log in logs:
+        line = log.read_text(encoding="utf-8").splitlines()[-1]
+        assert json.loads(line.removeprefix("[voice-preview] "))["category"] == "refused"
+    assert not (tmp_path / "supervisor.pid.private.txt").exists()
 
 
 @pytest.mark.parametrize("winerror,category", [(5, "breakaway_not_permitted"),

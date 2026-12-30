@@ -2962,6 +2962,15 @@ def test_dev_refusal_keeps_its_bounded_category():
     }
 
 
+def test_a_check_over_its_limit_is_named_and_accepted_by_prepare():
+    slow = preview_cutover._failure_status(subprocess.TimeoutExpired("private command", 30))
+    assert slow == {"category": "refused", "failure_kind": "TimeoutExpired",
+                    "failure_category": "preflight_failed"}
+    line = f"[voice-preview] {json.dumps(slow)}\n"
+    assert preview_cutover.parse_preflight_result(
+        subprocess.CompletedProcess([], 1, line)) == slow
+
+
 def _runtime_plan_with_real_hermes_checkout(tmp_path, monkeypatch):
     from dataclasses import replace
 

@@ -672,7 +672,12 @@ output goes to `owner.private.log` and `owner.stderr.private.log` in `<output>`;
 private and are kept. The owner then writes `ready-receipt.private.json` when the preview is
 ready and `result-receipt.private.json` when it has stopped, both in `<output>`. If it refuses
 before it starts anything, as for [a port it cannot have](#livekit-and-ports), it writes
-neither: the reason is the `failure_category` in the last line of `owner.private.log`. Open
+neither: the reason is the `failure_category` in the last line of `owner.private.log`, and
+`failure_kind: TimeoutExpired` there means that a check took too long, as on a busy PC. Such a
+start uses up nothing: run the same `launch` again once the reason is gone. It keeps the earlier
+logs as `owner.refused-1.private.log` and `owner.stderr.refused-1.private.log`, then `-2`, up to
+nine. `earlier_start_log_open` means the earlier start hasn't ended yet, or another program has
+its log open; `output_exists` means this output already had a run. Open
 `http://127.0.0.1:<ports.host>/` in a local browser once the ready receipt exists. The owner
 waits about 15 minutes for the gateway and two more for the host. If either is not ready by
 then, it stops everything and puts the reason in the result receipt as `failure_category`.
