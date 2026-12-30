@@ -337,12 +337,89 @@ def test_missing_table_job_candidate_uses_native_handle_at_settlement(
         return state
 
     monkeypatch.setattr(rehearsal, "_cleanup_process_state", native)
-    owner.stop_all(SimpleNamespace(_job=66, members=lambda: {101}))
+    owner.stop_all(_fake_job(lambda: {101}))
     assert calls == [(101, None, 66)]
     record = json.loads(capsys.readouterr().out.removeprefix("[desktop-mvp-cleanup-settlement] "))
     assert record[state] == 1
     assert record["candidates"] == 1
     assert record["wait_budget_ms"] == 5000
+
+
+def _fake_job(members, ended=0):
+    """A job for tests with made-up identifiers: it must never reach a real process."""
+    return SimpleNamespace(_job=66, members=members, end_others=lambda deadline: ended)
+
+
+class _EndingKernel:
+    """Windows for ``Containment.end_others``: identifiers stand in for their own handles."""
+
+    def __init__(self, *, closed=(), outside=(), unread=(), ending=()):
+        self.closed_to_us, self.outside, self.unread = closed, outside, unread
+        self.ending = ending
+        self.ended, self.left_open = [], []
+        self.OpenProcess = self._open
+
+    def _open(self, access, inherit, pid):
+        assert access == 0x00101001 and inherit is False
+        if pid in self.closed_to_us:
+            return 0
+        self.left_open.append(pid)
+        return pid
+
+    def IsProcessInJob(self, handle, job, member):
+        assert job.value == 66
+        member._obj.value = handle.value not in self.outside
+        return handle.value not in self.unread
+
+    def TerminateProcess(self, handle, code):
+        assert code == 1
+        self.ended.append(handle.value)
+        return handle.value not in self.ending
+
+    def CloseHandle(self, handle):
+        self.left_open.remove(handle.value)
+
+
+def _ending_job(monkeypatch, looks, **kernel):
+    job = object.__new__(rehearsal.Containment)
+    job._job, job._kernel = 66, _EndingKernel(**kernel)
+    given = iter(looks)
+    monkeypatch.setattr(job, "members", lambda: next(given) | {os.getpid()})
+    return job
+
+
+def test_the_rest_of_the_job_is_ended_until_a_look_finds_nothing_new(monkeypatch):
+    job = _ending_job(monkeypatch, [{101, 102}, {102, 103}, {103}])
+    assert job.end_others(rehearsal.time.monotonic() + 60) == 3
+    assert sorted(job._kernel.ended) == [101, 102, 103]  # Each once, and never this process.
+    assert job._kernel.left_open == []
+
+
+@pytest.mark.parametrize(("how", "asked"), [
+    ("closed", []), ("outside", []), ("unread", []), ("ending", [101])])
+def test_only_a_running_member_of_the_job_is_ended_and_counted(monkeypatch, how, asked):
+    job = _ending_job(monkeypatch, [{101}, set()], **{how: (101,)})
+    assert job.end_others(rehearsal.time.monotonic() + 60) == 0
+    assert job._kernel.ended == asked
+    assert job._kernel.left_open == []
+
+
+def test_ending_the_rest_of_the_job_stops_at_the_shared_deadline(monkeypatch):
+    job = _ending_job(monkeypatch, ({pid} for pid in range(101, 10_000)))
+    now = iter([1.0, 2.0, 3.0])
+    monkeypatch.setattr(rehearsal.time, "monotonic", lambda: next(now))
+    assert job.end_others(3.0) == 2
+
+
+def test_a_job_that_cannot_be_read_fails_the_stop(tmp_path, monkeypatch, capsys):
+    def unread(deadline):
+        raise OSError("private query detail")
+
+    owner = rehearsal.Processes(tmp_path)
+    with pytest.raises(OSError):
+        owner.stop_all(SimpleNamespace(_job=66, members=set, end_others=unread))
+    record = json.loads(capsys.readouterr().out.removeprefix("[desktop-mvp-cleanup-settlement] "))
+    assert record["observation_failed"] == 1
 
 
 class _Kernel:
@@ -516,12 +593,14 @@ def test_cleanup_settlement_shares_one_wait_budget_including_job_only(
         return "exited" if pid == 101 else "running_or_terminating"
 
     monkeypatch.setattr(rehearsal, "_cleanup_process_state", state)
-    owner.stop_all(SimpleNamespace(_job=66, members=lambda: {102}))
+    owner.stop_all(_fake_job(lambda: {102}, ended=1))
+    assert owner.ended_through_job == 1
     assert calls == [(101, 42, None, expected_waits[0]), (102, None, 66, expected_waits[1])]
     assert owner.first_cleanup_refusal is None
     record = json.loads(capsys.readouterr().out.removeprefix("[desktop-mvp-cleanup-settlement] "))
     assert record == {
         "wait_budget_ms": 5000,
+        "ended_through_job": 1,
         "candidates": 2,
         "exited": 1,
         "running_or_terminating": 1,
@@ -560,7 +639,7 @@ def test_final_cleanup_requeries_new_job_child_after_settlement(
     monkeypatch.setattr(
         rehearsal, "_cleanup_process_state", lambda pid, *args: "exited" if pid == 101 else state
     )
-    containment = SimpleNamespace(_job=66, members=lambda: next(members))
+    containment = _fake_job(lambda: next(members))
     owner.stop_all(containment)
     assert owner.first_cleanup_refusal is None
     assert owner.survivors(containment) == (
@@ -607,6 +686,54 @@ def test_cleanup_native_wait_recognizes_held_exited_handle_even_exit_259():
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native Windows Job and process handles")
 def test_normal_hidden_owned_child_cleanup_with_populated_seen_is_clean(tmp_path):
+    assert _native_cleanup_probe(
+        tmp_path,
+        "owner.spawn('tiny', [sys.executable, '-c', "
+        "'import threading; threading.Event().wait()'], env=os.environ, log=Path(os.devnull))\n"
+        "assert owner.seen\n"
+        "owner.stop_all(job)\n"
+        "assert owner.survivors(job) == {}\n"
+        "print(json.dumps({'clean': True, 'seenPopulated': bool(owner.seen)}))\n",
+    ) == {"clean": True, "seenPopulated": True}
+
+
+# Leaves a child behind and exits by itself, as a host that stopped normally can (#743).
+_LEAVES_A_CHILD = """
+import subprocess, sys, time
+from pathlib import Path
+while not Path(sys.argv[1]).exists():
+    time.sleep(0.01)
+child = subprocess.Popen(
+    [sys.executable, "-c", "import threading; threading.Event().wait()"],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    creationflags=subprocess.CREATE_NO_WINDOW)
+Path(sys.argv[2]).write_text(str(child.pid))
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows Job and process handles")
+def test_a_child_that_outlives_its_ended_root_is_ended_and_counted(tmp_path):
+    root = tmp_path / "root.py"
+    root.write_text(_LEAVES_A_CHILD, encoding="utf-8")
+    go, left = tmp_path / "go", tmp_path / "left"
+    assert _native_cleanup_probe(
+        tmp_path,
+        f"root = owner.spawn('host', [sys.executable, {str(root)!r}, {str(go)!r}, "
+        f"{str(left)!r}], env=os.environ, log=Path(os.devnull))\n"
+        f"Path({str(go)!r}).touch()\n"
+        "assert root.wait(timeout=30) == 0\n"
+        f"pid = int(Path({str(left)!r}).read_text())\n"
+        "assert pid in job.members() and pid not in owner.seen\n"
+        "assert r.started_at(pid) is not None\n"
+        "owner.stop_all(job)\n"
+        "print(json.dumps({'left': sum(owner.survivors(job).values()),\n"
+        "    'running': r.started_at(pid) is not None,\n"
+        "    'counted': owner.ended_through_job >= 1}))\n",
+    ) == {"left": 0, "running": False, "counted": True}
+
+
+def _native_cleanup_probe(tmp_path, body):
+    """Run in a process of its own: the Job holds whoever makes it, and ends them with it."""
     probe = tmp_path / "cleanup.py"
     probe.write_text(
         "import json, os, sys\n"
@@ -614,13 +741,7 @@ def test_normal_hidden_owned_child_cleanup_with_populated_seen_is_clean(tmp_path
         f"sys.path.insert(0, {str(_PATH.parent)!r})\n"
         "import rehearse_desktop_mvp as r\n"
         "job = r.Containment()\n"
-        f"owner = r.Processes(Path({str(tmp_path)!r}))\n"
-        "owner.spawn('tiny', [sys.executable, '-c', "
-        "'import threading; threading.Event().wait()'], env=os.environ, log=Path(os.devnull))\n"
-        "assert owner.seen\n"
-        "owner.stop_all(job)\n"
-        "assert owner.survivors(job) == {}\n"
-        "print(json.dumps({'clean': True, 'seenPopulated': bool(owner.seen)}))\n",
+        f"owner = r.Processes(Path({str(tmp_path)!r}))\n" + body,
         encoding="utf-8",
     )
     base = getattr(sys, "_base_executable", sys.executable)
@@ -638,7 +759,7 @@ def test_normal_hidden_owned_child_cleanup_with_populated_seen_is_clean(tmp_path
             "returncode": completed.returncode,
             "cleanup": _cleanup_probe_diagnostics(completed.stdout),
         })
-    assert json.loads(completed.stdout.splitlines()[-1]) == {"clean": True, "seenPopulated": True}
+    return json.loads(completed.stdout.splitlines()[-1])
 
 
 def _cleanup_probe_diagnostics(stdout):

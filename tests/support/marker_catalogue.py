@@ -904,6 +904,9 @@ UNPROVEN_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
             "current.tracked: call: dict.fromkeys(states, 0)",
             "first_refusal: attribute: self.first_cleanup_refusal",
         ),
+        "desktop-mvp-cleanup-settlement": (
+            "ended_through_job: attribute: self.ended_through_job",
+        ),
         "desktop-mvp-listener-refusal": (
             "category: attribute: error.category",
         ),
