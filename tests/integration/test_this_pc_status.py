@@ -25,6 +25,7 @@ FIXED = 3
 # Unknown, no such drive, removable, network, CD and RAM disk, as GetDriveTypeW numbers them.
 OTHER_KINDS = (0, 1, 2, 4, 5, 6)
 TIME_FORMAT = "%A %Y-%m-%d %H:%M UTC%z"
+NAMES = {"fixed_drives", "memory", "windows_running_for", "windows_started", "local_time"}
 AMOUNT = r"\d+\.\d GB|\d+\.\d\d TB"
 ON = {THIS_PC_TOOL: True, "read_only_tools": True}
 
@@ -116,7 +117,8 @@ def test_the_record_is_exactly_these_ready_made_values(ask):
         uptime_ms=((100 * 24 + 5) * 60 + 59) * 60_000 + 59_999,
     )
     record = json.loads(ask(system))
-    assert datetime.strptime(record.pop("local_time"), TIME_FORMAT).tzinfo is not None
+    for name in ("windows_started", "local_time"):
+        assert datetime.strptime(record.pop(name), TIME_FORMAT).tzinfo is not None
     assert record == {
         "fixed_drives": [
             {"drive": "C:", "total": "931.5 GB", "free": "123.4 GB"},
@@ -154,6 +156,20 @@ def test_the_time_is_local_and_says_its_weekday_and_offset(ask):
     assert told.strftime(TIME_FORMAT) == given
 
 
+# Half a year apart, so that one of them lies across a change of the clocks where there is one.
+@pytest.mark.parametrize("days", [0, 7, 182])
+def test_the_start_is_the_time_minus_the_uptime_in_the_offset_of_that_day(ask, days):
+    uptime = timedelta(days=days, hours=5, minutes=59)
+    earliest = datetime.now(UTC) - uptime
+    record = json.loads(ask(Windows({}, uptime_ms=uptime // timedelta(milliseconds=1))))
+    given = record["windows_started"]
+    told = datetime.strptime(given, TIME_FORMAT)
+    # The record has whole minutes.
+    assert timedelta(minutes=-1) < told - earliest < timedelta(minutes=1)
+    assert told.strftime("%z") == time.strftime("%z", time.localtime(told.timestamp()))
+    assert told.strftime(TIME_FORMAT) == given
+
+
 @pytest.mark.parametrize("kind", OTHER_KINDS)
 def test_only_a_fixed_drive_is_listed_or_asked_for_its_size(ask, kind):
     record = json.loads(ask(Windows({"C": (FIXED, (2 * GB, GB)), "E": (kind, None)})))
@@ -181,8 +197,9 @@ def test_what_cannot_be_read_says_so_and_leaves_the_rest_alone(ask):
 
 def test_every_letter_at_the_largest_size_is_listed_in_a_small_answer(ask):
     most = 2**64 - 1
+    longest = timedelta(days=9_999) // timedelta(milliseconds=1)
     system = Windows(
-        dict.fromkeys(string.ascii_uppercase, (FIXED, (most, most))), (most, most), most)
+        dict.fromkeys(string.ascii_uppercase, (FIXED, (most, most))), (most, most), longest)
     raw = ask(system)
     assert [drive["drive"][0] for drive in json.loads(raw)["fixed_drives"]] == list(
         string.ascii_uppercase)
@@ -234,7 +251,7 @@ def test_the_values_agree_with_a_second_reading_of_this_pc(tool):
     latest = running_minutes()
     record = json.loads(raw)
     # Every value fits one narrow shape, so no label, name or path can be in one.
-    assert set(record) == {"fixed_drives", "memory", "windows_running_for", "local_time"}
+    assert set(record) == NAMES
     assert os.environ["SYSTEMDRIVE"] in [drive["drive"] for drive in record["fixed_drives"]]
 
     def agrees(given, total, free):
@@ -268,6 +285,9 @@ def test_the_values_agree_with_a_second_reading_of_this_pc(tool):
     assert hours < 24 and minutes < 60
     # Both clocks round down to a minute, and they can turn over at slightly different times.
     assert earliest - 1 <= (days * 24 + hours) * 60 + minutes <= latest + 1
+    told, started = (datetime.strptime(record[name], TIME_FORMAT)
+                     for name in ("local_time", "windows_started"))
+    assert earliest - 1 <= (told - started) // timedelta(minutes=1) <= latest + 1
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="reads the real Windows")

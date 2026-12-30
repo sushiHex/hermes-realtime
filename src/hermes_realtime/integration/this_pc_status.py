@@ -11,7 +11,7 @@ import ctypes
 import json
 import string
 import sys
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, get_args
 
 from .tool_catalog import THIS_PC_TOOL
@@ -61,6 +61,11 @@ def _amounts(filled: int, total: int, free: int) -> dict[str, str]:
     }
 
 
+def _clock(moment: datetime) -> str:
+    """In the offset this PC had at that moment, also across a change of the clocks."""
+    return f"{moment.astimezone():%A %Y-%m-%d %H:%M UTC%z}"
+
+
 def _record() -> dict[str, object]:
     windows = _kernel32()
     drives = []
@@ -78,13 +83,16 @@ def _record() -> dict[str, object]:
         drives.append({"drive": f"{letter}:"} | _amounts(filled, total.value, free.value))
     memory = _Memory(length=ctypes.sizeof(_Memory))
     filled = windows.GlobalMemoryStatusEx(ctypes.byref(memory))
-    hours, minutes = divmod(windows.GetTickCount64() // 60_000, 60)
+    now, running = datetime.now(UTC), windows.GetTickCount64()
+    hours, minutes = divmod(running // 60_000, 60)
     days, hours = divmod(hours, 24)
     return {
         "fixed_drives": drives,
         "memory": _amounts(filled, memory.total, memory.free),
         "windows_running_for": f"{days} days, {hours} hours and {minutes} minutes",
-        "local_time": f"{datetime.now().astimezone():%A %Y-%m-%d %H:%M UTC%z}",
+        # Ready to say, so that no model has to subtract.
+        "windows_started": _clock(now - timedelta(milliseconds=running)),
+        "local_time": _clock(now),
     }
 
 
