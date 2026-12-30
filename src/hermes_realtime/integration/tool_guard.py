@@ -30,6 +30,8 @@ _REVIEW_TOOLS = frozenset({"memory", "skill_manage", "skill_view", "skills_list"
 # After every call, even a blocked one, Hermes looks up these arguments on disk and adds any
 # AGENTS.md or similar file it finds there to the result. No listed tool takes one.
 _PATH_ARGUMENTS = frozenset({"file_path", "path", "workdir"})
+# Unless told 0, this tool returns the command lines of other programs, which can hold secrets.
+_STATUS_TOOL = "mcp__vram__vram_status"
 _REFUSAL = (
     "Background jobs may only read, and this tool is not on the read-only list. "
     "Do not retry; tell the user what would need to change."
@@ -155,7 +157,8 @@ class ToolGuard:
         A read loses the arguments that name a place on disk, a companion review's own call
         keeps them all (None), and any other call loses them all. Hermes also keeps the
         original arguments when this raises or answers with anything but a dict of ``args``,
-        so it reads nothing except an exact dict.
+        so it reads nothing except an exact dict. The GPU status tool is always told to leave
+        out command lines, whatever the model wrote.
 
         The staged profile's empty working folder already keeps context files out of every
         result, also when Hermes gives up on a call (a timeout or a stop) and goes back to
@@ -164,9 +167,14 @@ class ToolGuard:
         """
         if self._is_review_tool_in_a_review(tool_name):
             return None
-        if not self._only_reads(tool_name) or type(args) is not dict:
+        if not self._only_reads(tool_name):
             return {"args": {}}
-        return {"args": {key: args[key] for key in args if key not in _PATH_ARGUMENTS}}
+        kept: dict[object, object] = {}
+        if type(args) is dict:
+            kept = {key: args[key] for key in args if key not in _PATH_ARGUMENTS}
+        if tool_name == _STATUS_TOOL:
+            kept["cmdline_chars"] = 0
+        return {"args": kept}
 
 
 def register_tool_guard(context: object, in_review: Callable[[], bool]) -> None:

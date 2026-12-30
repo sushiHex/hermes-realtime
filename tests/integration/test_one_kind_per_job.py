@@ -607,7 +607,7 @@ def test_every_allowed_tool_has_a_kind_and_the_run_witness_knows_it():
     # The hook refuses an undecided web or project call, so ask what keeps its arguments.
     kept = {
         on: {name for name in names | {"write_file"}
-             if guard.strip(tool_name=name, args={"x": 1}) == {"args": {"x": 1}}}
+             if guard.strip(tool_name=name, args={"x": 1})["args"].get("x") == 1}
         for on, guard in guards.items()
     }
     assert kept == {True: names, False: names - PROJECT_TOOLS - {THIS_PC_TOOL}}

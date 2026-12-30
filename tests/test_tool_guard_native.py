@@ -136,7 +136,9 @@ def test_only_reads_run_whatever_hermes_would_approve(tmp_path, unattended, yolo
         assert not any(call["leaked"] for call in calls.values())
         # What Hermes's context file lookup was given, not only what it found.
         kept = {label: call["arguments"] for label, call in calls.items() if call["arguments"]}
-        assert kept == {f"read_{key}": {"query": key} for key in ("path", "file_path", "workdir")}
+        assert kept == {
+            f"read_{key}": {"query": key} for key in ("path", "file_path", "workdir")
+        } | {"bridged_read": {"cmdline_chars": 0}}
     # One line for each blocked call: every write, five more for each executor's context files,
     # and six unresolved calls for each executor. Two writes were blocked without one: the line
     # that could not be written, and the call from inside a script, where Hermes drops output.
