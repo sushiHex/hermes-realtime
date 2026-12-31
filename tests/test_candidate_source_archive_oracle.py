@@ -996,6 +996,8 @@ def test_an_owner_killed_right_after_creation_leaves_no_git_child() -> None:
 
 def test_a_creation_interrupted_after_git_exists_ends_git_and_keeps_its_error() -> None:
     """The owner has no process handle then, only the Job."""
+    import ctypes
+
     from scripts import candidate_source_archive_oracle as oracle
 
     created: list[int] = []
@@ -1013,6 +1015,8 @@ def test_a_creation_interrupted_after_git_exists_ends_git_and_keeps_its_error() 
             )
         assert kernel.wait(created[0], 30_000) == oracle._WAIT_OBJECT_0
     finally:
+        if created:
+            kernel.api.TerminateProcess(ctypes.c_void_p(created[0]), 1)
         for handle in created:
             kernel.close(handle)
 
