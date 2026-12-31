@@ -924,7 +924,7 @@ def main():
             raise RuntimeError("windows-controller-required")
         scripts = PROOF_ROOT.parent / "scripts"
         owner_bindings = {}
-        for name in ("local_livekit", "real_gate_support", "rehearse_desktop_mvp"):
+        for name in ("local_livekit", "port_table", "real_gate_support", "rehearse_desktop_mvp"):
             module, owner_bindings[name] = load_reviewed(name, scripts)
             sys.modules[name] = module
         owner = module.Containment()  # This hidden controller joins; never close its Job here.

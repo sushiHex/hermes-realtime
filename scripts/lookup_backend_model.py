@@ -13,7 +13,6 @@ import json
 import os
 import re
 import stat
-import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -25,6 +24,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import IO, Any, NoReturn, Protocol
 
+from scripts.port_table import listener_rows
 from scripts.qualification_file_seals import _relative_windows_member
 
 MODEL_PROCESS_NAME = "lookup-model"
@@ -284,17 +284,8 @@ def verify_artifacts(manifest: Mapping[str, Any], deadline: float) -> VerifiedAr
 
 
 def _listeners(port: int, deadline: float) -> list[tuple[str, int]]:
-    rows = []
-    for protocol in ("tcp", "tcpv6"):
-        result = subprocess.run(["netstat", "-ano", "-p", protocol], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, check=True, timeout=min(5.0, _remaining(deadline)),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        for line in result.stdout.splitlines():
-            fields = line.split()
-            if (len(fields) == 5 and fields[0] == "TCP" and fields[3] == "LISTENING"
-                    and fields[1].rpartition(":")[2] == str(port)):
-                rows.append((fields[1], int(fields[4])))
-    return rows
+    _remaining(deadline)
+    return [(f"{address}:{port}", pid) for address, pid in listener_rows(port)]
 
 
 def _image(pid: int) -> Path:

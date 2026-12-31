@@ -863,6 +863,7 @@ def required_sdist_paths() -> frozenset[str]:
             "scripts/deterministic_equivalence.py",
             "scripts/equivalence_process.py",
             "scripts/equivalence_worker.py",
+            "scripts/port_table.py",
             "scripts/local_livekit.py",
             "scripts/qualify_deterministic_equivalence.py",
             "scripts/candidate_wheel.py",
@@ -1073,28 +1074,22 @@ def _verified_livekit_listener_pid() -> int:
 
     if os.name != "nt":
         fail("native LiveKit ownership verification is only supported on Windows")
-    completed = subprocess.run(
-        ("netstat", "-ano", "-p", "tcp"),
-        capture_output=True,
-        check=False,
-        text=True,
-    )
-    if completed.returncode != 0:
+    try:
+        import port_table
+    except ModuleNotFoundError as error:
+        if error.name != "port_table":
+            raise
+        from scripts import port_table
+    try:
+        rows = port_table.listener_rows(7880, port_table.IPV4)
+    except port_table.PortTableUnreadable:
         fail("could not inspect the owned LiveKit signaling listener")
-    listener_pids: list[int] = []
-    for line in completed.stdout.splitlines():
-        fields = line.split()
-        if len(fields) != 5 or fields[0] != "TCP":
-            continue
-        local_address, state, pid = fields[1], fields[3], fields[4]
-        if not local_address.endswith(":7880") or state != "LISTENING":
-            continue
-        if local_address != "127.0.0.1:7880" or not pid.isdecimal():
-            fail("LiveKit signaling listener is not an exact IPv4 loopback listener")
-        listener_pids.append(int(pid))
-    if len(listener_pids) != 1:
+    if any(address != "127.0.0.1" for address, _ in rows):
+        fail("LiveKit signaling listener is not an exact IPv4 loopback listener")
+    if len(rows) != 1:
         fail("expected exactly one owned LiveKit signaling listener")
-    return listener_pids[0]
+    owner: int = rows[0][1]
+    return owner
 
 
 def native_stage_selector(classname: str, name: str) -> str | None:

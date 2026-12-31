@@ -582,7 +582,7 @@ def test_parent_cleanup_requires_settled_bound_worker(tmp_path, fault):
 
     scripts = Path(__file__).resolve().parents[1] / "scripts"
     owner_modules = {}
-    for name in ("local_livekit", "real_gate_support", "rehearse_desktop_mvp"):
+    for name in ("local_livekit", "port_table", "real_gate_support", "rehearse_desktop_mvp"):
         with patch.dict(sys.modules, owner_modules):
             owner_module, _ = namespace["load_reviewed"](name, scripts)
         owner_modules[name] = owner_module

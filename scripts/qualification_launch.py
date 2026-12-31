@@ -38,6 +38,7 @@ _RESOURCE_SOURCE_NAMES = (
     "candidate_e2e_fast_track",
     "candidate_source_archive_oracle",
     "equivalence_process",
+    "port_table",
     "qualification_execution_files",
     "qualification_file_seals",
     "qualify_evidence_slice_zero",

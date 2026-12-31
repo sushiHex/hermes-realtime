@@ -8,18 +8,17 @@ import importlib
 import itertools
 import json
 import os
-import subprocess
 import sys
 import threading
 import time
 import urllib.request
-from collections.abc import Iterator
 from pathlib import Path
 from types import MethodType
 from typing import Any
 from urllib.error import URLError
 from urllib.parse import quote
 
+from scripts.port_table import listener_rows
 from scripts.setup_lookup_backend import ROOT, digest, read_json, require
 
 _EXECUTION_GUARDS = frozenset(
@@ -240,40 +239,6 @@ async def execute(m: Any, directory: Any) -> Any:
             result["category"] = "cleanup_refused"
         (directory / "receipt.private.json").write_text(json.dumps(result), encoding="utf-8")
     return result
-
-
-def _netstat_fields(protocols: tuple[str, str]) -> Iterator[list[str]]:
-    for protocol in protocols:
-        output = subprocess.run(
-            ["netstat", "-ano", "-p", protocol],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=2,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        ).stdout
-        for line in output.splitlines():
-            yield line.split()
-
-
-def listener_rows(port: Any) -> Any:
-    return sorted(
-        (fields[1].rpartition(":")[0], int(fields[4]))
-        for fields in _netstat_fields(("tcp", "tcpv6"))
-        if len(fields) == 5
-        and fields[0] == "TCP"
-        and fields[3] == "LISTENING"
-        and fields[1].rpartition(":")[2] == str(port)
-    )
-
-
-def udp_rows(port: Any) -> Any:
-    return sorted(
-        (fields[1].rpartition(":")[0], int(fields[3]))
-        for fields in _netstat_fields(("udp", "udpv6"))
-        if len(fields) == 4 and fields[0] == "UDP" and fields[1].rpartition(":")[2] == str(port)
-    )
 
 
 def request_json(url: Any, token: Any, timeout: Any = 5) -> Any:

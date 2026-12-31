@@ -57,6 +57,7 @@ from typing import Any, TextIO
 from urllib.parse import urlsplit
 
 import local_livekit
+import port_table
 from real_gate_support import (
     HERMES_BASELINE,
     PINNED_HERMES,
@@ -866,35 +867,21 @@ def listeners(port: int, *, deadline: float) -> list[str]:
 
     completed = 0
     failure: str | None = None
-    outputs: list[str] = []
+    found: list[str] = []
     try:
-        for family in ("tcp", "tcpv6"):
+        for family in (port_table.IPV4, port_table.IPV6):
             if type(deadline) not in (int, float):
                 raise ListenerQueryFailure("listener_query_deadline")
             remaining = deadline - time.monotonic()
             if not math.isfinite(remaining) or remaining <= 0:
                 raise ListenerQueryFailure("listener_query_deadline")
-            result = subprocess.run(
-                ("netstat", "-ano", "-p", family),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                check=False,
-                timeout=remaining,
-                creationflags=0x08000000,
-            )
-            if result.returncode != 0:
-                raise ListenerQueryFailure("listener_query_exit")
+            rows = port_table.listener_rows(port, family)
             if time.monotonic() >= deadline:
                 raise ListenerQueryFailure("listener_query_deadline")
-            outputs.append(result.stdout)
+            found.extend(address for address, _ in rows)
             completed += 1
-    except subprocess.TimeoutExpired:
-        failure = "listener_query_timeout"
-        raise ListenerQueryFailure(failure) from None
-    except OSError:
-        failure = "listener_query_launch"
+    except port_table.PortTableUnreadable:
+        failure = "listener_query_unreadable"
         raise ListenerQueryFailure(failure) from None
     except ListenerQueryFailure as error:
         failure = error.category
@@ -904,14 +891,6 @@ def listeners(port: int, *, deadline: float) -> list[str]:
             print("[desktop-mvp-listener-refusal] " + json.dumps(
                 {"category": failure, "completed_families": completed},
                 separators=(",", ":")), flush=True)
-    output = "".join(outputs)
-    found: list[str] = []
-    for line in output.splitlines():
-        fields = line.split()
-        if len(fields) == 5 and fields[0] == "TCP" and fields[3] == "LISTENING":
-            address, _, local_port = fields[1].rpartition(":")
-            if local_port == str(port):
-                found.append(address)
     return found
 
 

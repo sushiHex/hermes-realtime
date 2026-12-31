@@ -331,6 +331,11 @@ The owner checks the ports before it starts anything. It refuses one in use as
 the same with `udp`, lists the reserved ones. Choose another port in the plan, for the
 companion also in the profile source's `.env`, and prepare a new output.
 
+Who holds a port comes from the Windows kernel's own tables. Reading them takes milliseconds and
+has no time limit, so this check doesn't time out on a busy PC. A `failure_category` that starts
+with `port_table_` means Windows gave no complete answer. The check then refuses, and a
+`[port-table]` line on stderr names the table and the reason.
+
 ### Speech caches
 
 `prepare` copies speech assets only from the two existing cache directories the plan
