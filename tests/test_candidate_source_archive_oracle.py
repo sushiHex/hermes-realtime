@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import sys
 import tarfile
 import threading
 from dataclasses import replace
@@ -395,8 +396,8 @@ def test_git_executor_uses_exact_absolute_child_contract(monkeypatch: pytest.Mon
     }
 
 
-def test_native_git_child_owner_assigns_before_resume_and_finalizes_in_order() -> None:
-    """The controller seam proves no Git instruction runs before Job ownership."""
+def test_native_git_child_owner_creates_in_its_job_and_finalizes_in_order() -> None:
+    """The Job exists before Git does, and Git is created in it."""
     from scripts import candidate_source_archive_oracle as oracle
 
     events: list[str] = []
@@ -413,12 +414,14 @@ def test_native_git_child_owner_assigns_before_resume_and_finalizes_in_order() -
 
         def create_suspended(
             self,
+            job: int,
             application: str,
             command: tuple[str, ...],
             root: str,
             environment: dict[str, str],
             handles: tuple[int, ...],
         ) -> tuple[int, int]:
+            assert job == 10
             assert application == str(GIT)
             assert command[0] == str(GIT)
             assert root == str(ROOT)
@@ -426,10 +429,6 @@ def test_native_git_child_owner_assigns_before_resume_and_finalizes_in_order() -
             assert environment["GIT_CONFIG_GLOBAL"] == "NUL"
             events.append("create-suspended")
             return (7, 8)
-
-        def assign(self, job: int, process: int) -> None:
-            assert (job, process) == (10, 7)
-            events.append("assign")
 
         def resume(self, thread: int) -> None:
             assert thread == 8
@@ -458,7 +457,7 @@ def test_native_git_child_owner_assigns_before_resume_and_finalizes_in_order() -
 
     owner = oracle._NativeGitChildOwner(Kernel(), str(GIT), ROOT, {"GIT_CONFIG_GLOBAL": "NUL"})
     assert owner.run((str(GIT), "--version"), stdout_limit=16) == b"ok"
-    assert events.index("create-suspended") < events.index("assign") < events.index("resume")
+    assert events.index("job") < events.index("create-suspended") < events.index("resume")
     assert events.index("wait") < events.index("zero-active") < events.index("close-8")
 
 
@@ -478,9 +477,6 @@ def test_native_git_child_owner_failure_terminates_waits_zeroes_and_closes(resul
         def create_suspended(self, *args: object) -> tuple[int, int]:
             events.append("create-suspended")
             return (7, 8)
-
-        def assign(self, *args: object) -> None:
-            events.append("assign")
 
         def resume(self, *args: object) -> None:
             events.append("resume")
@@ -532,9 +528,6 @@ def test_native_git_child_owner_preserves_primary_and_cleanup_failure() -> None:
 
         def create_suspended(self, *args: object) -> tuple[int, int]:
             return (7, 8)
-
-        def assign(self, *args: object) -> None:
-            return None
 
         def resume(self, *args: object) -> None:
             return None
@@ -952,8 +945,79 @@ def test_direct_script_import_smoke() -> None:
     assert completed.returncode == 0, completed.stderr
 
 
-def test_assignment_failure_directly_terminates_unassigned_suspended_root() -> None:
-    """A failed assignment leaves a suspended root outside the Job."""
+_KILLED_OWNER = """
+import ctypes, sys
+from pathlib import Path
+from scripts import candidate_source_archive_oracle as oracle
+
+class Kernel(oracle._NativeWin32GitKernel):
+    def create_suspended(self, *arguments):
+        process, _ = super().create_suspended(*arguments)
+        print(self.api.GetProcessId(ctypes.c_void_p(process)), flush=True)
+        sys.stdin.read()  # Killed here; it ends by itself if the test is gone.
+
+oracle._NativeGitChildOwner(Kernel(), sys.argv[1], Path.cwd(), {}).run(
+    (sys.argv[1], "--version"), stdout_limit=4096)
+"""
+
+
+def test_an_owner_killed_right_after_creation_leaves_no_git_child() -> None:
+    """Git is paused then: outside the Job it would stay for good, with nobody to end it."""
+    import ctypes
+    from ctypes import wintypes
+
+    from scripts import candidate_source_archive_oracle as oracle
+
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.OpenProcess.restype = wintypes.HANDLE
+    api.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    api.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    api.CloseHandle.argtypes = [wintypes.HANDLE]
+    owner = subprocess.Popen(
+        (sys.executable, "-c", _KILLED_OWNER, str(GIT)),
+        cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert owner.stdout is not None
+        # SYNCHRONIZE and PROCESS_TERMINATE. Held from before the kill, so the ID can't be reused.
+        child = api.OpenProcess(0x00100001, False, int(owner.stdout.readline()))
+        assert child
+        try:
+            assert api.WaitForSingleObject(child, 0) == oracle._WAIT_TIMEOUT
+            owner.kill()
+            assert api.WaitForSingleObject(child, 30_000) == oracle._WAIT_OBJECT_0
+        finally:
+            api.TerminateProcess(child, 1)  # Does nothing to one that has ended.
+            api.CloseHandle(child)
+    finally:
+        owner.kill()
+        owner.communicate()
+
+
+def test_a_creation_interrupted_after_git_exists_ends_git_and_keeps_its_error() -> None:
+    """The owner has no process handle then, only the Job."""
+    from scripts import candidate_source_archive_oracle as oracle
+
+    created: list[int] = []
+
+    class Kernel(oracle._NativeWin32GitKernel):
+        def create_suspended(self, *arguments: object) -> tuple[int, int]:
+            created.extend(super().create_suspended(*arguments))
+            raise KeyboardInterrupt
+
+    kernel = Kernel()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            oracle._NativeGitChildOwner(kernel, str(GIT), ROOT, {}).run(
+                (str(GIT), "--version"), stdout_limit=4096
+            )
+        assert kernel.wait(created[0], 30_000) == oracle._WAIT_OBJECT_0
+    finally:
+        for handle in created:
+            kernel.close(handle)
+
+
+def test_a_failed_resume_ends_the_job_before_its_handles_close() -> None:
     from scripts import candidate_source_archive_oracle as oracle
 
     events: list[str] = []
@@ -968,17 +1032,11 @@ def test_assignment_failure_directly_terminates_unassigned_suspended_root() -> N
         def create_suspended(self, *_: object) -> tuple[int, int]:
             return (7, 8)
 
-        def assign(self, *_: object) -> None:
-            raise oracle.CandidateSourceArchiveError("assign failed")
-
         def resume(self, *_: object) -> None:
-            events.append("resume")
+            raise oracle.CandidateSourceArchiveError("resume failed")
 
         def terminate(self, _: int) -> None:
             events.append("terminate-job")
-
-        def terminate_process(self, _: int) -> None:
-            events.append("terminate-process")
 
         def wait(self, _: int, __: int) -> int:
             events.append("wait")
@@ -988,16 +1046,17 @@ def test_assignment_failure_directly_terminates_unassigned_suspended_root() -> N
             events.append("active")
             return 0
 
-        def close(self, _: int) -> None:
-            return None
+        def close(self, handle: int) -> None:
+            events.append(f"close-{handle}")
 
-    with pytest.raises(oracle.CandidateSourceArchiveError, match="assign failed") as failure:
+    with pytest.raises(oracle.CandidateSourceArchiveError, match="resume failed") as failure:
         oracle._NativeGitChildOwner(Kernel(), str(GIT), ROOT, {}).run(
             (str(GIT), "status"), stdout_limit=8
         )
     assert type(failure.value) is oracle.CandidateSourceArchiveError
-    assert "resume" not in events and "terminate-job" not in events
-    assert events[:2] == ["terminate-process", "wait"]
+    ended = events.index("terminate-job")
+    assert events[ended:ended + 3] == ["terminate-job", "wait", "active"]
+    assert ended < events.index("close-7") < events.index("close-10")
 
 
 def test_wait_object_zero_with_nonzero_exit_is_not_success() -> None:
@@ -1014,9 +1073,6 @@ def test_wait_object_zero_with_nonzero_exit_is_not_success() -> None:
 
         def create_suspended(self, *_: object) -> tuple[int, int]:
             return (7, 8)
-
-        def assign(self, *_: object) -> None:
-            return None
 
         def resume(self, *_: object) -> None:
             return None
@@ -1037,9 +1093,6 @@ def test_wait_object_zero_with_nonzero_exit_is_not_success() -> None:
 
         def terminate(self, _: int) -> None:
             events.append("terminate")
-
-        def terminate_process(self, _: int) -> None:
-            return None
 
         def close(self, _: int) -> None:
             return None
@@ -1148,9 +1201,6 @@ def test_reader_overflow_interrupts_wait_and_keeps_clean_primary_shape() -> None
         def create_suspended(self, *_: object) -> tuple[int, int]:
             return (7, 8)
 
-        def assign(self, *_: object) -> None:
-            events.append("assign")
-
         def resume(self, _: int) -> None:
             events.append("resume")
 
@@ -1205,7 +1255,6 @@ def test_reader_error_interrupts_wait_and_remains_clean_primary() -> None:
         def create_job(self, _: int) -> int: return 10
         def create_stdio(self) -> tuple[int, int, int, int, int, int]: return (1, 2, 3, 4, 5, 0)
         def create_suspended(self, *_: object) -> tuple[int, int]: return (7, 8)
-        def assign(self, *_: object) -> None: return None
         def resume(self, _: int) -> None: return None
         def read_bounded(self, read: int, _: int) -> bytes:
             if read == 4:
@@ -1246,7 +1295,6 @@ def test_timeout_is_primary_and_cleanup_uses_job_then_exact_root_wait(
         def create_job(self, _: int) -> int: return 10
         def create_stdio(self) -> tuple[int, int, int, int, int, int]: return (1, 2, 3, 4, 5, 0)
         def create_suspended(self, *_: object) -> tuple[int, int]: return (7, 8)
-        def assign(self, *_: object) -> None: return None
         def resume(self, _: int) -> None: return None
         def read_bounded(self, _: int, __: int) -> bytes: return b""
         def wait(self, _: int, timeout_ms: int) -> int:
@@ -1281,7 +1329,6 @@ def test_persistent_descendant_is_primary_then_job_cleanup_failure(
         def create_job(self, _: int) -> int: return 10
         def create_stdio(self) -> tuple[int, int, int, int, int, int]: return (1, 2, 3, 4, 5, 0)
         def create_suspended(self, *_: object) -> tuple[int, int]: return (7, 8)
-        def assign(self, *_: object) -> None: return None
         def resume(self, _: int) -> None: return None
         def read_bounded(self, _: int, __: int) -> bytes: return b""
         def wait(self, _: int, __: int) -> int:
@@ -1314,7 +1361,6 @@ def test_cleanup_wait_failure_is_preserved_with_primary() -> None:
         def create_job(self, _: int) -> int: return 10
         def create_stdio(self) -> tuple[int, int, int, int, int, int]: return (1, 2, 3, 4, 5, 0)
         def create_suspended(self, *_: object) -> tuple[int, int]: return (7, 8)
-        def assign(self, *_: object) -> None: return None
         def resume(self, _: int) -> None: return None
         def read_bounded(self, _: int, __: int) -> bytes: return b""
         def wait(self, _: int, __: int) -> int:
@@ -1344,7 +1390,6 @@ def test_live_reader_is_cancelled_then_its_read_handles_close(
         def create_job(self, _: int) -> int: return 10
         def create_stdio(self) -> tuple[int, int, int, int, int, int]: return (1, 2, 3, 4, 5, 0)
         def create_suspended(self, *_: object) -> tuple[int, int]: return (7, 8)
-        def assign(self, *_: object) -> None: return None
         def resume(self, _: int) -> None: return None
         def read_bounded(self, read: int, _: int) -> bytes:
             if read == 2:
@@ -1381,7 +1426,6 @@ def test_reader_cancellation_and_close_failures_aggregate_with_primary(
         def create_job(self, _: int) -> int: return 10
         def create_stdio(self) -> tuple[int, int, int, int, int, int]: return (1, 2, 3, 4, 5, 0)
         def create_suspended(self, *_: object) -> tuple[int, int]: return (7, 8)
-        def assign(self, *_: object) -> None: return None
         def resume(self, _: int) -> None: return None
         def read_bounded(self, read: int, _: int) -> bytes:
             if read == 2:
@@ -1418,7 +1462,6 @@ def test_primary_and_multiple_cleanup_failures_preserve_flat_order() -> None:
         def create_job(self, _: int) -> int: return 10
         def create_stdio(self) -> tuple[int, int, int, int, int, int]: return (1, 2, 3, 4, 5, 0)
         def create_suspended(self, *_: object) -> tuple[int, int]: return (7, 8)
-        def assign(self, *_: object) -> None: return None
         def resume(self, _: int) -> None: return None
         def read_bounded(self, read: int, _: int) -> bytes:
             if read == 2:
