@@ -531,14 +531,10 @@ class _NativeWin32GitKernel:
             ctypes.POINTER(_PROCESS_INFORMATION),
         ]
         api.CreateProcessW.restype = wintypes.BOOL
-        api.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-        api.AssignProcessToJobObject.restype = wintypes.BOOL
         api.ResumeThread.argtypes = [wintypes.HANDLE]
         api.ResumeThread.restype = wintypes.DWORD
         api.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
         api.TerminateJobObject.restype = wintypes.BOOL
-        api.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
-        api.TerminateProcess.restype = wintypes.BOOL
         api.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
         api.GetExitCodeProcess.restype = wintypes.BOOL
         api.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
@@ -653,20 +649,23 @@ class _NativeWin32GitKernel:
 
     def create_suspended(
         self,
+        job: int,
         application: str,
         command: tuple[str, ...],
         root: str,
         environment: dict[str, str],
         handles: tuple[int, ...],
     ) -> tuple[int, int]:
+        """Create Git in ``job``: put there afterwards, it would outlive an owner killed between."""
         size = ctypes.c_size_t()
-        self.api.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(size))
+        self.api.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
         attributes = (ctypes.c_byte * size.value)()
         if not self.api.InitializeProcThreadAttributeList(
-            ctypes.byref(attributes), 1, 0, ctypes.byref(size)
+            ctypes.byref(attributes), 2, 0, ctypes.byref(size)
         ):
-            raise CandidateSourceArchiveError("could not initialize Git inherited-handle list")
+            raise CandidateSourceArchiveError("could not initialize Git process attribute list")
         inherited = (ctypes.c_void_p * len(handles))(*handles)
+        jobs = (ctypes.c_void_p * 1)(job)
         try:
             self._call(
                 self.api.UpdateProcThreadAttribute(
@@ -679,6 +678,18 @@ class _NativeWin32GitKernel:
                     None,
                 ),
                 "could not configure exact Git inherited-handle allowlist",
+            )
+            self._call(
+                self.api.UpdateProcThreadAttribute(
+                    ctypes.byref(attributes),
+                    0,
+                    0x0002000D,
+                    ctypes.byref(jobs),
+                    ctypes.sizeof(jobs),
+                    None,
+                    None,
+                ),
+                "could not select the Git Job Object",
             )
             startup = _STARTUPINFOEX()
             startup.startup_info.cb = ctypes.sizeof(startup)
@@ -737,23 +748,12 @@ class _NativeWin32GitKernel:
         finally:
             self.api.DeleteProcThreadAttributeList(ctypes.byref(attributes))
 
-    def assign(self, job: int, process: int) -> None:
-        self._call(
-            self.api.AssignProcessToJobObject(job, process),
-            "could not assign suspended Git child to Job Object",
-        )
-
     def resume(self, thread: int) -> None:
         if self.api.ResumeThread(thread) == 0xFFFFFFFF:
             raise CandidateSourceArchiveError("could not resume Job-owned Git child")
 
     def terminate(self, job: int) -> None:
         self._call(self.api.TerminateJobObject(job, 1), "could not terminate Git Job Object")
-
-    def terminate_process(self, process: int) -> None:
-        self._call(
-            self.api.TerminateProcess(process, 1), "could not terminate unassigned Git child"
-        )
 
     def exit_code(self, process: int) -> int:
         code = wintypes.DWORD()
@@ -829,7 +829,6 @@ class _NativeGitChildOwner:
         reader_errors: list[BaseException] = []
         reader_lock = threading.Lock()
         reader_event = threading.Event()
-        assigned = False
         readers_ended = False
         primary: BaseException | None = None
         result: bytes | None = None
@@ -895,6 +894,7 @@ class _NativeGitChildOwner:
             stdin, stdout_read, stdout_write, stderr_read, stderr_write, extra = kernel.create_stdio()
             parent_handles = [stdin, stdout_read, stdout_write, stderr_read, stderr_write, extra]
             process, thread = kernel.create_suspended(
+                job,
                 self._application,
                 command,
                 self._root,
@@ -904,8 +904,6 @@ class _NativeGitChildOwner:
             # Close every inherited parent-side handle immediately after creation.
             for handle in (stdin, stdout_write, stderr_write, extra):
                 close_once(handle)
-            kernel.assign(job, process)
-            assigned = True
             kernel.resume(thread)
             output: list[bytes] = []
             stderr: list[bytes] = []
@@ -939,15 +937,12 @@ class _NativeGitChildOwner:
 
         cleanup: list[BaseException] = []
         cleanup_deadline = time.monotonic() + _CLEANUP_TIMEOUT_SECONDS
-        if primary is not None and process is not None:
+        if primary is not None and job is not None:
             try:
-                if assigned:
-                    assert job is not None
-                    kernel.terminate(job)
-                else:
-                    kernel.terminate_process(process)
+                kernel.terminate(job)
             except BaseException as error:
                 cleanup.append(error)
+        if primary is not None and process is not None:
             try:
                 wait_until_exit(cleanup_deadline, "cleanup", watch_readers=False)
             except BaseException as error:
