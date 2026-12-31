@@ -928,22 +928,14 @@ class NativeWebEvidence:
                         raise ValueError("web-evidence-deadline")
                     row["incomplete_turn"] = turn_id
                     return response
-                # These two keep their sources until the run is retired: the same turn can
-                # still take the decision back.
-                if row["other_tool_seen"] and row["web_seen"]:
+                # A no-web or mixed reply keeps its sources until the run is retired: the same
+                # turn can still take the decision back.
+                if not web_only:
                     row["incomplete_turn"] = None
-                    row["disposition"] = "mixed_ungrounded"
+                    row["disposition"] = "mixed_ungrounded" if row["web_seen"] else "no_web"
                     row["output_sha256"] = hashlib.sha256(published_text.encode()).hexdigest()
                     row["closed"] = True
-                    row["turn"] = kw.get("turn_id")
-                    self._store_report_locked(run_id, row)
-                    return response
-                if not row["web_seen"]:
-                    row["incomplete_turn"] = None
-                    row["disposition"] = "no_web"
-                    row["output_sha256"] = hashlib.sha256(published_text.encode()).hexdigest()
-                    row["closed"] = True
-                    row["turn"] = kw.get("turn_id")
+                    row["turn"] = turn_id
                     self._store_report_locked(run_id, row)
                     return response
                 if (
@@ -1161,7 +1153,8 @@ class NativeWebEvidence:
         completed output); a web-only run, which may reach the user only through the
         passage-backed presenter, is refused.
         """
-        marker: tuple[str, str] | None = None
+        category: str | None = None
+        reason = "unobserved"
         try:
             with self.lock:
                 row = self.rows.get(run_id)
@@ -1176,28 +1169,25 @@ class NativeWebEvidence:
                         self._drop_source_locked(row)
                         if row["incomplete_turn"] is not None:
                             self._refused_locked(row, "final_response")
-                            marker = ("refused", "final_response")
+                            category = "refused"
+                            reason = "final_response"
                         elif (type(output) is str and not row.get("presentation_active")
                                 and (not row["web_seen"] or row["other_tool_seen"])):
                             row["disposition"] = "ungrounded"
                             row["reason"] = "unobserved"
-                            marker = ("ungrounded", "unobserved")
+                            category = "ungrounded"
                         else:
                             # Web-only runs can publish only through the presenter.
                             self._refused_locked(row, "unobserved")
-                            marker = ("refused", "unobserved")
+                            category = "refused"
                     if (type(output) is str and row["output_sha256"] is None
                             and row["disposition"] in {"ungrounded", "refused"}):
                         # Bind the decision to this exact terminal output.
                         row["output_sha256"] = hashlib.sha256(output.encode("utf-8")).hexdigest()
                 return self._store_report_locked(run_id, row)
         finally:
-            if marker == ("refused", "final_response"):
-                self._marker("refused", "final_response", "status")
-            elif marker == ("ungrounded", "unobserved"):
-                self._marker("ungrounded", "unobserved", "status")
-            elif marker == ("refused", "unobserved"):
-                self._marker("refused", "unobserved", "status")
+            if category is not None:
+                self._marker(category, reason, "status")
 
     def _store_report_locked(self, run_id: str, row: dict[str, Any]) -> str:
         report = self._report(run_id, row)

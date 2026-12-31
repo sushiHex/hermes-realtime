@@ -52,7 +52,7 @@ def _inputs(tmp_path_factory):
     candidate_helpers = run_path(str(Path.cwd() / "tests/test_qualification_candidate_files.py"))
     archive_helpers = run_path(str(Path.cwd() / "tests/test_candidate_source_archive_oracle.py"))
     build_helpers = run_path(str(Path.cwd() / "tests/test_qualification_build_inputs.py"))
-    repository, _, prior, _ = candidate_helpers["_make_source"](tmp_path_factory)
+    repository, _, prior, _ = candidate_helpers["_make_source"](tmp_path_factory, capture=False)
     harness = repository / "scripts/qualify_hermes_v020_pluginmanager.py"
     harness.parent.mkdir(parents=True, exist_ok=True)
     harness.write_bytes(b"# candidate Hermes harness\n")

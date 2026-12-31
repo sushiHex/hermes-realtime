@@ -34,7 +34,7 @@ def _inputs_for_policy(
     candidate_helpers = run_path(str(Path.cwd() / "tests/test_qualification_candidate_files.py"))
     archive_helpers = run_path(str(Path.cwd() / "tests/test_candidate_source_archive_oracle.py"))
     build_helpers = run_path(str(Path.cwd() / "tests/test_qualification_build_inputs.py"))
-    repository, _, prior, _ = candidate_helpers["_make_source"](tmp_path_factory)
+    repository, _, prior, _ = candidate_helpers["_make_source"](tmp_path_factory, capture=False)
     workflow, browser, gate = (
         repository / ".github/workflows/release-gates.yml",
         repository / "tests/integration/test_browser_self_acceptance.py",

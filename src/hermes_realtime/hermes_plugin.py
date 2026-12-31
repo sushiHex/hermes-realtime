@@ -20,6 +20,7 @@ from .companion.host import (
     companion_endpoint,
 )
 from .companion.review import voice_review_running
+from .companion.store import STORE_NAME
 from .integration import (
     EventSequencer,
     HermesCompletionRouter,
@@ -35,7 +36,6 @@ from .protocol import RuntimeAttestation
 _runtime: HermesPluginRuntime | None = None
 _companion: VoiceCompanionHost | None = None
 _lock = RLock()
-_COMPANION_STORE = "voice-companion.db"
 _MARKER = "[voice-companion] "
 
 
@@ -93,7 +93,7 @@ def register(context: object) -> None:
         # Captured once, now: a gateway left running across an update attests what it loaded.
         attestation = attest_runtime()
         companion = VoiceCompanionHost(
-            store_path=data_dir / _COMPANION_STORE,
+            store_path=data_dir / STORE_NAME,
             open_port=_open_archive_port,
             bridge_factory=lambda service: _companion_bridge(endpoint, service, attestation),
         )

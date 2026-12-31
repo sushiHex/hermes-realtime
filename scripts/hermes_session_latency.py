@@ -386,7 +386,7 @@ def _report(samples: list[dict[str, Any]]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--provider", choices=("openai-codex", "ollama"), default="openai-codex")
-    parser.add_argument("--model", default="gpt-6.1-terra")
+    parser.add_argument("--model")
     parser.add_argument("--effort", default="low")
     parser.add_argument("--samples", type=int, default=10)
     parser.add_argument("--history-turns", type=int, default=60)
@@ -395,6 +395,11 @@ def main() -> None:
     if args.worker:
         _worker(args)
         return
+    if args.model is None:
+        # Not earlier: the worker above runs in Hermes's environment, which lacks this package.
+        from hermes_realtime.providers.codex_app_server import DEFAULT_CODEX_MODEL
+
+        args.model = DEFAULT_CODEX_MODEL
     token = _codex_access_token() if args.provider == "openai-codex" else ""
     python = provision_pinned_hermes()
     print(

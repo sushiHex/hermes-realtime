@@ -59,6 +59,7 @@ def test_static_registration_keeps_existing_behavior(tmp_path, monkeypatch):
     ("presentation-credential-refused", "cleanup_unknown",
      "presentation_credential_cleanup_unknown"),
     ("native-credential-refused", "untrusted-value", "credential_failure_invalid"),
+    ("presentation-credential-refused", "untrusted-value", "credential_failure_invalid"),
 ])
 def test_credential_category_survives_raw_log_deletion(tmp_path, marker, category, expected):
     import json

@@ -31,6 +31,8 @@ from hermes_realtime.companion.integrity import (
     validate_conversation_id,
 )
 
+# The file's name in the plugin's data folder.
+STORE_NAME = "voice-companion.db"
 # Version 1 was a draft without the tied progress and quarantine constraints; version 2
 # could not record a "count" quarantine.
 _SCHEMA_VERSION = 4

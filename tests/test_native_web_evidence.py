@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import sys
 import threading
 import time
 import types
+from collections.abc import AsyncIterator
 from types import MappingProxyType, SimpleNamespace
 from typing import Any, cast
 
@@ -855,20 +857,19 @@ async def test_expired_deadline_does_not_change_no_web_native_completion() -> No
     assert json.loads(observer.reports[RUN_ID])["disposition"] == "no_web"
 
 
-@pytest.mark.asyncio
-async def test_stale_generation_is_rejected_before_native_run_handler() -> None:
-    observer = _observer()
+@contextlib.asynccontextmanager
+async def _counting_route(observer: NativeWebEvidence) -> AsyncIterator[tuple[Any, list[str]]]:
+    """A client for the installed route, and one entry per POST that reached the native handler."""
     observer._get_session_key = lambda: RUN_ID
     adapter = SimpleNamespace(
         _active_run_tasks={},
         _check_auth=lambda _request: None,
     )
     app = web.Application()
-    calls = 0
+    calls: list[str] = []
 
     async def native_runs(_request: web.Request) -> web.Response:
-        nonlocal calls
-        calls += 1
+        calls.append(RUN_ID)
         return web.json_response({"run_id": RUN_ID, "status": "started"}, status=202)
 
     app.router.add_post("/v1/runs", native_runs)
@@ -876,16 +877,23 @@ async def test_stale_generation_is_rejected_before_native_run_handler() -> None:
     client = TestClient(TestServer(app))
     await client.start_server()
     try:
+        yield client, calls
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_stale_generation_is_rejected_before_native_run_handler() -> None:
+    observer = _observer()
+    async with _counting_route(observer) as (client, calls):
         response = await client.post(
             "/v1/runs",
             json={"input": "Summarize the report."},
             headers={"X-Web-Evidence-Contract": CONTRACT, "X-Web-Evidence-Generation": "f" * 32},
         )
         assert response.status == 409
-        assert calls == 0
+        assert calls == []
         assert await response.json() == {"error": "web-evidence-generation"}
-    finally:
-        await client.close()
 
 
 @pytest.mark.asyncio
@@ -893,26 +901,9 @@ async def test_selected_post_nested_past_the_json_depth_bound_is_refused_before_
 ) -> None:
     """Mutation: drop ``loads=`` from ``request.json()``; the standard decoder accepts depth 200."""
     observer = _observer()
-    observer._get_session_key = lambda: RUN_ID
-    adapter = SimpleNamespace(
-        _active_run_tasks={},
-        _check_auth=lambda _request: None,
-    )
-    app = web.Application()
-    calls = 0
-
-    async def native_runs(_request: web.Request) -> web.Response:
-        nonlocal calls
-        calls += 1
-        return web.json_response({"run_id": RUN_ID, "status": "started"}, status=202)
-
-    app.router.add_post("/v1/runs", native_runs)
-    observer.install(app, adapter)
-    client = TestClient(TestServer(app))
-    await client.start_server()
     depth = MAX_JSON_DEPTH + 72
     body = '{"input": "Summarize the report.", "extra": ' + "[" * depth + "0" + "]" * depth + "}"
-    try:
+    async with _counting_route(observer) as (client, calls):
         response = await client.post(
             "/v1/runs",
             data=body,
@@ -926,88 +917,50 @@ async def test_selected_post_nested_past_the_json_depth_bound_is_refused_before_
         # The decoder's JSONDecodeError is a ValueError, which this route answers with its message.
         error = (await response.json())["error"]
         assert error.startswith("JSON nesting exceeds the depth bound")
-        assert calls == 0
-    finally:
-        await client.close()
+        assert calls == []
 
 
 @pytest.mark.asyncio
 async def test_closed_observer_rejects_selected_post_before_native_handler() -> None:
     observer = _observer()
-    observer._get_session_key = lambda: RUN_ID
-    adapter = SimpleNamespace(
-        _active_run_tasks={},
-        _check_auth=lambda _request: None,
-    )
-    app = web.Application()
-    calls = 0
-
-    async def native_runs(_request: web.Request) -> web.Response:
-        nonlocal calls
-        calls += 1
-        return web.json_response({"run_id": RUN_ID, "status": "started"}, status=202)
-
-    app.router.add_post("/v1/runs", native_runs)
-    observer.install(app, adapter)
-    observer.close()
-    client = TestClient(TestServer(app))
-    await client.start_server()
-    try:
+    async with _counting_route(observer) as (client, calls):
+        observer.close()
         response = await client.post(
             "/v1/runs",
             json={"input": "Summarize the report."},
             headers={CONTRACT_HEADER: CONTRACT, GENERATION_HEADER: GENERATION},
         )
         assert response.status == 503
-        assert calls == 0
+        assert calls == []
         assert await response.json() == {"error": "web_evidence_closed"}
-    finally:
-        await client.close()
 
 
 @pytest.mark.asyncio
 async def test_custom_task_factory_rejects_selected_post_before_native_handler() -> None:
     observer = _observer()
-    observer._get_session_key = lambda: RUN_ID
-    adapter = SimpleNamespace(
-        _active_run_tasks={},
-        _check_auth=lambda _request: None,
-    )
-    app = web.Application()
-    calls = 0
+    async with _counting_route(observer) as (client, calls):
+        loop = asyncio.get_running_loop()
+        previous_factory = loop.get_task_factory()
 
-    async def native_runs(_request: web.Request) -> web.Response:
-        nonlocal calls
-        calls += 1
-        return web.json_response({"run_id": RUN_ID, "status": "started"}, status=202)
+        def task_factory(
+            current_loop: asyncio.AbstractEventLoop,
+            coro: Any,
+            context: Any = None,
+        ) -> asyncio.Task[Any]:
+            return asyncio.tasks.Task(coro, loop=current_loop, context=context)
 
-    app.router.add_post("/v1/runs", native_runs)
-    observer.install(app, adapter)
-    client = TestClient(TestServer(app))
-    await client.start_server()
-    loop = asyncio.get_running_loop()
-    previous_factory = loop.get_task_factory()
-
-    def task_factory(
-        current_loop: asyncio.AbstractEventLoop,
-        coro: Any,
-        context: Any = None,
-    ) -> asyncio.Task[Any]:
-        return asyncio.tasks.Task(coro, loop=current_loop, context=context)
-
-    try:
-        loop.set_task_factory(task_factory)
-        response = await client.post(
-            "/v1/runs",
-            json={"input": "Summarize the report."},
-            headers={CONTRACT_HEADER: CONTRACT, GENERATION_HEADER: GENERATION},
-        )
-        assert response.status == 503
-        assert calls == 0
-        assert await response.json() == {"error": "web_evidence_task_factory"}
-    finally:
-        loop.set_task_factory(previous_factory)
-        await client.close()
+        try:
+            loop.set_task_factory(task_factory)
+            response = await client.post(
+                "/v1/runs",
+                json={"input": "Summarize the report."},
+                headers={CONTRACT_HEADER: CONTRACT, GENERATION_HEADER: GENERATION},
+            )
+            assert response.status == 503
+            assert calls == []
+            assert await response.json() == {"error": "web_evidence_task_factory"}
+        finally:
+            loop.set_task_factory(previous_factory)
 
 
 @pytest.mark.asyncio

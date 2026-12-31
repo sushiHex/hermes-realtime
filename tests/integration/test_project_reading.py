@@ -145,7 +145,7 @@ def test_plugin_entry_point_registers_the_reader(monkeypatch):
 
 
 @contextlib.contextmanager
-def refuses(category=None):
+def refuses(category=None, marker="project-snapshot-refused"):
     """One refusal, and exactly one line that says no more than its word."""
     out, err = io.StringIO(), io.StringIO()
     with (
@@ -156,7 +156,7 @@ def refuses(category=None):
     assert category in (None, str(raised.value))
     assert out.getvalue() == ""
     assert err.getvalue() == (
-        '[project-snapshot-refused] {"category":"load_refused","kind":"' + str(raised.value)
+        f"[{marker}] " + '{"category":"load_refused","kind":"' + str(raised.value)
         + '","version":1}\n'
     )
 

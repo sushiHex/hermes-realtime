@@ -190,6 +190,7 @@ async def _wait_for_thread_signal(
     if writer is not None and type(writer) is not EvidenceWriterRuntimeOwnerV1:
         raise TypeError("writer must be an exact evidence writer runtime owner")
     stall: _WriterStallWaitV1 | None = None
+    deadline: float | None = None
     if timeout_seconds is not None:
         if type(timeout_seconds) not in (int, float) or float(timeout_seconds) <= 0:
             raise ValueError("timeout_seconds must be a positive number or None")
@@ -197,11 +198,8 @@ async def _wait_for_thread_signal(
             stall = writer._open_stall_wait(float(timeout_seconds))
             if opened is not None:
                 opened.append(stall)
-            deadline: float | None = stall.deadline
         else:
             deadline = monotonic() + float(timeout_seconds)
-    else:
-        deadline = None
     try:
         poll_seconds = _THREAD_SIGNAL_INITIAL_POLL_SECONDS
         while True:
@@ -631,11 +629,6 @@ class _WriterStallWaitV1:
         self._progressed = started
         self._finished = 0
         self._longest_gap = 0.0
-
-    @property
-    def deadline(self) -> float:
-        with self._lock:
-            return self._deadline
 
     def read(self, *, expire: bool) -> float | None:
         """The deadline now; with ``expire``, latch it if passed, else ``None``."""

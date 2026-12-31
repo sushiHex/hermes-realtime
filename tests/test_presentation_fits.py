@@ -582,17 +582,31 @@ class _Owner:
         return "run", self.row
 
 
+class _Http:
+    def __init__(self, **kwargs: Any) -> None:
+        self.hooks = kwargs["event_hooks"]["request"]
+
+    async def __aenter__(self) -> Any:
+        return self
+
+    async def __aexit__(self, *_args: Any) -> bool:
+        return False
+
+
+def _install_runtime_modules(monkeypatch: Any) -> None:
+    """Stand-ins for what the transport imports besides the model SDK."""
+    httpx = types.ModuleType("httpx")
+    httpx.AsyncClient = _Http  # type: ignore[attr-defined]
+    agent = types.ModuleType("agent")
+    agent.__path__ = []  # type: ignore[attr-defined]
+    headers = types.ModuleType("agent.codex_headers")
+    headers.codex_cloudflare_headers = lambda *_args, **_kwargs: {}  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "httpx", httpx)
+    monkeypatch.setitem(sys.modules, "agent", agent)
+    monkeypatch.setitem(sys.modules, "agent.codex_headers", headers)
+
+
 def _install_fake_transport(monkeypatch: Any, bodies: list[dict[str, Any]]) -> None:
-    class Http:
-        def __init__(self, **kwargs: Any) -> None:
-            self.hooks = kwargs["event_hooks"]["request"]
-
-        async def __aenter__(self) -> Any:
-            return self
-
-        async def __aexit__(self, *_args: Any) -> bool:
-            return False
-
     class Stream:
         def __init__(self, terminal: Any) -> None:
             self.events = [SimpleNamespace(type="response.completed", response=terminal)]
@@ -634,19 +648,11 @@ def _install_fake_transport(monkeypatch: Any, bodies: list[dict[str, Any]]) -> N
             await self._send(body)
             return Stream(SimpleNamespace(status="completed"))
 
-    httpx = types.ModuleType("httpx")
-    httpx.AsyncClient = Http  # type: ignore[attr-defined]
     openai = types.ModuleType("openai")
     openai.AsyncOpenAI = Client  # type: ignore[attr-defined]
     openai.RateLimitError = type("RateLimitError", (Exception,), {})  # type: ignore[attr-defined]
-    agent = types.ModuleType("agent")
-    agent.__path__ = []  # type: ignore[attr-defined]
-    headers = types.ModuleType("agent.codex_headers")
-    headers.codex_cloudflare_headers = lambda *_args, **_kwargs: {}  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "httpx", httpx)
     monkeypatch.setitem(sys.modules, "openai", openai)
-    monkeypatch.setitem(sys.modules, "agent", agent)
-    monkeypatch.setitem(sys.modules, "agent.codex_headers", headers)
+    _install_runtime_modules(monkeypatch)
 
 
 @pytest.mark.asyncio

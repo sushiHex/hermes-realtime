@@ -35,7 +35,8 @@ def source(tmp_path_factory):
     return _make_source(tmp_path_factory)
 
 
-def _make_source(tmp_path_factory, extra_package_members=None):
+def _make_source(tmp_path_factory, extra_package_members=None, *, capture=True):
+    """``capture=False`` leaves the archive None, for a test that commits one more change first."""
     if os.name != "nt":
         pytest.skip("genuine Windows source authority")
     from scripts.candidate_source_archive_oracle import capture_candidate_source_archive
@@ -131,7 +132,11 @@ def _make_source(tmp_path_factory, extra_package_members=None):
     helpers["_git"]("add", ".", cwd=repository)
     helpers["_git"]("commit", "-qm", "synthetic qualification source", cwd=repository)
     identity = helpers["_identity"](repository, baseline)
-    archive = capture_candidate_source_archive(repository, identity, helpers["_pin"]())
+    archive = (
+        capture_candidate_source_archive(repository, identity, helpers["_pin"]())
+        if capture
+        else None
+    )
     record = io.StringIO(newline="")
     writer = csv.writer(record)
     record_name = "hermes_realtime-0.0.3.dist-info/RECORD"

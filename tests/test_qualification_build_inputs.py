@@ -159,7 +159,9 @@ def test_source_selected_backend_cannot_change_or_import_from_source(
     from scripts.candidate_source_archive_oracle import capture_candidate_source_archive
     from scripts.qualification_build_inputs import bind_build_inputs
 
-    repository, _, original, _ = source.__wrapped__(tmp_path_factory)
+    repository, _, original, _ = _candidate_helpers["_make_source"](
+        tmp_path_factory, capture=False
+    )
     path = repository / "pyproject.toml"
     raw = path.read_bytes()
     raw = raw.replace(

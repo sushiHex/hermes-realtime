@@ -13,7 +13,10 @@ from hermes_realtime.conversation.context import ConversationContextSnapshot, Co
 from hermes_realtime.conversation.streaming import ModelOutputRefused
 from hermes_realtime.conversation.task_proposals import HostTaskProposalRequest
 from hermes_realtime.conversation.work_tools import WorkCancelResult, WorkStartResult
-from hermes_realtime.providers.codex_app_server import CodexAppServerStreamingInference
+from hermes_realtime.providers.codex_app_server import (
+    DEFAULT_CODEX_MODEL,
+    CodexAppServerStreamingInference,
+)
 from hermes_realtime.providers.current_facts import CurrentFactEvidence
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -422,7 +425,7 @@ def parse_args() -> argparse.Namespace:
         description="Characterize bounded realtime conversation quality"
     )
     parser.add_argument("--corpus", type=Path, default=_DEFAULT_CORPUS)
-    parser.add_argument("--model", default="gpt-6.1-terra")
+    parser.add_argument("--model", default=DEFAULT_CODEX_MODEL)
     parser.add_argument("--effort", default="low")
     parser.add_argument("--label", default="conversation-quality")
     parser.add_argument("--output", type=Path)

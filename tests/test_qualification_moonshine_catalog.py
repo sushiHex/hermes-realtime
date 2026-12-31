@@ -168,7 +168,9 @@ def test_catalog_worker_bytes_come_from_genuine_candidate_archive(
         str(Path.cwd() / "tests/test_qualification_candidate_files.py")
     )
     source_helpers = run_path(str(Path.cwd() / "tests/test_candidate_source_archive_oracle.py"))
-    repository, _, old_identity, _ = candidate_helpers["_make_source"](tmp_path_factory)
+    repository, _, old_identity, _ = candidate_helpers["_make_source"](
+        tmp_path_factory, capture=False
+    )
     path = repository / catalog._WORKER
     expected = (Path.cwd() / "scripts/qualification_moonshine_worker.py").read_bytes()
     if change != "missing":

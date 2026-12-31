@@ -201,7 +201,7 @@ def test_benchmark_source_is_selected_from_the_candidate_archive(
     from scripts.qualification_build_inputs import bind_build_inputs
     from scripts.qualification_tool_environment import tool_environment_metadata
 
-    repository, _, original, _ = _helpers["_make_source"](tmp_path_factory)
+    repository, _, original, _ = _helpers["_make_source"](tmp_path_factory, capture=False)
     for relative in owner._SOURCE_FILES:
         target = repository / relative
         target.parent.mkdir(parents=True, exist_ok=True)
