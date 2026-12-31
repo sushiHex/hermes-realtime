@@ -14,7 +14,6 @@ import json
 import sys
 import threading
 import time
-import types
 from collections.abc import Awaitable, Callable
 from email.utils import formatdate
 from types import SimpleNamespace
@@ -35,7 +34,7 @@ from tests.test_native_web_evidence import (
     _install_fake_openai_models,
     _web_turn,
 )
-from tests.test_presentation_fits import _Owner, _passages
+from tests.test_presentation_fits import _install_runtime_modules, _Owner, _passages
 from tests.test_web_evidence_refusal_names import (
     LEAD,
     _answer,
@@ -125,16 +124,6 @@ class _Service:
     def _install(self, monkeypatch: Any) -> None:
         service = self
 
-        class Http:
-            def __init__(self, **kwargs: Any) -> None:
-                self.hooks = kwargs["event_hooks"]["request"]
-
-            async def __aenter__(self) -> Any:
-                return self
-
-            async def __aexit__(self, *_args: Any) -> bool:
-                return False
-
         class Client:
             def __init__(self, *, http_client: Any, api_key: str, **kwargs: Any) -> None:
                 assert kwargs["max_retries"] == 0
@@ -169,13 +158,7 @@ class _Service:
         openai = sys.modules["openai"]
         for name, value in {"AsyncOpenAI": Client, "RateLimitError": RateLimitError}.items():
             monkeypatch.setattr(openai, name, value, raising=False)
-        httpx, agent, headers = (
-            types.ModuleType(name) for name in ("httpx", "agent", "agent.codex_headers"))
-        httpx.AsyncClient = Http  # type: ignore[attr-defined]
-        agent.__path__ = []  # type: ignore[attr-defined]
-        headers.codex_cloudflare_headers = lambda *_a, **_k: {}  # type: ignore[attr-defined]
-        for module in (httpx, agent, headers):
-            monkeypatch.setitem(sys.modules, module.__name__, module)
+        _install_runtime_modules(monkeypatch)
 
     async def _no_wait(self, _seconds: float) -> None:
         await self.real_sleep(0)

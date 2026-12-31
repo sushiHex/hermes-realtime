@@ -74,6 +74,21 @@ def test_the_worker_inherits_no_credentials_but_the_promised_token(
     assert environment["PATH"]
 
 
+def test_the_worker_starts_without_this_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The worker runs in Hermes's environment, where this import fails. The script is loaded
+    # again, so an import at its top fails here too.
+    monkeypatch.setitem(sys.modules, "hermes_realtime.providers.codex_app_server", None)
+    script = importlib.util.module_from_spec(_SCRIPT_SPEC)
+    _SCRIPT_SPEC.loader.exec_module(script)
+    started: list[bool] = []
+    monkeypatch.setattr(script, "_worker", lambda args: started.append(args.worker))
+    monkeypatch.setattr(sys, "argv", [str(_SCRIPT_PATH), "--worker"])
+
+    script.main()
+
+    assert started == [True]
+
+
 def test_a_stopped_measurement_records_one_content_free_marker(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

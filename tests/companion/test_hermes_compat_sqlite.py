@@ -8,7 +8,6 @@ the post-insert re-read all run here, in CI, without Hermes.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import sqlite3
 import sys
 from collections.abc import Iterator
@@ -39,12 +38,7 @@ from hermes_realtime.companion.integrity import (
     genesis,
 )
 from hermes_realtime.companion.store import CompanionStore
-
-_STAND_IN_PATH = Path(__file__).resolve().parents[1] / "support" / "hermes_state_stand_in.py"
-_SPEC = importlib.util.spec_from_file_location("hermes_state_stand_in", _STAND_IN_PATH)
-assert _SPEC is not None and _SPEC.loader is not None
-hermes_state_stand_in = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(hermes_state_stand_in)
+from tests.support import hermes_state_stand_in
 
 _CONVERSATION = "conv"
 

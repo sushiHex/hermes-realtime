@@ -120,7 +120,9 @@ def test_worker_bytes_come_from_the_genuine_candidate_archive(tmp_path_factory, 
     from scripts.qualification_build_environment import _build_worker_for_inputs
     from scripts.qualification_build_inputs import bind_build_inputs
 
-    repository, archive, identity, _ = source.__wrapped__(tmp_path_factory)
+    repository, archive, identity, _ = _inputs["_candidate_helpers"]["_make_source"](
+        tmp_path_factory, capture=change is None
+    )
     path = repository / "scripts/qualification_build_worker.py"
     expected = path.read_bytes()
     if change is not None:

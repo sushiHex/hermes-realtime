@@ -1209,7 +1209,7 @@ READERS: dict[str, dict[str, int]] = {
         "scripts/lookup_backend_logs.py": 2,
     },
     "foreground-failure": {
-        "scripts/lookup_backend_logs.py": 2,
+        "scripts/lookup_backend_logs.py": 1,
     },
     "hermes-continuity-ready": {
         "scripts/qualify_hermes_continuity.py": 2,

@@ -480,8 +480,9 @@ def test_genuine_linux_dependency_capability_supplies_archived_workflow_facts(
     from scripts.qualification_dependency_files import bind_dependency_purpose
 
     helpers = run_path(str(Path.cwd() / "tests/test_qualification_candidate_files.py"))
-    source = helpers["source"].__wrapped__(tmp_path_factory)
-    repository, _, prior_identity, wheel = source
+    repository, _, prior_identity, wheel = helpers["_make_source"](
+        tmp_path_factory, capture=False
+    )
     workflow = repository / ".github/workflows/release-gates.yml"
     workflow.parent.mkdir(parents=True)
     workflow.write_bytes(b"name: release-gates\n")

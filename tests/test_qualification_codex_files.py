@@ -63,7 +63,7 @@ def _candidate(tmp_path_factory, executable_sha256: str):
 
     helpers = run_path(str(Path.cwd() / "tests/test_qualification_candidate_files.py"))
     archive_helpers = run_path(str(Path.cwd() / "tests/test_candidate_source_archive_oracle.py"))
-    repository, _, prior, wheel = helpers["_make_source"](tmp_path_factory)
+    repository, _, prior, wheel = helpers["_make_source"](tmp_path_factory, capture=False)
     fixture = repository / "tests/fixtures/codex_app_server_dynamic_tools.json"
     fixture.parent.mkdir(parents=True)
     fixture.write_bytes(

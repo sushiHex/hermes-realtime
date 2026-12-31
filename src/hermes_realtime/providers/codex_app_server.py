@@ -123,6 +123,9 @@ def _observe_dynamic_shape_refusal(params: Mapping[str, object], *, site: str) -
         )
 
 
+# The speaking model of the host and of the scripts that measure it.
+# Release qualification pins its own.
+DEFAULT_CODEX_MODEL = "gpt-6.1-terra"
 _MAX_MODEL_CHARS = 256
 _REASONING_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max", "ultra"})
 _VERIFIED_NONE_EFFORT_MODELS = frozenset({"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"})

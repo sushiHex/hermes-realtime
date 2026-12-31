@@ -7,7 +7,6 @@ gateway or MCP server is started.
 
 import argparse
 import asyncio
-import contextlib
 import json
 import sys
 import threading
@@ -16,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
-from native_tool_guard_case import forbid_network
+from native_tool_guard_case import forbid_network, native_run
 
 ROUNDS = 25
 
@@ -31,9 +30,7 @@ def main():
     sys.path.insert(0, str(args.hermes_source))
     import model_tools
     from aiohttp import web
-    from gateway.platforms.api_server import APIServerAdapter
     from gateway.run import _load_gateway_config
-    from gateway.session_context import clear_session_vars
     from hermes_cli import plugins
     from hermes_cli.tools_config import _get_platform_tools
     from run_agent import AIAgent
@@ -113,17 +110,6 @@ def main():
                 CONTRACT, observer.generation, "Synthetic objective.", time.monotonic() + 600)
             assert observer._accepted_row(binding, self.key, False) is not None
 
-        @contextlib.contextmanager
-        def bound(self):
-            key = approval.set_current_session_key(self.key)
-            tokens = APIServerAdapter._bind_api_server_session(
-                session_key=self.key, session_id=self.key)
-            try:
-                yield
-            finally:
-                clear_session_vars(tokens)
-                approval.reset_current_session_key(key)
-
         def contents(self, executor, *calls):
             """What one assistant message with these calls brings back to the model."""
             messages = []
@@ -133,7 +119,7 @@ def main():
                         name=name, arguments=json.dumps(arguments)))
                 for name, arguments in calls
             ])
-            with self.bound():
+            with native_run(self.key):
                 getattr(self.agent, f"_execute_tool_calls_{executor}")(message, messages, self.key)
             return [item["content"] for item in messages]
 
@@ -232,7 +218,7 @@ def main():
         probe = Run()
         receipt["goes_on_after_an_answer"] = [
             probe.agent._stall_guards, probe.agent._intent_ack_continuation]
-        with probe.bound():
+        with native_run(probe.key):
             # This route asks the hook before any middleware, so there is no decision yet.
             receipt["undecided"] = {
                 name: json.loads(model_tools.handle_function_call(

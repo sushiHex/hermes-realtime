@@ -29,7 +29,7 @@ from hermes_realtime.conversation.commands import _CANCEL_PREFIX, _START_PREFIX
 from hermes_realtime.conversation.task_proposals import cancel_readback
 from hermes_realtime.integration.api import _WEB_REFUSAL_NOTICES, _WEB_UNVERIFIED_NOTICE
 from hermes_realtime.protocol.identifiers import TASK_ID as TASK
-from scripts.native_run_witness import RUN_ID, NativeRunWitness, require, validate_origin
+from scripts.native_run_witness import KNOWN, RUN_ID, NativeRunWitness, require, validate_origin
 
 LABEL = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 TERMINAL = {"completed", "failed", "interrupted"}
@@ -973,10 +973,9 @@ def load_scenario(path: Path) -> list[dict[str, Any]]:
                 "journey_dispatch_shape",
             )
             if "tool" in step:
+                # Every tool the witness can read, except the two that only look tools up.
                 require(
-                    step["tool"] in {"web_search", "web_extract", "mcp__vram__vram_status",
-                                     "project_list", "project_search", "project_read",
-                                     "this_pc_status"},
+                    step["tool"] in KNOWN - {"tool_search", "tool_describe"},
                     "journey_expected_tool",
                 )
             tasks.add(label)

@@ -45,18 +45,12 @@ _HOST_STAGES = {"configuration", "host_construction", "host_start", "serving", "
 # A parity test binds these to the error types preview_cutover may name.
 _FAILURE_KINDS = {"ValueError", "RuntimeError", "OSError", "TimeoutError", "TypeError",
                   "ImportError", "PermissionError", "TimeoutExpired", "other"}
-_MCP_CATEGORIES = {
+_MCP_CATEGORIES = frozenset({
     "cleanup_unknown", "client_binding", "closed", "configuration_invalid",
     "interpreter_binding", "launch_attempted", "load_refused", "load_unknown",
     "profile_binding", "same_thread", "source_binding", "status_unknown",
     "transport_unavailable", "unsupported_force", "unsupported_platform",
-}
-_CREDENTIAL_MARKERS = {
-    b"[native-credential-refused] ":
-        ("native_credential_", {"binding_refused", "runtime_refused"}),
-    b"[presentation-credential-refused] ":
-        ("presentation_credential_", {"credential", "cleanup_unknown"}),
-}
+})
 # Wire contract mirrored without importing the application during launcher startup.
 # A parity test binds this exactly to MODEL_OUTPUT_REFUSAL_CATEGORIES.
 _CODEX_OUTPUT_REFUSALS = frozenset({
@@ -67,7 +61,21 @@ _CODEX_OUTPUT_REFUSALS = frozenset({
 })
 
 
-_PROPOSAL_MARKERS = {
+# Every marker whose line is one category and one constant 1. Prefix -> label of the
+# retained name, field holding the 1, field holding the category, the allowed categories,
+# and the name counted when the line is anything else.
+_CATEGORY_MARKERS = {
+    b"[native-credential-refused] ": (
+        "native_credential_", "version", "category",
+        frozenset({"binding_refused", "runtime_refused"}), "credential_failure_invalid",
+    ),
+    b"[presentation-credential-refused] ": (
+        "presentation_credential_", "version", "category",
+        frozenset({"credential", "cleanup_unknown"}), "credential_failure_invalid",
+    ),
+    b"[kokoro-mcp-refused] ": (
+        "kokoro_mcp_", "version", "category", _MCP_CATEGORIES, "kokoro_mcp_failure_invalid",
+    ),
     b"[task-proposal] ": ("task_proposal_", "count", "category", frozenset({
         "binding_changed", "binding_closed", "media_changed", "stale_readback_completion",
         "readback_not_exact", "cancel_readback_not_exact", "intervening_speech",
@@ -77,13 +85,14 @@ _PROPOSAL_MARKERS = {
         "invalid_cancel_question", "no_binding", "pending_proposal", "identity_capacity",
         "cancel_offered", "invalid_proposal", "offered", "automatic_selected", "binding_refused",
         "cancel_consumed", "automatic_consumed", "consumed", "declined",
-    })),
+    }), "task_proposal_invalid"),
     b"[codex-output-refusal] ": (
         "codex_output_refusal_", "version", "refusal", _CODEX_OUTPUT_REFUSALS,
+        "codex_output_refusal_invalid",
     ),
     b"[codex-start-refusal] ": ("codex_start_refusal_", "version", "refusal", frozenset({
         "shape", "type", "empty", "length", "private_reference", "unavailable",
-    })),
+    }), "codex_start_refusal_invalid"),
 }
 
 
@@ -113,21 +122,15 @@ def _codex_turn_route(raw: bytes) -> dict[str, Any]:
     return value
 
 
-def _startup_failure_category(raw: bytes, host: bool) -> str:
+def _host_failure_category(raw: bytes) -> str:
     value = json.loads(raw, object_pairs_hook=_unique_fields)
-    fields = {"version", "stage", "failure_kind"} if host else {"version", "category"}
-    if (type(value) is not dict or set(value) != fields
-            or type(value["version"]) is not int or value["version"] != 1):
-        raise ValueError("invalid startup diagnostic")
-    if host:
-        if (type(value["stage"]) is not str or value["stage"] not in _HOST_STAGES
-                or type(value["failure_kind"]) is not str
-                or value["failure_kind"] not in _FAILURE_KINDS):
-            raise ValueError("invalid host diagnostic")
-        return f"{value['stage']}_{value['failure_kind']}"
-    if type(value["category"]) is not str or value["category"] not in _MCP_CATEGORIES:
-        raise ValueError("invalid managed speech diagnostic")
-    return "kokoro_mcp_" + value["category"]
+    if (type(value) is not dict or set(value) != {"version", "stage", "failure_kind"}
+            or type(value["version"]) is not int or value["version"] != 1
+            or type(value["stage"]) is not str or value["stage"] not in _HOST_STAGES
+            or type(value["failure_kind"]) is not str
+            or value["failure_kind"] not in _FAILURE_KINDS):
+        raise ValueError("invalid host diagnostic")
+    return f"{value['stage']}_{value['failure_kind']}"
 
 
 class CappedCapture:
@@ -173,17 +176,18 @@ class CappedCapture:
                     self.line_overflow = self._dropping = True
                     self._pending.clear()
 
+    def _count(self, name: str, now: int) -> None:
+        item = self.categories.setdefault(name, {"count": 0, "first_ns": now, "last_ns": now})
+        item["count"] = min(1000000, item["count"] + 1)
+        item["last_ns"] = now
+
     def _line(self, raw: Any, now: Any) -> Any:
         route_prefix = b"[codex-turn-route] "
         if raw.startswith(route_prefix):
             try:
                 route = _codex_turn_route(raw[len(route_prefix):])
             except (ValueError, TypeError, RecursionError):
-                name = "codex_turn_route_invalid"
-                item = self.categories.setdefault(name, {"count": 0, "first_ns": now,
-                                                         "last_ns": now})
-                item["count"] = min(1000000, item["count"] + 1)
-                item["last_ns"] = now
+                self._count("codex_turn_route_invalid", now)
             else:
                 if len(self.codex_turn_routes) < 12:
                     self.codex_turn_routes.append(route)
@@ -191,59 +195,25 @@ class CappedCapture:
                     self.codex_turn_routes_dropped = min(
                         1000000, self.codex_turn_routes_dropped + 1)
             return
-        for prefix, (label, allowed) in _CREDENTIAL_MARKERS.items():
+        for prefix, (label, unit, field, allowed, invalid) in _CATEGORY_MARKERS.items():
             if raw.startswith(prefix):
-                name = "credential_failure_invalid"
                 try:
-                    value = json.loads(raw[len(prefix):], object_pairs_hook=_unique_fields)
-                    if (type(value) is dict and set(value) == {"version", "category"}
-                            and type(value["version"]) is int and value["version"] == 1
-                            and type(value["category"]) is str and value["category"] in allowed):
-                        name = label + value["category"]
+                    name = label + _marker_category(raw[len(prefix):], unit, field, allowed)
                 except (ValueError, TypeError, RecursionError):
-                    pass
-                item = self.categories.setdefault(
-                    name, {"count": 0, "first_ns": now, "last_ns": now},
-                )
-                item["count"] = min(1000000, item["count"] + 1)
-                item["last_ns"] = now
+                    name = invalid
+                self._count(name, now)
                 return
-        for prefix, host, invalid in (
-            (b"[voice-preview-host-failure] ", True, "host_failure_invalid"),
-            (b"[kokoro-mcp-refused] ", False, "kokoro_mcp_failure_invalid"),
+        for prefix, category, invalid in (
+            (b"[voice-preview-host-failure] ", _host_failure_category, "host_failure_invalid"),
+            (b"[foreground-failure] ", _foreground_failure_category, "foreground_failure_invalid"),
         ):
             if raw.startswith(prefix):
                 try:
-                    name = _startup_failure_category(raw[len(prefix):], host)
+                    name = category(raw[len(prefix):])
                 except (ValueError, TypeError, RecursionError):
                     name = invalid
-                item = self.categories.setdefault(
-                    name, {"count": 0, "first_ns": now, "last_ns": now},
-                )
-                item["count"] = min(1000000, item["count"] + 1)
-                item["last_ns"] = now
+                self._count(name, now)
                 return
-        for prefix, (label, unit, field, reasons) in _PROPOSAL_MARKERS.items():
-            if not raw.startswith(prefix):
-                continue
-            try:
-                name = label + _marker_category(raw[len(prefix):], unit, field, reasons)
-            except (ValueError, TypeError, RecursionError):
-                name = label + "invalid"
-            item = self.categories.setdefault(name, {"count": 0, "first_ns": now, "last_ns": now})
-            item["count"] = min(1000000, item["count"] + 1)
-            item["last_ns"] = now
-            return
-        prefix = b"[foreground-failure] "
-        if raw.startswith(prefix):
-            try:
-                name = _foreground_failure_category(raw[len(prefix):])
-            except (ValueError, TypeError, RecursionError):
-                name = "foreground_failure_invalid"
-            item = self.categories.setdefault(name, {"count": 0, "first_ns": now, "last_ns": now})
-            item["count"] = min(1000000, item["count"] + 1)
-            item["last_ns"] = now
-            return
         for name, pattern in (
             ("listening", rb"listening on"),
             ("load_start", rb"loading model|starting llama server|starting runner|load request"),
@@ -255,11 +225,7 @@ class CappedCapture:
             ("shutdown", rb"shutting down|server closed"),
         ):
             if re.search(pattern, raw, re.I):
-                item = self.categories.setdefault(
-                    name, {"count": 0, "first_ns": now, "last_ns": now}
-                )
-                item["count"] = min(1000000, item["count"] + 1)
-                item["last_ns"] = now
+                self._count(name, now)
 
     def finish(self) -> Any:
         if self._pending and not self._dropping:

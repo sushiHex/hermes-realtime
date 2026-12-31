@@ -45,6 +45,7 @@ from hermes_realtime.conversation import (
 from hermes_realtime.integration import HermesApiConfig, HermesApiTaskSession
 from hermes_realtime.protocol.identifiers import PRIVATE_RUN_TOKEN
 from hermes_realtime.providers.codex_app_server import (
+    DEFAULT_CODEX_MODEL,
     CodexAppServerStreamingInference,
     SubprocessCodexJsonLineTransport,
     _resolve_codex_executable,
@@ -2139,7 +2140,7 @@ async def run_real_gate(
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=Path.cwd() / ".env")
-    parser.add_argument("--model", default="gpt-6.1-terra")
+    parser.add_argument("--model", default=DEFAULT_CODEX_MODEL)
     parser.add_argument("--effort", default="low")
     parser.add_argument("--codex-executable")
     parser.add_argument("--pairs", type=int, default=125)

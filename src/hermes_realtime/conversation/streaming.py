@@ -554,9 +554,8 @@ class StreamingSpeechLoop:
         self._authority_revision = 0
         self._priority_admissions = 0
         # Bindings whose user utterance is in progress: the idle floor is busy (#631).
-        self._response_floor_holds: set[ConversationOperationReservation] = set()
         self._voice_activity_holds = 0
-        # Monotonic: a refusal overlapping any onset was a refusal for the voice (#631).
+        self._response_floor_holds: set[ConversationOperationReservation] = set()
         self._idle_floor_listeners: list[Callable[[], None]] = []
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
         self._cleanup_settlement_lock = asyncio.Lock()

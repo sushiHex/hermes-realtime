@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from hermes_realtime.companion.store import CompanionStore, database_holds_voice_rows
+from hermes_realtime.companion.store import STORE_NAME, CompanionStore, database_holds_voice_rows
 from hermes_realtime.conversation import ConversationContextStore
 from hermes_realtime.integration.run_record import (
     lock_run_record,
@@ -31,7 +31,6 @@ from hermes_realtime.integration.voice_tail import (
 )
 
 _CONCRETE_PATH = type(Path())
-_STORE = "voice-companion.db"
 
 
 def settle_archive_claim(tail: Path, home: Path) -> str:
@@ -101,12 +100,12 @@ def _stores(plugin_data: Path) -> list[Path]:
         for folder in folders:
             if folder.is_file(follow_symlinks=False):
                 continue
-            store = Path(folder.path) / _STORE
-            parts = {name for name in _names(store.parent) if name.startswith(_STORE)}
+            store = Path(folder.path) / STORE_NAME
+            parts = {name for name in _names(store.parent) if name.startswith(STORE_NAME)}
             if parts:
                 # Opening a store that is gone would make a new one beside what it left.
-                if _STORE not in parts:
-                    raise FileNotFoundError(_STORE)
+                if STORE_NAME not in parts:
+                    raise FileNotFoundError(STORE_NAME)
                 stores.append(store)
     return stores
 

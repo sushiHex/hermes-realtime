@@ -1,8 +1,7 @@
 """The one tool that tells a job this PC's basic numbers, and the only things it tells."""
 
-import contextlib
 import ctypes
-import io
+import functools
 import json
 import os
 import re
@@ -18,7 +17,13 @@ import pytest
 
 from hermes_realtime.integration import this_pc_status
 from hermes_realtime.integration.tool_catalog import THIS_PC_TOOL
-from tests.integration.test_project_reading import PluginContext, full_configuration, listed
+from tests.integration.test_project_reading import (
+    PluginContext,
+    full_configuration,
+    listed,
+    plugin,  # noqa: F401 -- plugin is a fixture
+)
+from tests.integration.test_project_reading import refuses as _refuses
 
 GB = 2**30
 FIXED = 3
@@ -28,6 +33,7 @@ TIME_FORMAT = "%A %Y-%m-%d %H:%M UTC%z"
 NAMES = {"fixed_drives", "memory", "windows_running_for", "windows_started", "local_time"}
 AMOUNT = r"\d+\.\d GB|\d+\.\d\d TB"
 ON = {THIS_PC_TOOL: True, "read_only_tools": True}
+refuses = functools.partial(_refuses, marker="this-pc-status-refused")
 
 
 class Windows:
@@ -324,20 +330,6 @@ def test_nothing_is_registered_or_said_unless_it_is_switched_on(
     assert capsys.readouterr() == ("", "")
 
 
-@contextlib.contextmanager
-def refuses(kind):
-    """One refusal, and exactly one line that says no more than its word."""
-    out, err = io.StringIO(), io.StringIO()
-    with (
-        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err),
-        pytest.raises(RuntimeError, match=f"^{kind}$"),
-    ):
-        yield
-    assert out.getvalue() == ""
-    assert err.getvalue() == (
-        f'[this-pc-status-refused] {{"category":"load_refused","kind":"{kind}","version":1}}\n')
-
-
 @pytest.mark.parametrize("value", [None, 1, 0, "true", "false", {}, []])
 def test_a_setting_that_is_not_a_boolean_is_refused(windows, value):
     with refuses("this-pc-setting-refused"):
@@ -378,17 +370,7 @@ def test_a_failed_write_does_not_change_the_refusal(windows, monkeypatch):
     assert len(writes) == 1
 
 
-@pytest.fixture
-def plugin(monkeypatch):
-    from hermes_realtime import hermes_plugin
-
-    monkeypatch.setattr(hermes_plugin, "_runtime", None)
-    for name in ("HERMES_REALTIME_COMPANION_PORT", "HERMES_REALTIME_COMPANION_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
-    return hermes_plugin
-
-
-def test_the_plugin_adds_only_this_tool_and_a_refusal_leaves_nothing_behind(plugin, windows):
+def test_the_plugin_adds_only_this_tool_and_a_refusal_leaves_nothing_behind(plugin, windows):  # noqa: F811
     # The pinned loader never removes a platform handler (hermes_cli/plugins.py:3152), so
     # nothing may be registered before every refusal has had its turn.
     configured = full_configuration(None)

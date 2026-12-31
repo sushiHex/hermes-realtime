@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib.util
 import json
 import shutil
 import sqlite3
@@ -53,12 +52,7 @@ from hermes_realtime.integration.voice_tail import (
     without_archive_claim,
 )
 from hermes_realtime.speech import Transcript
-
-_STAND_IN_PATH = Path(__file__).resolve().parent / "support" / "hermes_state_stand_in.py"
-_SPEC = importlib.util.spec_from_file_location("hermes_state_stand_in", _STAND_IN_PATH)
-assert _SPEC is not None and _SPEC.loader is not None
-_stand_in = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(_stand_in)
+from tests.support import hermes_state_stand_in as _stand_in
 
 
 @pytest.fixture(autouse=True)
