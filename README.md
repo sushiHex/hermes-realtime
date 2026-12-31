@@ -116,7 +116,7 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Dep
 | Find blockers and dependencies | [Open qualification issues](https://github.com/sushiHex/hermes-realtime/issues?q=is%3Aissue+is%3Aopen+label%3Aqualification) · [Open investigations](https://github.com/sushiHex/hermes-realtime/issues?q=is%3Aissue+is%3Aopen+label%3Ainvestigation) · [Tracking guide](docs/work-tracking.md) |
 | Check what is shipping | [Open pull requests](https://github.com/sushiHex/hermes-realtime/pulls) · [Merged changes](https://github.com/sushiHex/hermes-realtime/pulls?q=is%3Apr+is%3Amerged+sort%3Aupdated-desc) · [Release checks on main](https://github.com/sushiHex/hermes-realtime/actions/workflows/release-gates.yml?query=branch%3Amain) |
 | Verify a feature or default | [Implementation status](docs/implementation-status.md) links behavior to source, tests and outstanding qualification. |
-| Resume work | Read the [handoff](docs/AGENT_HANDOFF.md), then check the owning issue and PR for the latest decision, owner and evidence. |
+| Resume work | Read the [playbook](docs/playbook.md) and the [handoff](docs/AGENT_HANDOFF.md), then check the owning issue and PR for the latest decision, owner and evidence. |
 
 ## Documentation
 
